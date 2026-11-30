@@ -1711,6 +1711,18 @@ public static partial class VideoService
                     return 0;
                 }
             }
+            // 【2026-11-30 用户诊断包 ALHPro_Diag_20261130_1108】目标帧数必须按**本次真正处理的区间**算。
+            // 预览只跑 5 秒窗口,但容器是 46.167 秒:60 fps × 46.167 ≈ 2770 帧被摊到 150 帧源帧上
+            // ⇒ 每源帧 18.584 帧、补帧末段爆炸成 2548 帧、时长表 5 秒 ÷ 2770 帧 = 1.805ms/帧
+            // ⇒ 标称 1112 fps ⇒ nvenc 报 Invalid Level(4K 下 H.264 等级压不住这个帧率)⇒ 编码 exit -22。
+            // 有裁剪区间时按区间算,否则才退回整段容器时长。
+            double WindowedDuration(double fullDur)
+            {
+                double s = trimStart ?? 0;
+                double e = trimEnd ?? 0;
+                if (e > 0.01 && e > s) return Math.Max(0.05, e - s);
+                return fullDur;
+            }
             // 补帧阶段真正使用的"每源帧展开帧数"(分数)。1.0 = 不覆盖(走原整数倍率)。
             double stageFractionalMult = 1.0;
             // 指定帧率模式的**目标总帧数**(合帧那边真正容得下的帧数)。分段层的末段必须锚到它,
@@ -1719,13 +1731,13 @@ public static partial class VideoService
             long stageTargetFrames = 0;
             if (frameInterp && targetFps is > 0 && IsV4Model(interpModel) && frameCount > 1)
             {
-                double contDur = ProbeContainerDurationSync();
+                double contDur = WindowedDuration(ProbeContainerDurationSync());
                 if (contDur > 0)
                 {
                     long want = (long)Math.Round(targetFps.Value * contDur);
                     stageTargetFrames = want;
                     stageFractionalMult = (want - 1) / (double)(frameCount - 1);
-                    AppLogger.Info($"指定帧率步长(阶段前同步计算):{targetFps.Value:0.##} fps × 容器 {contDur:0.###}s ≈ {want} 帧,"
+                    AppLogger.Info($"指定帧率步长(阶段前同步计算):{targetFps.Value:0.##} fps × 处理区间 {contDur:0.###}s ≈ {want} 帧,"
                         + $"补帧输入 {frameCount} 帧 ⇒ 每源帧 {stageFractionalMult:0.###} 帧(整数倍率 {interpScale}x 会是 {frameCount * interpScale} 帧)");
                 }
             }
@@ -3641,7 +3653,9 @@ public static partial class VideoService
                     // 【帧数口径必须用**容器时长**】合帧那边定帧率用源容器时长(见"方案 B(用户定)"),
                     // 两者能差 1 帧:518 帧 @23.976 ⇒ 内容时长 21.563s、容器 21.632s;
                     // 按内容时长算 = round(60×21.563) = 1294 帧,合帧要 1298 帧 ⇒ 尾帧仍被裁。
-                    double durForTarget = await ProbeDurationSeconds(inputVideo);
+                    // 【2026-11-30】同 1720 那处:有裁剪/预览区间时按**区间时长**算,不能拿整段容器时长
+                    // (预览 5 秒 × 60 fps 被算成 2770 帧,才引出 1112 fps 与 nvenc Invalid Level)。
+                    double durForTarget = WindowedDuration(await ProbeDurationSeconds(inputVideo));
                     if (!(durForTarget > 0.01)) durForTarget = trueDur;   // 取不到就退回内容时长(防御)
                     long wantFrames = (long)Math.Round(baseFps * durForTarget);
                     targetFpsWantFrames = wantFrames;
@@ -3649,7 +3663,7 @@ public static partial class VideoService
                     multTargetFpsOverride = frameCount > 1
                         ? (wantFrames - 1) / (double)(frameCount - 1)
                         : 0;
-                    AppLogger.Info($"指定帧率口径:标称 {baseFps:0.##} fps × 源容器时长 {durForTarget:0.###}s ≈ 目标 {wantFrames} 帧"
+                    AppLogger.Info($"指定帧率口径:标称 {baseFps:0.##} fps × 处理区间 {durForTarget:0.###}s ≈ 目标 {wantFrames} 帧"
                         + $"(内容时长 {trueDur:0.###}s;补帧输入 {frameCount} 帧 ⇒ 每源帧 {multTargetFpsOverride:0.###} 帧,"
                         + $"而非整数倍率 {interpScale}x 的 {frameCount * interpScale} 帧;不再先多补再裁尾)");
                 }
@@ -4125,6 +4139,12 @@ public static partial class VideoService
                 AppLogger.Info($"VFR 时基核算:{finalDurs.Count} 帧时长表,最短 {minDur * 1000:0.###}ms / 标称一格 {1000.0 / Math.Max(0.01, frBase):0.###}ms"
                     + $" → 标称帧率下预计撞格(相邻帧同一时间戳=会被丢帧){c0:0} 帧;输入时基改用 {frInput} fps → 撞格 {c1:0} 帧"
                     + (c1 == 0 ? "(0 = 不再丢帧)" : " ⚠ 仍有撞格:时长表可能异常"));
+                // 【2026-11-30】输入时基高到这种程度,基本只有一个原因:时长表是按"处理区间 ÷ 帧数"
+                // 摊出来的(预览把 5 秒摊到整片帧数上 ⇒ 1.8ms/帧 ⇒ 1112 fps ⇒ nvenc 报 Invalid Level、
+                // 编码 exit -22 且看不出原因)。这里留一条明话,下次一眼能定位。
+                if (need > 240)
+                    AppLogger.Warn($"⚠ 输入时基异常偏高({need:0.#} fps):时长表统一按极短间隔摊开,"
+                        + "多半是目标帧数与处理区间不匹配(例如预览只跑几秒却按整片时长算帧数)");
             }
             var muxInput = $"-framerate {frInput} -i \"{framePattern}\"";
             await EnsureHwProbeAsync(ffmpeg, ct);
@@ -4371,7 +4391,10 @@ public static partial class VideoService
                         // 【t64 A】whyFull = 头+尾都有的完整诊断(RunAsync 已按 Core 的口径整理);
                         // why = 单行版,给"第 N 次失败"这种一行日志用(多行会把后续日志挤散)。
                         string whyFull = (ex.Message ?? "").Trim();
-                        string why = whyFull.Split('\n')[0];
+                        // 【2026-11-30】只取首行等于扔证据:首行常是「[编码] 命令失败 (exit -22):」这种壳,
+                        // 真因在后面(那次是 nvenc 的 "InitializeEncoder failed: invalid param (8):
+                        // Invalid Level."),日志里于是「(exit -22):」后面一片空白。改成前 3 行。
+                        string why = AlhPro.Core.VideoEncodeGuard.HeadOf(whyFull, 3, 240);
                         bool driverOld = IsNvencDriverTooOld(whyFull);
                         // 【2026-09-23 修 A9 的"提示错误指错人"】实测:Anime4K 找不到着色器时,ffmpeg 的错是
                         // `[libplacebo] Cannot read file ...` + `[AVFilterGraph] Error initializing filters`,
