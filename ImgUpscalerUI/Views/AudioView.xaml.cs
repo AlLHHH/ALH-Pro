@@ -546,16 +546,26 @@ public sealed partial class AudioView : UserControl
     private async void DropAudio_Drop(object sender, DragEventArgs e)
     {
         e.Handled = true;
-        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        // 【2026-12-01 全面自检】async void 缺 catch = 拖一个压缩包里的文件就退进程:
+        // 虚拟 StorageItem 会让 GetStorageItemsAsync 抛 COMException,大 wav 落盘失败也会抛。
+        try
         {
-            var items = await e.DataView.GetStorageItemsAsync();
-            var files = items.OfType<Windows.Storage.StorageFile>()
-                .Where(f => IsAudioExt(f.Path))
-                .Select(f => f.Path).ToArray();
-            if (files.Length > 0)
-                await AddFilesAsync(files);
-            else
-                Log("拖入的文件既不是音频也不是视频:支持 mp3/wav/flac/m4a 等,以及 mp4/mkv/mov 等视频");
+            if (e.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                var items = await e.DataView.GetStorageItemsAsync();
+                var files = items.OfType<Windows.Storage.StorageFile>()
+                    .Where(f => IsAudioExt(f.Path))
+                    .Select(f => f.Path).ToArray();
+                if (files.Length > 0)
+                    await AddFilesAsync(files);
+                else
+                    Log("拖入的文件既不是音频也不是视频:支持 mp3/wav/flac/m4a 等,以及 mp4/mkv/mov 等视频");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"拖入失败(已忽略):{ex.GetType().Name} {ex.Message}");
+            AudioStatus.Text = "读取拖进来的文件失败。若文件还在压缩包里、或在网盘上没下载完,先存到本地再拖。";
         }
     }
 
@@ -1383,6 +1393,17 @@ public sealed partial class AudioView : UserControl
                 }
                 AudioProgress.Value = (int)(done * 100.0 / total);
             }
+        }
+        // 【2026-12-01 全面自检】这里原来只有 try + finally,没有 catch:循环体里的界面写法
+        // (Log / StatusChanged / AudioStatus.Text / AudioProgress.Value)全在内层单文件 try 之外,
+        // 一旦处理中切页让预览对象被释放、或列表被清空,异常就穿过 async void 直接把进程带走 ——
+        // 而且用户正在跑批处理,损失最大。补一层 catch:记日志、把状态行改成中断,任务不再继续。
+        catch (Exception ex)
+        {
+            AppLogger.Error("音频处理中断", ex);
+            Log($"✗ 处理中断:{ex.GetType().Name} {ex.Message.Split('\n')[0]}");
+            try { AudioStatus.Text = "✗ 处理中断:" + ex.Message.Split('\n')[0]; } catch { }
+            try { StatusChanged?.Invoke("音频处理已中断"); } catch { }
         }
         finally
         {

@@ -647,40 +647,58 @@ public sealed partial class CutoutView : UserControl
     private async void PickBtn_Click(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("抠图:点击「添加图片」");
-        var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add(".png");
-        picker.FileTypeFilter.Add(".jpg");
-        picker.FileTypeFilter.Add(".jpeg");
-        picker.FileTypeFilter.Add(".webp");
-        picker.FileTypeFilter.Add(".bmp");
-        picker.FileTypeFilter.Add(".tif");
-        picker.FileTypeFilter.Add(".tiff");
-        picker.FileTypeFilter.Add(".heic");
-        picker.FileTypeFilter.Add(".heif");
-        picker.FileTypeFilter.Add(".avif");
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        var files = await picker.PickMultipleFilesAsync();
-        if (files != null && files.Count > 0)
+        // 【2026-12-01 全面自检】async void 里必须有 catch:选择器初始化会抛,
+        // 解码超大图也会抛,没人接就直接退进程(图片页早就有,这两处漏了)。
+        try
         {
-            await ToolGrid.AddImagesAsync(files.Select(f => f.Path));
-            Log($"添加了 {files.Count} 张图片到列表");
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".png");
+            picker.FileTypeFilter.Add(".jpg");
+            picker.FileTypeFilter.Add(".jpeg");
+            picker.FileTypeFilter.Add(".webp");
+            picker.FileTypeFilter.Add(".bmp");
+            picker.FileTypeFilter.Add(".tif");
+            picker.FileTypeFilter.Add(".tiff");
+            picker.FileTypeFilter.Add(".heic");
+            picker.FileTypeFilter.Add(".heif");
+            picker.FileTypeFilter.Add(".avif");
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var files = await picker.PickMultipleFilesAsync();
+            if (files != null && files.Count > 0)
+            {
+                await ToolGrid.AddImagesAsync(files.Select(f => f.Path));
+                Log($"添加了 {files.Count} 张图片到列表");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("抠图:添加图片失败", ex);
+            Log($"添加失败:{ex.Message.Split('\n')[0]}");
         }
     }
 
     private async void BrowseOut_Click(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("抠图:选择输出文件夹");
-        var picker = new FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        var folder = await picker.PickSingleFolderAsync();
-        if (folder != null)
+        try
         {
-            OutDirBox.Text = folder.Path;
-            _customOutDir = folder.Path;
-            SaveSettings();   // 选择后立即记住(此前遗失)
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder != null)
+            {
+                OutDirBox.Text = folder.Path;
+                _customOutDir = folder.Path;
+                SaveSettings();   // 选择后立即记住(此前遗失)
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("抠图:选择输出目录失败", ex);
+            Log($"选择输出目录失败:{ex.Message.Split('\n')[0]}");
         }
     }
 

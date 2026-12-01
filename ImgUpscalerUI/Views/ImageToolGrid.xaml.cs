@@ -944,14 +944,25 @@ public sealed partial class ImageToolGrid : UserControl
 
     private async void DropBorder_Drop(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        // 【2026-12-01 全面自检】async void 里不能没有 catch:从压缩包里直接拖、
+        // 从网盘拖在线文件、从 Outlook 拖附件时,`Contains(StorageItems)` 为真而
+        // `GetStorageItemsAsync()` 会抛 COMException(MainPage 那份早就为它加了 try,这里漏了)。
+        // 异常从 async void 逃出去 = 直接退进程,用户看到的是"拖一张图,程序没了"。
+        try
         {
-            // 必须 await(不能 .Result)——UI 线程同步等待会死锁,表现为"拖不进去"
-            var items = await e.DataView.GetStorageItemsAsync();
-            var paths = items.OfType<Windows.Storage.StorageFile>()
-                .Where(f => IsImageExt(Path.GetExtension(f.Path)))
-                .Select(f => f.Path);
-            await AddImagesAsync(paths);
+            if (e.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                // 必须 await(不能 .Result)——UI 线程同步等待会死锁,表现为"拖不进去"
+                var items = await e.DataView.GetStorageItemsAsync();
+                var paths = items.OfType<Windows.Storage.StorageFile>()
+                    .Where(f => IsImageExt(Path.GetExtension(f.Path)))
+                    .Select(f => f.Path);
+                await AddImagesAsync(paths);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"图片拖入失败(已忽略,不影响列表里已有的图片):{ex.GetType().Name} {ex.Message}");
         }
     }
 

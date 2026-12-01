@@ -1283,42 +1283,62 @@ public sealed partial class UpscaleView : UserControl
     private async void PickBtn_Click(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("图片:点击「添加图片」");
-        var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add(".png");
-        picker.FileTypeFilter.Add(".jpg");
-        picker.FileTypeFilter.Add(".jpeg");
-        picker.FileTypeFilter.Add(".webp");
-        picker.FileTypeFilter.Add(".bmp");
-        picker.FileTypeFilter.Add(".tif");
-        picker.FileTypeFilter.Add(".tiff");
-        picker.FileTypeFilter.Add(".heic");
-        picker.FileTypeFilter.Add(".heif");
-        picker.FileTypeFilter.Add(".avif");
-        picker.FileTypeFilter.Add(".gif");   // 选第一帧(引擎不支持动图)
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        var files = await picker.PickMultipleFilesAsync();
-        if (files != null && files.Count > 0)
+        // 【2026-12-01 全面自检】选择器本身会抛(前一个对话框挡着时初始化失败),
+        // 解码超大图(TIFF/BMP)也会抛 —— async void 里没人接就直接退进程。
+        try
         {
-            await ToolGrid.AddImagesAsync(files.Select(f => f.Path));
-            Log($"添加了 {files.Count} 张图片到列表");
-            RefreshOutSpec();
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".png");
+            picker.FileTypeFilter.Add(".jpg");
+            picker.FileTypeFilter.Add(".jpeg");
+            picker.FileTypeFilter.Add(".webp");
+            picker.FileTypeFilter.Add(".bmp");
+            picker.FileTypeFilter.Add(".tif");
+            picker.FileTypeFilter.Add(".tiff");
+            picker.FileTypeFilter.Add(".heic");
+            picker.FileTypeFilter.Add(".heif");
+            picker.FileTypeFilter.Add(".avif");
+            picker.FileTypeFilter.Add(".gif");   // 选第一帧(引擎不支持动图)
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var files = await picker.PickMultipleFilesAsync();
+            if (files != null && files.Count > 0)
+            {
+                await ToolGrid.AddImagesAsync(files.Select(f => f.Path));
+                Log($"添加了 {files.Count} 张图片到列表");
+                RefreshOutSpec();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("图片:添加图片失败", ex);
+            Log($"添加失败:{ex.Message.Split('\n')[0]}");
+            await ShowErrorAsync("这批图片有读不出来的:" + ex.Message.Split('\n')[0]);
         }
     }
 
     private async void BrowseOut_Click(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("图片:选择输出文件夹");
-        var picker = new FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        var folder = await picker.PickSingleFolderAsync();
-        if (folder != null)
+        // 【2026-12-01 全面自检】用户选到只读目录/已拔掉的 U 盘时 SaveSettings 会抛,同样要接住。
+        try
         {
-            OutDirBox.Text = folder.Path;
-            _customOutDir = folder.Path;
-            SaveSettings();
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder != null)
+            {
+                OutDirBox.Text = folder.Path;
+                _customOutDir = folder.Path;
+                SaveSettings();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("图片:选择输出目录失败", ex);
+            Log($"选择输出目录失败:{ex.Message.Split('\n')[0]}");
         }
     }
 
@@ -1340,8 +1360,14 @@ public sealed partial class UpscaleView : UserControl
     /// <summary>界面上的"引擎能力"提示(黄色):当前引擎不支持用户已选的参数时必须显式说明,不许静默忽略。</summary>
     private void ShowEngineCapHint(string msg)
     {
-        EngineCapHint.Text = msg;
-        EngineCapHint.Visibility = Visibility.Visible;
+        // 【2026-12-01 全面自检】同一条禁令的另一半:写控件也必须自我保险。
+        // 现在是"靠纪律"(调用点恰好都在 UI 线程),改成"靠代码"—— 以后任何一次改动
+        // 让某个 await 落到后台,也不会再复现 12/01 那个 0x8001010E。
+        OnUiThread(() =>
+        {
+            EngineCapHint.Text = msg;
+            EngineCapHint.Visibility = Visibility.Visible;
+        });
     }
 
     /// <summary>ONNX 分支出图后的收尾(主流程与黑块重试共用),兑现两条"预览=结果"承诺:
@@ -1464,10 +1490,16 @@ public sealed partial class UpscaleView : UserControl
         finally
         {
             try { if (tmpExif != null) File.Delete(tmpExif); } catch { /* 清理失败忽略 */ }
-            _running = false;
-            ToolGrid.IsProcessing = false;
-            PauseBtn.IsEnabled = false;
-            ResumeBtn.IsEnabled = false;
+            // 【2026-12-01 全面自检】收尾必须回 UI 线程:前面 await 的是核心库方法
+            // (内部 ConfigureAwait(false)),续体可能已经不在 UI 线程;这是 async void,
+            // 一旦 RPC_E_WRONG_THREAD 抛出去就是整个进程退出。
+            OnUiThread(() =>
+            {
+                _running = false;
+                ToolGrid.IsProcessing = false;
+                PauseBtn.IsEnabled = false;
+                ResumeBtn.IsEnabled = false;
+            });
         }
     }
 

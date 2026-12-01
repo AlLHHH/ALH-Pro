@@ -549,7 +549,7 @@ public sealed partial class VideoView : UserControl
     private void DenoiseStrong_Checked(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
         => OnOptionChanged();
 
-    /// <summary>当前计算设备是否为核显(名字识别:Intel UHD/Iris/*Intel(R) Graphics* / AMD Radeon(TM) Graphics)。
+    /// <summary>当前计算设备是否为核显(名字识别:Intel UHD / Iris / Intel(R) Graphics / AMD Radeon(TM) Graphics)。
     /// 用引擎真实枚举按 -g 编号取名字(不能用注册表顺序索引——AMD 核显+NVIDIA 独显双卡机上两者顺序相反)。</summary>
     private bool CurrentIsIntegratedGpu()
     {
@@ -10908,27 +10908,43 @@ public sealed partial class VideoView : UserControl
     // ---------- 选择 ----------
     private async void PickVideoBtn_Click(object sender, RoutedEventArgs e)
     {
-        var picker = new FileOpenPicker();
-        foreach (var ext in VideoDropExts) picker.FileTypeFilter.Add(ext);
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        var files = await picker.PickMultipleFilesAsync();
-        if (files != null && files.Count > 0)
-            await AddVideosAsync(files.Select(f => f.Path).ToArray());
+        // 【2026-12-01 全面自检】选择器/入列都可能抛,async void 里没人接就是退进程。
+        try
+        {
+            var picker = new FileOpenPicker();
+            foreach (var ext in VideoDropExts) picker.FileTypeFilter.Add(ext);
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var files = await picker.PickMultipleFilesAsync();
+            if (files != null && files.Count > 0)
+                await AddVideosAsync(files.Select(f => f.Path).ToArray());
+        }
+        catch (Exception ex)
+        {
+            Log($"添加视频失败:{ex.GetType().Name} {ex.Message}");
+            ShowDropHint("这次添加没成功:" + ex.Message.Split('\n')[0]);
+        }
     }
 
     private async void BrowseOut_Click(object sender, RoutedEventArgs e)
     {
-        var picker = new FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        var folder = await picker.PickSingleFolderAsync();
-        if (folder != null)
+        try
         {
-            OutFileBox.Text = folder.Path;
-            _customOutDir = folder.Path;
-            SaveSettings();
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder != null)
+            {
+                OutFileBox.Text = folder.Path;
+                _customOutDir = folder.Path;
+                SaveSettings();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"选择输出文件夹失败:{ex.GetType().Name} {ex.Message}");
         }
     }
 
@@ -10981,6 +10997,11 @@ public sealed partial class VideoView : UserControl
     {
         // 关键:标记事件已处理,阻止冒泡到外层容器重复触发(否则拖入一次会添加两次)
         e.Handled = true;
+        // 【2026-12-01 全面自检】整个方法包一层:async void 里没有 catch,任何一条
+        // 读不出来的文件(压缩包内、网盘在线、被占用)都会把异常抛到进程级别 → 直接退出。
+        // 拖放是最高频操作,一条坏文件就够,所以必须有兜底。
+        try
+        {
         string formats;
         try { formats = string.Join(",", e.DataView.AvailableFormats); } catch { formats = "(读不出格式)"; }
         bool hasItems = e.DataView.Contains(StandardDataFormats.StorageItems);
@@ -11018,6 +11039,12 @@ public sealed partial class VideoView : UserControl
             // 典型:从浏览器/聊天软件直接拖图片或链接,拿到的是文本/URL 而不是文件
             Log("拖入被拒:这次拖拽里没有文件列表(浏览器、聊天软件常这样给数据)");
             ShowDropHint("拖进来的不是文件(可能来自浏览器或聊天软件)。请先存到本地,或点上面的「添加视频」。");
+        }
+        }
+        catch (Exception ex)
+        {
+            Log($"拖入失败(已忽略,不影响列表里已有视频):{ex.GetType().Name} {ex.Message}");
+            ShowDropHint("读取拖进来的文件失败。若文件还在压缩包里、或在网盘上没下载完,先存到本地再拖;也可以点上面的「添加视频」。");
         }
     }
 
