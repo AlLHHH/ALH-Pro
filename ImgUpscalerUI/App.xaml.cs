@@ -979,15 +979,62 @@ namespace ALHPro
                 try { AppLogger.Error("主界面(MainPage)构造失败", exNav); } catch { }
                 try { WriteCrashDiagnostic(exNav); } catch { }
                 StartupTrace("主界面构造失败: " + exNav.GetType().Name + " — " + exNav.Message);
+                // 【2026-12-01】这类失败绝大多数不是"我们写错了界面",而是**安装目录里的文件不是同一批**:
+                // 旧版本还在运行时装新版(占用中的文件被跳过)、下载/解压被截断、杀软把文件隔离成 0 字节。
+                // 用户看到的只有一句"XAML parsing failed",退出诊断里连行号都没有 —— 完全无从下手。
+                // 这里顺手做一次完整性自检,把"到底哪个文件不对"直接写进窗口和诊断日志。
+                string integrityMsg = "";
                 try
                 {
-                    rootFrame.Content = new Microsoft.UI.Xaml.Controls.TextBlock
+                    var dir = AppContext.BaseDirectory;
+                    var snapshot = AlhPro.Core.InstallIntegrity.Snapshot(dir,
+                        AlhPro.Core.InstallIntegrity.ResourcesPri,
+                        AlhPro.Core.InstallIntegrity.AppAssembly,
+                        AlhPro.Core.InstallIntegrity.XamlRuntime);
+                    var problems = AlhPro.Core.InstallIntegrity.Check(UpdateChecker.CurrentVersion, snapshot);
+                    integrityMsg = AlhPro.Core.InstallIntegrity.Describe(problems);
+                    // 无论自检有没有发现问题,都把探测到的事实写进日志(下次直接看这里就够)
+                    var facts = string.Join(" / ", snapshot.Select(f => $"{f.Name}={f.Length:N0}B v{f.Version}"));
+                    AppLogger.Info("安装完整性自检:" + (integrityMsg.Length > 0 ? integrityMsg : "未发现确定问题") + " | 事实:" + facts);
+                }
+                catch (Exception exChk)
+                {
+                    try { AppLogger.Warn("安装完整性自检本身失败:" + exChk.Message); } catch { }
+                }
+                try
+                {
+                    // 这一段是用户唯一能看到的线索,排版必须自己搭:
+                    // 早先试过"一个大 TextBlock + \n",实测(2026-12-01 把 ALHPro.pri 打成 0 字节复现)
+                    // 长句不换行、直接顶出窗口右边,用户还是看不清。所以拆成几个 TextBlock,套滚动条。
+                    var hint = integrityMsg.Length > 0 ? integrityMsg : "安装目录里没发现缺文件,可能是界面文件与主程序版本不一致。";
+                    var panel = new Microsoft.UI.Xaml.Controls.StackPanel
                     {
-                        Text = "主界面加载失败,已记录到诊断日志。\n\n" +
-                               "%LOCALAPPDATA%\\ALHPro\\diagnostic.log\n\n" + exNav.Message,
-                        TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-                        Margin = new Microsoft.UI.Xaml.Thickness(24),
-                        IsTextSelectionEnabled = true,
+                        Margin = new Microsoft.UI.Xaml.Thickness(28, 24, 28, 24),
+                        Spacing = 12,
+                    };
+                    void Add(string text, double size, double opacity = 1)
+                    {
+                        panel.Children.Add(new Microsoft.UI.Xaml.Controls.TextBlock
+                        {
+                            Text = text,
+                            FontSize = size,
+                            Opacity = opacity,
+                            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+                            IsTextSelectionEnabled = true,   // 允许复制,方便用户贴给我们
+                        });
+                    }
+                    Add("主界面加载失败(界面文件没能读出来)", 22);
+                    Add("自检结果:" + hint, 14);
+                    Add("怎么办:先把 ALH Pro 完全退出(任务栏右下角也要退掉),再用安装包覆盖安装一次。\n"
+                        + "如果还不行,多半是安装包在下载 / 解压时被拦截或截断了,请重新下载安装包。", 14);
+                    Add("诊断日志:%LOCALAPPDATA%\\ALHPro\\diagnostic.log", 12, 0.75);
+                    Add("原始错误:" + exNav.Message, 12, 0.6);
+                    rootFrame.Content = new Microsoft.UI.Xaml.Controls.ScrollViewer
+                    {
+                        Content = panel,
+                        HorizontalScrollMode = Microsoft.UI.Xaml.Controls.ScrollMode.Disabled,
+                        HorizontalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled,
+                        VerticalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Auto,
                     };
                 }
                 catch { }

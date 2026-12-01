@@ -981,8 +981,35 @@ public sealed partial class UpscaleView : UserControl
         get => EngineService.ResolveEngineGpu(AppSettings.GpuIndex);
     }
 
+    /// <summary>
+    /// 在 UI 线程上执行。await 之后续体有可能落在后台线程(只要链条里有 ConfigureAwait(false)),
+    /// 此时直接读写控件会抛 RPC_E_WRONG_THREAD(0x8001010E) —— 而 async void 里抛出的这个异常
+    /// 是"未处理异常",会直接把程序带走。2026-12-01 用户诊断包就是这么退出的。
+    /// </summary>
+    private void OnUiThread(Action action)
+    {
+        if (action is null) return;
+        var q = DispatcherQueue;
+        if (q is null || q.HasThreadAccess) { action(); return; }
+        q.TryEnqueue(() =>
+        {
+            try { action(); }
+            catch (Exception ex) { AppLogger.Warn("界面更新失败(已忽略):" + ex.Message); }
+        });
+    }
+
     private void UpdateRunState()
     {
+        // 自保:不在 UI 线程就转过去再做(调用点可能来自 await 之后)
+        if (DispatcherQueue is { } dq && !dq.HasThreadAccess)
+        {
+            dq.TryEnqueue(() =>
+            {
+                try { UpdateRunState(); }
+                catch (Exception ex) { AppLogger.Warn("界面更新失败(已忽略):" + ex.Message); }
+            });
+            return;
+        }
         RunBtn.IsEnabled = ToolGrid.Items.Count > 0 && !_running;
         // 耗时提示(黄色):启用耗时功能时,显示在"开始处理"下方(开什么显示什么)
         if (SpeedHint != null)
@@ -1640,8 +1667,11 @@ public sealed partial class UpscaleView : UserControl
                             bool preOnnx = gpuId < 0
                                 || EngineService.ShouldUseOnnxWaifu2x()
                                 || !AlhPro.Core.NcnnProbeRouting.KeepsNcnn(
-                                       await EngineService.EnsureNcnnProbeDecisionAsync("waifu2x", gpuId, null, ct)
-                                           .ConfigureAwait(false));
+                                       // 【禁止 ConfigureAwait(false)·2026-12-01】这里一旦切走 UI 上下文,
+                                       // 后面所有 await 的续体都落在后台线程,收尾那段 RunBtn.IsEnabled 会
+                                       // 抛 RPC_E_WRONG_THREAD(0x8001010E)把整个程序带走。
+                                       // 真机证据:用户诊断包 20261201_1752 的未处理异常栈。
+                                       await EngineService.EnsureNcnnProbeDecisionAsync("waifu2x", gpuId, null, ct));
                             if (preOnnx && EsrganOnnxService.FindWaifu2xModel() != null)
                                 await AbandonOnCancelAsync(
                                     EsrganOnnxService.UpscaleAsync(srcPath, tmpDenoise, 1,
@@ -1676,7 +1706,7 @@ public sealed partial class UpscaleView : UserControl
                             {
                                 // 【2026-11-12】三态:没测通(显存不足/被跳过)不算"不可用",照旧用 ncnn。
                                 var decision = await EngineService
-                                    .EnsureNcnnProbeDecisionAsync("realesrgan", gpuId, plan.Model, ct).ConfigureAwait(false);
+                                    .EnsureNcnnProbeDecisionAsync("realesrgan", gpuId, plan.Model, ct);
                                 esrganNcnnOk = AlhPro.Core.NcnnProbeRouting.KeepsNcnn(decision);
                                 if (decision == AlhPro.Core.NcnnProbeReport.NotConcluded)
                                     Log("本次未能实测该显卡(见上方探测日志),仍按 ncnn 处理;真跑不起来会走引擎自身的降级链(换卡或 CPU)。");
@@ -1693,8 +1723,7 @@ public sealed partial class UpscaleView : UserControl
                                 || gpuId < 0
                                 // 【2026-11-15】同上:只有实测不可用才切 ONNX,没测成仍走 ncnn
                                 || !AlhPro.Core.NcnnProbeRouting.KeepsNcnn(
-                                       await EngineService.EnsureNcnnProbeDecisionAsync("waifu2x", gpuId, null, ct)
-                                           .ConfigureAwait(false))))
+                                       await EngineService.EnsureNcnnProbeDecisionAsync("waifu2x", gpuId, null, ct))))
                             onnxPath = EsrganOnnxService.FindWaifu2xModel(model);
                         if (onnxPath != null)
                         {
@@ -1855,8 +1884,7 @@ public sealed partial class UpscaleView : UserControl
                 Log($"  ✓ 完成 → {Path.GetFileName(outPath)}");
                 okCount++;
             }
-            TaskProgress.Value = 100;
-            TaskStatus.Text = $"完成 {okCount} 张";
+            OnUiThread(() => { TaskProgress.Value = 100; TaskStatus.Text = $"完成 {okCount} 张"; });
             var taskSpan = DateTime.Now - taskStart;
             Log($"任务结束:成功 {okCount} 张,失败 {failCount} 张,耗时 {(int)taskSpan.TotalMinutes}分{taskSpan.Seconds}秒");
             StatusChanged?.Invoke($"完成 {okCount} 张 → {outDir}");
@@ -1864,14 +1892,14 @@ public sealed partial class UpscaleView : UserControl
         }
         catch (OperationCanceledException)
         {
-            TaskStatus.Text = "已取消";
+            OnUiThread(() => TaskStatus.Text = "已取消");
             var cancelSpan = DateTime.Now - taskStart;
             Log($"任务已取消(已完成 {okCount} 张,失败 {failCount} 张,耗时 {(int)cancelSpan.TotalMinutes}分{cancelSpan.Seconds}秒)");
             StatusChanged?.Invoke("已取消");
         }
         catch (Exception ex)
         {
-            TaskStatus.Text = "失败";
+            OnUiThread(() => TaskStatus.Text = "失败");
             AppLogger.Error("图片任务中断", ex);
             Log($"任务中断:{ex.Message}");
             StatusChanged?.Invoke("失败: " + ex.Message);
@@ -1885,10 +1913,16 @@ public sealed partial class UpscaleView : UserControl
             _paused = false;
             _resumeTcs = null;
             _runItems = null;
-            ToolGrid.IsProcessing = false;
-            ToolGrid.IsPaused = false;
-            CancelBtn.IsEnabled = false;
-            UpdateRunState();
+            // 【2026-12-01】收尾这几个都是在 await 之后做的:一旦链条里丢了 UI 上下文,
+            // 直接写控件就会抛 RPC_E_WRONG_THREAD,而 async void 里抛这个 = 程序直接退出。
+            // 统一走 OnUiThread(与 ImageToolGrid.RunOnUi 同一套自保思路)。
+            OnUiThread(() =>
+            {
+                ToolGrid.IsProcessing = false;
+                ToolGrid.IsPaused = false;
+                CancelBtn.IsEnabled = false;
+            });
+            UpdateRunState();   // 自身也带线程判断
         }
     }
 
