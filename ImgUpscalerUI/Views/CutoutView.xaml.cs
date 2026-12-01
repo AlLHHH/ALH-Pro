@@ -1093,7 +1093,21 @@ public sealed partial class CutoutView : UserControl
     }
 
     /// <summary>模型缺失提示条「查看安装方法」:弹窗给出白话步骤(含网盘完整版说明)。</summary>
-    private async void ShowModelHelp_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 ShowModelHelp_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void ShowModelHelp_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+{
+    try
+    {
+        await ShowModelHelp_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(CutoutView.xaml.cs::ShowModelHelp_Click)", ex);
+    }
+}
+
+private async Task ShowModelHelp_ClickImpl(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
         AppLogger.UserAction("抠图:点击「查看安装方法」(模型缺失帮助)");
         var txt = new TextBlock

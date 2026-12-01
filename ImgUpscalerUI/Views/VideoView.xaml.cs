@@ -4194,7 +4194,21 @@ public sealed partial class VideoView : UserControl
         }
     }
 
-    private async void RemoveVideo_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 RemoveVideo_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void RemoveVideo_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await RemoveVideo_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(VideoView.xaml.cs::RemoveVideo_Click)", ex);
+    }
+}
+
+private async Task RemoveVideo_ClickImpl(object sender, RoutedEventArgs e)
     {
         var selected = VideoList.SelectedItems.Cast<VideoItem>().ToArray();
         if (selected.Length == 0) return;
@@ -4565,7 +4579,21 @@ public sealed partial class VideoView : UserControl
     }
 
     // 保存:把右侧各视频输入的帧率正式应用,并锁定编辑(想改:点「恢复」解锁)
-    private async void SaveFpsBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 SaveFpsBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void SaveFpsBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await SaveFpsBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(VideoView.xaml.cs::SaveFpsBtn_Click)", ex);
+    }
+}
+
+private async Task SaveFpsBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         int saved = 0;
         foreach (var item in _videos)
@@ -4599,7 +4627,21 @@ public sealed partial class VideoView : UserControl
         ClearDoneBtn.IsEnabled = _videos.Any(v => v.IsDone);   // 有已完成(灰)项目时才可清除
     }
 
-    private async void VideoList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 VideoList_SelectionChangedImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void VideoList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+{
+    try
+    {
+        await VideoList_SelectionChangedImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(VideoView.xaml.cs::VideoList_SelectionChanged)", ex);
+    }
+}
+
+private async Task VideoList_SelectionChangedImpl(object sender, SelectionChangedEventArgs e)
     {
         // 多选模式:取最后点击的项作为"当前选中"
         var sel = VideoList.SelectedItems.Count > 0
@@ -4629,7 +4671,21 @@ public sealed partial class VideoView : UserControl
     /// (回填只在"选中变化"和"入列时待处理恰好 1 个"时发生)。ItemClick 不依赖选中状态:点谁显示谁。
     /// 【归属不变】框的来源仍记成被点的那个视频(_inputFpsOwner):处理时的残留防线照旧要求
     /// owner 必须是本次要处理的第一个视频,否则忽略并写日志 —— 显示放开、取值口径一点没放宽。</summary>
-    private async void VideoList_ItemClick(object sender, ItemClickEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 VideoList_ItemClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void VideoList_ItemClick(object sender, ItemClickEventArgs e)
+{
+    try
+    {
+        await VideoList_ItemClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(VideoView.xaml.cs::VideoList_ItemClick)", ex);
+    }
+}
+
+private async Task VideoList_ItemClickImpl(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is not VideoItem clicked) return;
         _lastClickedItem = clicked;
@@ -5769,7 +5825,21 @@ public sealed partial class VideoView : UserControl
     }
 
     /// <summary>「预览效果」按钮:打开预览页(默认把视频设成右侧选中的那个)。</summary>
-    private async void RunPreviewBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 RunPreviewBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void RunPreviewBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await RunPreviewBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(VideoView.xaml.cs::RunPreviewBtn_Click)", ex);
+    }
+}
+
+private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         Crumb("主页面 · 点「预览效果」");   // 【2026-10-15】这一路历史上崩过(对话框并发),面包屑留痕
         if (_running || _runItems != null || _effBusy)
@@ -9191,7 +9261,21 @@ public sealed partial class VideoView : UserControl
     //   另外 4 处指向该功能的提示文案也改了(否则会叫人去点一个不存在的按钮)。
     // 【别再加回来】用户已两次点名(先加后删);「两者同时 / 左右对比 / 慢放」三个对比模式不受影响。
     // ========================================================================================
-    private async void EffectRunBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 EffectRunBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void EffectRunBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await EffectRunBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(VideoView.xaml.cs::EffectRunBtn_Click)", ex);
+    }
+}
+
+private async Task EffectRunBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         Crumb("视频预览页 · 点「开始预览」(真跑一小段)");
         if (_effBusy) return;
@@ -11520,7 +11604,21 @@ public sealed partial class VideoView : UserControl
     private static (double lo, double hi) StageSpanOf(string stageKey)
         => AlhPro.Core.ProgressBands.OfKey(stageKey);
 
-    private async void RunBtn_Click(object sender, RoutedEventArgs e) => await RunBatchAsync(null);
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 RunBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void RunBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await RunBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(VideoView.xaml.cs::RunBtn_Click)", ex);
+    }
+}
+
+private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await RunBatchAsync(null);
 
     /// <summary>
     /// 「预览效果」一次预览的上下文。预览与正式处理走【同一条流水线、同一份参数快照】

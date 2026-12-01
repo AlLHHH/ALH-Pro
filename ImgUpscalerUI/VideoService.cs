@@ -1297,7 +1297,8 @@ public static partial class VideoService
                         ct: ct, progress: progress, stage: "去重分析(帧差+SSIM)"), ct);   // 手动模式"微动防线"开关(默认开)
                     if (dropM.Count > 0)
                     {
-                        dedupDroppedFrames.AddRange(dropM);
+                        // 【2026-12-01 自检】这里原来还有一次 dedupDroppedFrames.AddRange(dropM),
+                        // 与下面那行重复 ⇒「去重 A→B / 删 N 帧」的 N 正好翻倍(审计实测),已删。
                         var allM = Directory.EnumerateFiles(framesIn, "*.jpg")
                             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
                         // 尾帧恒保留(与智能分支同判据):结尾画面组绝不因去重而丢;
@@ -4573,7 +4574,13 @@ public static partial class VideoService
                     (warn.Length > 0 ? " ⚠ " + warn : " ✓"));
                 outWarn = warn;
             }
-            catch { /* 校验失败不影响完成 */ }
+            catch (Exception exCheck)
+            {
+                // 【2026-12-01 自检】原来是空 catch:校验自己抛异常 = 校验通过,还把任务标成"已完成"。
+                // 现在至少留痕,并让结算行显示"未采集",不假装查过了。
+                AppLogger.Warn($"输出校验没做成(不影响出片,但这次没有核对帧率/时长):{exCheck.Message}");
+                outWarn = "输出校验没做成";
+            }
             // ===== 【任务 U】处理结束的"本次统计"一行(含各阶段实测耗时 / 帧数 / 临时盘 / 清理量 / 顺序判定) =====
             // 【诚实口径】每一项都写明来源;测不到的项一律写"未采集",**不填假数**:
             //   · 阶段耗时 = 独立秒表在 5 个锚点打点(准备/补帧+超分/后处理/编码/输出校验),不串用 StageElapsed 的表;

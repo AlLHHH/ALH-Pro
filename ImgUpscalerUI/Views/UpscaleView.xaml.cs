@@ -623,7 +623,21 @@ public sealed partial class UpscaleView : UserControl
     }
 
     /// <summary>把当前图片参数保存为一个预设(命名对话框;上限 100)。</summary>
-    private async void SavePresetBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 SavePresetBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void SavePresetBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await SavePresetBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(UpscaleView.xaml.cs::SavePresetBtn_Click)", ex);
+    }
+}
+
+private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         var list = LoadImgPresets();
         if (list.Count >= MaxImgPresets)

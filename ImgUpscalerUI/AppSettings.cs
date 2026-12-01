@@ -95,19 +95,16 @@ public static class AppSettings
             }
             // 主文件读不出来(截断/损坏)时回退到 Save 时留下的 .bak —— 否则一次断电就把显卡编号、
             // 临时目录、自检结论、问卷状态全丢成默认值。
-            string raw;
-            try
+            // 【2026-12-01 自检】原来只有"读文件抛异常"才回退 .bak;文件没坏但内容是半截 JSON
+            // (断电/强杀留下的典型形态)时反序列化抛异常,直接落到最外层空 catch ⇒ 照样全丢。
+            // 现在读写都过 TryParse,解析失败也回退 .bak,并把"回退了"写进日志。
+            var d = TryParse(FilePath, out var mainBad) ?? TryParse(FilePath + ".bak", out _);
+            if (d is null)
             {
-                raw = File.ReadAllText(FilePath);
+                if (mainBad) AppLogger.Warn("设置文件读不出来(主文件与 .bak 都不行),本次用默认值:" + FilePath);
+                return;
             }
-            catch
-            {
-                string bak = FilePath + ".bak";
-                if (!File.Exists(bak)) throw;
-                raw = File.ReadAllText(bak);
-            }
-            var d = System.Text.Json.JsonSerializer.Deserialize<Data>(raw);
-            if (d is null) return;
+            if (mainBad) AppLogger.Warn("设置主文件解析失败,已回退到 .bak:" + FilePath);
             AutoRemoveDone = d.AutoRemoveDone;
             GpuIndex = d.GpuIndex;
             GpuName = d.GpuName ?? "";
@@ -131,7 +128,30 @@ public static class AppSettings
             HideUpdatePopup = d.HideUpdatePopup;
             PendingUpdateTag = d.PendingUpdateTag ?? "";
         }
-        catch { /* 读取失败用默认值 */ }
+        catch (Exception ex)
+        {
+            // 【2026-12-01 自检】原来是空 catch:字段赋值里任何一处抛异常都会静默用默认值。
+            AppLogger.Warn("读取设置失败(本次用默认值):" + ex.Message);
+        }
+    }
+
+    /// <summary>读一个设置文件并解析;读不到或解析不出来返回 null,<paramref name="bad"/> 标出"文件在但内容不对"。</summary>
+    private static Data? TryParse(string path, out bool bad)
+    {
+        bad = false;
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var raw = File.ReadAllText(path);
+            var d = System.Text.Json.JsonSerializer.Deserialize<Data>(raw);
+            if (d is null) bad = true;
+            return d;
+        }
+        catch
+        {
+            bad = true;
+            return null;
+        }
     }
 
     /// <summary>写入锁(多线程并发 Save 时防止文件写入交错损坏)。</summary>
@@ -168,7 +188,11 @@ public static class AppSettings
                     });
                 WriteAtomic(FilePath, json);
             }
-            catch { /* 保存失败忽略 */ }
+            catch (Exception ex)
+            {
+                // 【2026-12-01 自检】原来是空 catch:写盘失败(磁盘满/被杀软锁)完全没有痕迹。
+                AppLogger.Warn("保存设置失败:" + ex.Message);
+            }
         }
     }
 
@@ -179,7 +203,14 @@ public static class AppSettings
     {
         string tmp = path + ".tmp";
         string bak = path + ".bak";
-        File.WriteAllText(tmp, text);
+        // 【2026-12-01 自检】原来 File.WriteAllText 写完就 Replace:数据还在系统缓存里,
+        // 断电时可能"文件存在、内容是空的" —— 这里落盘(fsync)之后再替换。
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(bytes, 0, bytes.Length);
+            fs.Flush(flushToDisk: true);
+        }
         try
         {
             if (File.Exists(path)) File.Replace(tmp, path, bak, ignoreMetadataErrors: true);

@@ -251,6 +251,13 @@ public static class VideoEncodeGuard
         "No capable devices found",                     // NVENC:没有能干这活的设备
         "device creation failed",                       // 通用:设备创建失败
         "Error creating an encoder context",            // 通用:编码器上下文创建失败
+        // 【2026-12-01 自检补】NVENC 在【参数超出等级/宏块上限】时的原话。
+        // 真机证据:预览按整片时长算帧数 ⇒ 3760×2160 @1112fps ⇒
+        // "InitializeEncoder failed: invalid param (8): Invalid Level." + "Conversion failed!"
+        // 这类不是"瞬时失败",重试 3+8 秒毫无意义,必须按"打不开"处理(换编码器/降参数)。
+        "InitializeEncoder failed",
+        "invalid param (",
+        "Invalid Level",
     };
 
     /// <summary>【2026-10-20】"命令本身写错了"的**文本身份**:ffmpeg 在**读参数阶段**就拒绝的原话

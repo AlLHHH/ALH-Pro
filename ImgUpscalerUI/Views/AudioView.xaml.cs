@@ -767,7 +767,21 @@ public sealed partial class AudioView : UserControl
     }
 
     // ---------- 选择文件 ----------
-    private async void PickAudioBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 PickAudioBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void PickAudioBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await PickAudioBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(AudioView.xaml.cs::PickAudioBtn_Click)", ex);
+    }
+}
+
+private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("音频:点击「选择音频文件」");
         var picker = new FileOpenPicker();

@@ -356,7 +356,21 @@ public sealed partial class ImageToolGrid : UserControl
         }
     }
 
-    private async void RemoveBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 RemoveBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void RemoveBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await RemoveBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(ImageToolGrid.xaml.cs::RemoveBtn_Click)", ex);
+    }
+}
+
+private async Task RemoveBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         var selected = ImageGrid.SelectedItems.OfType<ImageItem>().ToList();
         if (selected.Count == 0) return;
@@ -596,7 +610,21 @@ public sealed partial class ImageToolGrid : UserControl
 
     private void PencilCloseBtn_Click(object sender, RoutedEventArgs e) => HidePencilPanel();
 
-    private async void RenameBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 RenameBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void RenameBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await RenameBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(ImageToolGrid.xaml.cs::RenameBtn_Click)", ex);
+    }
+}
+
+private async Task RenameBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         if (_pencilItem is not ImageItem item) return;
         await RenameItemAsync(item);
@@ -647,7 +675,21 @@ public sealed partial class ImageToolGrid : UserControl
     }
 
     // ---------- 批量改名(wo, wo1, wo2...;自动避开其他图片已用的输出名) ----------
-    private async void BatchRenameBtn_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 BatchRenameBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void BatchRenameBtn_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await BatchRenameBtn_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(ImageToolGrid.xaml.cs::BatchRenameBtn_Click)", ex);
+    }
+}
+
+private async Task BatchRenameBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         var selected = ImageGrid.SelectedItems.OfType<ImageItem>().ToList();
         if (selected.Count == 0)
@@ -854,7 +896,21 @@ public sealed partial class ImageToolGrid : UserControl
     }
 
     // 放大选区:把框选区域交给页面(图片放大页)做 AI 放大
-    private async void RegionUpscale_Click(object sender, RoutedEventArgs e)
+    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
+// 真正的实现挪到 RegionUpscale_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
+private async void RegionUpscale_Click(object sender, RoutedEventArgs e)
+{
+    try
+    {
+        await RegionUpscale_ClickImpl(sender, e);
+    }
+    catch (Exception ex)
+    {
+        AppLogger.Error("界面操作失败(ImageToolGrid.xaml.cs::RegionUpscale_Click)", ex);
+    }
+}
+
+private async Task RegionUpscale_ClickImpl(object sender, RoutedEventArgs e)
     {
         if (_cropItem is null) return;
         if (GetSelPixelRect() is not (int x, int y, int w, int h) || w < 8 || h < 8)
