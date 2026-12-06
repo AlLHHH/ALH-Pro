@@ -2043,12 +2043,12 @@ public sealed partial class MainPage : Page
             FontSize = 11,
             Opacity = 0.9,
         };
-        // 统一用 ContentDialog 原生按钮(Primary=同意并继续 / Close=退出程序),并排在最底部,布局整齐不割裂。
+        // 统一用 ContentDialog 原生按钮(Primary=我已了解并继续 / Close=退出程序),并排在最底部,布局整齐不割裂。
         var dlg = new ContentDialog
         {
             Title = "欢迎使用 ALH Pro",
             XamlRoot = this.XamlRoot,
-            PrimaryButtonText = "同意并继续",
+            PrimaryButtonText = "我已了解并继续",
             CloseButtonText = "退出程序",
             IsPrimaryButtonEnabled = false,   // 倒计时结束才可点
             DefaultButton = ContentDialogButton.Primary,
@@ -2060,7 +2060,7 @@ public sealed partial class MainPage : Page
                     new TextBlock
                     {
                         Text = $"本程序为「ALH Pro v{UpdateChecker.CurrentVersion}」正式版:\n\n" +
-                            "· 图片超分 / AI 抠图 / 视频超分补帧去重,全部本地处理,不上传任何数据;\n" +
+                            "· 图片超分 / AI 抠图 / 视频超分补帧去重,素材处理全程本地,不上传你的文件;\n" +
                             "· 处理前建议备份重要素材(AI 处理可能有边缘瑕疵)。\n\n" +
                             UserAgreementText(),
                         TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
@@ -2110,7 +2110,7 @@ public sealed partial class MainPage : Page
         };
         checkTimer.Start();
 
-        // 按钮倒计时(3 秒):期间「同意并继续」禁用并显示剩余秒数,结束才可点(布局统一用原生按钮,底部并排)
+        // 按钮倒计时(3 秒):期间「我已了解并继续」禁用并显示剩余秒数,结束才可点(布局统一用原生按钮,底部并排)
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(1);
         timer.IsRepeating = true;
@@ -2119,12 +2119,12 @@ public sealed partial class MainPage : Page
             remain--;
             if (remain > 0)
             {
-                dlg.PrimaryButtonText = $"同意并继续 ({remain})";
+                dlg.PrimaryButtonText = $"我已了解并继续 ({remain})";
             }
             else
             {
                 timer.Stop();
-                dlg.PrimaryButtonText = "同意并继续";
+                dlg.PrimaryButtonText = "我已了解并继续";
                 dlg.IsPrimaryButtonEnabled = true;
             }
         };
@@ -2251,12 +2251,12 @@ public sealed partial class MainPage : Page
 
     /// <summary>用户协议全文(首次启动弹窗 + 「关于」页共用,保证两处一致)。</summary>
     private static string UserAgreementText() =>
-        "【用户协议】\n" +
-        "1. 本软件为免费工具,仅用于个人合法用途,请勿用于侵权、违法或有损他人权益的用途;\n" +
-        "2. 处理结果仅供参考,重要素材请务必自行备份,因使用本软件造成的任何损失由使用者自行承担;\n" +
-        "3. 本软件以 GPL-3.0 开源,可自由使用与修改;再分发时请保留版权与许可信息,改动版同样以 GPL-3.0 提供源码;引擎/模型版权归各自作者所有;\n" +
-        "4. 本软件所有处理在本机完成,不上传、不收集任何用户数据。\n" +
-        "5. 您已阅读并同意本协议后,方可继续使用本软件;若不同意,请退出程序。";
+        "【用户协议与使用提醒】\n" +
+        "1. 本软件本体依据 GNU GPL-3.0 授权,允许个人及商业用途;请勿用于侵权、违法或有损他人权益的用途,并确保您对处理与发布的素材拥有合法权利;\n" +
+        "2. AI 增强、补帧等处理可能合成或推断画面细节,结果仅供参考;重要素材请务必核对原件并自行备份,因使用本软件造成的任何损失由使用者自行承担;\n" +
+        "3. 本软件以 GPL-3.0 开源,可自由使用与修改;再分发时请保留版权与许可信息,分发未修改或修改版的目标码均须按 GPL-3.0 第 6 条提供对应源码(改动版另遵第 5 条);第三方组件适用各自许可,版权归各自作者所有;\n" +
+        "4. 媒体素材处理全程在本机完成,不上传你的文件或个人信息;仅在检查更新、拉取提示与广告、或你主动点击外链时发起网络请求(对端服务按网络协议可见 IP 与请求头),详见《隐私政策》。\n" +
+        "5. 上述内容是对 GPL-3.0 授权与使用风险的说明,不构成对 GPL 权利的额外限制;阅读后即可继续使用本软件。";
 
     /// <summary>「关于」页查看用户协议(独立弹窗,可滚动看全)。</summary>
     private void ShowUserAgreement()
@@ -2270,7 +2270,7 @@ public sealed partial class MainPage : Page
                 VerticalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Auto,
                 Content = new TextBlock
                 {
-                    Text = "以下为《用户协议》全文,您在首次启动时已阅读并同意,现向您展示以便随时回顾:\n\n" + UserAgreementText(),
+                    Text = "以下为《用户协议与使用提醒》全文,您在首次启动时已阅读并知悉,现向您展示以便随时回顾:\n\n" + UserAgreementText(),
                     FontSize = 12,
                     TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
                 },
@@ -2306,7 +2306,7 @@ public sealed partial class MainPage : Page
         _ = ALHPro.SafeDialog.ShowAsync(dlg, "声明");
     }
 
-    /// <summary>《声明》全文(与仓库根 声明.md 一致,此处内嵌供关于页展示)。</summary>
+    /// <summary>《声明》全文(与仓库根 声明.md 的核心条款、版本号与组件清单保持一致,此处内嵌供关于页展示)。</summary>
     private static string DeclarationText() =>
         "一、免责声明\n" +
         "1. 本软件以\"现状\"(AS IS)提供,不附带任何明示或默示担保(含适销性、特定用途、不侵权)。\n" +
@@ -2320,20 +2320,22 @@ public sealed partial class MainPage : Page
         "2. 赞助仅用于支持作者持续更新、修复与维护软件(覆盖设备、带宽、时间成本)。\n" +
         "3. 赞助不构成购买,不提供特权或额外功能;赞助后不支持退还。\n" +
         "4. 请理性赞助、量力而行;未成年人请在监护人同意下操作。\n" +
-        "5. 赞助即表示已阅读并同意本条。\n\n" +
+        "5. 发生赞助即表示已阅读并同意本条。\n\n" +
         "三、广告说明(合规告知)\n" +
         "1. 本软件为免费软件,通过左侧底部「广告」区域展示合作方广告,以维持开发与维护成本。\n" +
         "2. 广告内容由广告主提供,由作者按合规要求审核后展示;右上角「推广」角标用于标识广告性质。\n" +
         "3. 您可随时点广告卡右上角「✕」隐藏本次,或在「设置 → 本次运行不显示广告」勾选(勾选只对本次运行生效,重启软件自动恢复显示;广告是本软件维持开发的唯一来源,没有永久关闭项)。关闭不影响软件任何功能。\n" +
-        "4. 本软件不收集您的任何个人信息用于广告定向/推荐,不将您的使用数据上传给任何广告方。\n\n" +
+        "4. 本软件不收集您的任何个人信息用于广告定向/推荐,不将您的使用数据上传给任何广告方。\n" +
+        "5. 广告文案与图片从公开仓库及公共镜像拉取用于展示,该过程只读取公开内容,不传输您的文件或个人信息。\n\n" +
         "四、版权与许可\n" +
-        "1. 本软件以 GNU GPL v3 开源:可自由使用、修改、再分发(含商业使用);须保留版权与许可信息,分发改动版须同样以 GPL-3.0 提供源码。\n" +
-        "2. 本软件基于若干开源软件构建,受各自开源许可约束(见 THIRD_PARTY_NOTICES.txt)。\n\n" +
-        "五、第三方软件\n" +
-        "本软件集成 FFmpeg、Real-ESRGAN、waifu2x-ncnn、Real-CUGAN、RIFE、Anime4K 着色器、ONNX Runtime、BiRefNet、Demucs、LavaSR 等开源引擎/模型;其版权、许可与免责见随软件附带的 THIRD_PARTY_NOTICES.txt 及各项目主页。\n\n" +
+        "1. 本软件本体采用 GNU GPL-3.0 开源:可自由使用、修改、再分发(含商业使用);分发时须保留版权与许可原文,分发未修改或修改版的目标码均须按 GPL-3.0 第 6 条提供对应源码(改动版另遵第 5 条)。\n" +
+        "2. 本免费版完全免费、无会员、无内购,并以 GPL-3.0 开源;界面中带金色「专业版」标识的部分模型/加速能力属于独立的商业版 ALH Pro 专业版,免费版不包含,不影响免费版全部既有功能。\n" +
+        "3. 本软件基于若干开源软件构建,第三方组件仍按各自许可分发与约束(见 THIRD_PARTY_NOTICES.txt),不受本软件 GPL-3.0 的影响。\n\n" +
+        "五、第三方组件\n" +
+        "本软件集成 FFmpeg、Real-ESRGAN、Real-CUGAN、waifu2x-ncnn、RIFE、Anime4K 着色器、ONNX Runtime、U²-Net、ISNet、BiRefNet、rembg、Demucs、LavaSR、DirectML 等开源引擎/模型;其版权、许可与免责见随软件附带的 THIRD_PARTY_NOTICES.txt 及各项目主页。\n\n" +
         "六、功能范围\n" +
         "视频处理中的「去除重复帧」指删除动画里重复的作画帧(一拍二、一拍三产生的保持帧),用于还原素材的内容帧率,属于画质处理。本软件不提供内容搬运、平台查重规避一类的功能。\n\n" +
-        "以上声明最终解释权归作者所有,并随版本更新而可能调整。";
+        "版本:v1.5.0。本声明随软件版本更新而可能调整,最终解释权归作者所有。";
 
     private void ShowPrivacyPolicy()
     {
@@ -2358,31 +2360,35 @@ public sealed partial class MainPage : Page
         _ = ALHPro.SafeDialog.ShowAsync(dlg, "隐私政策");
     }
 
-    /// <summary>《隐私政策》全文(明确"无账号、无个人信息收集/上传";接广告/上架需此告知义务)。</summary>
+    /// <summary>《隐私政策》全文(媒体处理本地、文件不外发;列明自动联网与主动点击联网、本机日志与清理方式)。</summary>
     private static string PrivacyPolicyText() =>
         "隐私政策 · ALH Pro\n\n" +
-        "本隐私政策旨在说明 ALH Pro(以下简称\"本软件\")如何处理您的信息。本软件完全本地运行,不要求您注册账号,不收集、存储或上传您的任何个人信息。\n\n" +
+        "本隐私政策旨在说明 ALH Pro(以下简称\"本软件\")如何处理您的信息。媒体素材处理全程在本机完成,不上传你的文件或个人信息;仅在检查更新、拉取提示与广告、或你主动点击外链时发起网络请求(对端服务按网络协议可见 IP 与请求头)。本软件不要求您注册账号,不收集、存储或上传您的个人信息。\n\n" +
         "一、本软件收集的信息\n" +
         "本软件不收集您的个人信息。以下说明权且作为补充:软件内所有图片/视频/音频处理均在您本机完成,处理过程中产生的临时文件在处理完成后自动清理,不会上传到任何服务器。\n\n" +
-        "二、联网行为(会自动发生的仅前三项,全部列在下面;第 4 项仅在您主动点击时发生)\n" +
-        "前三项是本软件会自动发生的全部联网行为。它们的共同点是:只从公开仓库取回公开的文本或图片,请求走 HTTPS,请求头里只有一个固定的程序标识与软件版本号(形如 ALHPro/1.4.0);不涉及您的文件内容、文件名、路径、画面/音频,也不涉及显卡机型等设备信息。\n" +
+        "二、本机日志与文件\n" +
+        "1. 软件会在本机保存运行日志、设置与预设;日志可能记录处理文件名/路径、错误信息及临时文件清理位置,仅用于您自行排查,不会自动上传。\n" +
+        "2. 视频处理的中间帧等临时文件在处理完成或下次启动时清理;诊断包仅在你主动导出时生成,内容只保存在本机,是否分享由你决定。\n" +
+        "3. 卸载后本机日志、设置或你独立导出的文件可能仍有残留,可手动删除 %LOCALAPPDATA% 下的对应文件夹。\n\n" +
+        "三、联网行为(会自动发生的仅前三项,全部列在下面;第 4 项仅在您主动点击时发生)\n" +
+        "前三项是本软件会自动发生的全部联网行为。它们的共同点是:只从公开仓库取回公开的文本或图片,请求走 HTTPS,请求头里只有一个固定的程序标识与软件版本号(形如 ALHPro/1.5.0);不涉及您的文件内容、文件名、路径、画面/音频,也不涉及显卡机型等设备信息。\n" +
         "1. 检查更新:启动软件时自动访问 GitHub 官方接口 api.github.com 查询是否有新版本(直连不通时改用镜像 gh-proxy.com 转发同一个接口),只读取公开的最新版本号;检测到新版本会提示您,不自动下载、不自动安装。\n" +
-        "2. 广告素材拉取:启动软件时、以及运行期间定时刷新,按顺序尝试 cdn.jsdelivr.net、gh-proxy.com、ghproxy.net、raw.githubusercontent.com 四个地址(任一成功即停),只取回公开的广告文案与图片(adN.json 及对应广告图)用于界面广告位展示;取回的内容会在您本机保存一份(仅本地,不回传),下次打开软件先显示上次的内容、再联网检查有没有更新;广告不含个性化推荐,不读取您的设备标识、处理记录或使用行为,也不向广告方回传任何数据。\n" +
-        "3. 界面提示文案拉取:启动软件时、以及运行期间约每 10 分钟,访问与上一条相同的一组地址,只取回公开的纯文本提示文件(hintN.json,其中可能包含一条可点击的官方链接)用于底部状态栏的提示条;提示条每 30 秒在本机轮换,轮换本身不联网。该过程同样是只读拉取,不回传您的任何信息。\n" +
+        "2. 广告素材拉取:启动软件时、以及运行期间定时刷新,首选 GitHub Contents 接口 api.github.com,再按顺序尝试 cdn.jsdelivr.net、gh-proxy.com、ghproxy.net、raw.githubusercontent.com(任一成功即停),只取回公开的广告文案与图片(adN.json 及对应广告图)用于界面广告位展示;取回的内容会在您本机保存一份(仅本地,不回传),下次打开软件先显示上次的内容、再联网检查有没有更新;广告不含个性化推荐,不读取您的设备标识、处理记录或使用行为,也不向广告方回传任何数据。\n" +
+        "3. 界面提示文案拉取:启动软件时、以及运行期间约每 10 分钟,同样先访问 api.github.com(GitHub Contents 接口),再按与上一条相同的一组镜像地址,只取回公开的纯文本提示文件(hintN.json,其中可能包含一条可点击的官方链接)用于底部状态栏的提示条;提示条每 30 秒在本机轮换,轮换本身不联网。该过程同样是只读拉取,不回传您的任何信息。\n" +
         "4. 问卷入口:仅当您主动点击问卷链接时,才由浏览器打开问卷页面,由该问卷平台按其自身政策处理(本软件不代为提交、不读取结果)。\n" +
-        "另:除上述四项外,只有当您主动点击「官网下载」「GitHub下载」「网盘下载」「查看更新详情」等链接(由默认浏览器打开对应网页),或您主动下载模型包时才会联网;这些完全由您的操作触发,不点击、不下载就不会发生,之后的一切由对应网站的规则决定。\n" +
+        "另:除上述四项外,只有当您主动点击「官网下载」「GitHub下载」「网盘下载」「查看更新详情」「专业版」等链接(由默认浏览器打开对应网页),或您主动下载模型包时才会联网;其中点击金色「专业版」入口会打开官网专业版页 https://alhpro.cn/pro.html。这些完全由您的操作触发,不点击、不下载就不会发生,之后的一切由对应网站的规则决定。\n" +
         "不传输什么:以上联网行为均为只读拉取,不上传您的文件内容(图片/视频/音频,以及处理过程中产生的中间帧、临时文件)、文件名、文件路径、画面或音频数据,也不上传显卡型号、显存、驱动版本、CPU、内存、系统版本等设备信息;本软件不做使用行为统计,没有埋点、没有第三方统计 SDK。\n" +
         "补充:广告与提示文案托管在公开代码仓库及其公共镜像 / CDN 上,这些服务在技术上会看到请求来自哪台机器(IP 与请求头),这是任何网络请求都无法避免的;我们能控制的是——请求里不含您的文件信息、设备信息或使用记录。\n" +
         "失败会怎样:任一联网失败(断网、内网、GitHub 不可达)均静默忽略,改用本机已缓存的内容(上次成功取回的广告 / 提示文案),本机也没有缓存时才用软件内置的兜底内容(内置提示文案 / 内置广告卡),不影响任何功能与画质。\n\n" +
-        "三、第三方服务\n" +
-        "软件集成的开源引擎与模型(FFmpeg、Real-ESRGAN、waifu2x-ncnn、Real-CUGAN、RIFE、Anime4K 着色器、ONNX Runtime、BiRefNet、Demucs、LavaSR 等)均为本地调用,不会向它们的作者或任何第三方传输您的数据。\n\n" +
-        "四、广告\n" +
+        "四、第三方服务\n" +
+        "软件集成的开源引擎与模型(FFmpeg、Real-ESRGAN、waifu2x-ncnn、Real-CUGAN、RIFE、Anime4K 着色器、ONNX Runtime、U²-Net、ISNet、BiRefNet、rembg、Demucs、LavaSR、DirectML 等)均为本地调用,不会向它们的作者或任何第三方传输您的数据。\n\n" +
+        "五、广告\n" +
         "本软件为免费软件,通过界面广告位展示合作方广告以维持开发维护成本。广告由作者按合规要求审核后展示,您可点广告卡右上角「✕」隐藏本次,或在「设置 → 本次运行不显示广告」勾选(仅对本次运行生效,重启软件自动恢复显示)。关闭不影响软件任何功能。\n\n" +
-        "五、您的权利\n" +
-        "由于本软件不收集您的个人信息,无需也无法向您提供查询、更正、删除个人信息的途径。您可以随时卸载本软件;卸载后本软件在您设备上不遗留任何账号数据。\n\n" +
-        "六、隐私政策更新\n" +
+        "六、您的权利\n" +
+        "由于本软件不收集您的个人信息,无需也无法向您提供查询、更正、删除个人信息的途径。您可以随时卸载本软件;卸载后本机日志、设置或你独立导出的文件可能仍有残留,可手动删除 %LOCALAPPDATA% 下的对应文件夹。\n\n" +
+        "七、隐私政策更新\n" +
         "若本政策发生变化,将随软件版本更新一并说明。如您对本政策有疑问,可通过软件内「关于 → 联系方式」渠道与作者联系。\n\n" +
-        "本政策自软件发布之日(2026-09-06)起生效。";
+        "本政策随软件版本更新,当前适用 v1.5.0 及以后(自 2026-09-06 起生效)。";
 
     private void About_Click(object sender, RoutedEventArgs e)
     {
@@ -2564,14 +2570,13 @@ public sealed partial class MainPage : Page
         });
         var modelLinks = new (string name, string desc, string url)[]
         {
-            ("waifu2x", "naoaki + nihui/ncnn", "https://github.com/nagadomi/waifu2x"),
+            ("waifu2x(含 ONNX)", "naoaki / nihui(ncnn) / nagadomi(nunif)", "https://github.com/nagadomi/waifu2x"),
             ("Real-ESRGAN(含 ONNX)", "Xintao Wang 等 + nihui/ncnn", "https://github.com/xinntao/Real-ESRGAN"),
             ("Real-CUGAN(含 ncnn 权重)", "bilibili + nihui/ncnn", "https://github.com/bilibili/ailab"),
             ("realcugan-ncnn-vulkan(引擎包装层)", "nihui/ncnn(MIT © 2019)", "https://github.com/nihui/realcugan-ncnn-vulkan"),
             ("Anime4K(1x 修复着色器)", "bloc97(MIT © 2019-2021)", "https://github.com/bloc97/Anime4K"),
             ("HT-Demucs(音频源分离)", "adefossez / Meta AI", "https://github.com/adefossez/demucs"),
-            ("LavaSR(音频超分)", "Kunal Sharma 等", "https://sharma-kunal.github.io/LavaSR/"),
-            ("waifu2x(含 ONNX)", "nagadomi/nunif", "https://github.com/nagadomi/waifu2x"),
+            ("LavaSR(音频超分)", "Kunal Sharma 等(Apache-2.0)", "https://github.com/ysharma3501/LavaSR"),
             ("RIFE(含 ONNX)", "Zhewei Huang 等 + nihui/ncnn", "https://github.com/hzwer/arXiv2020-RIFE"),
             ("U²-Net", "Qin 等", "https://github.com/xuebinqin/U-2-Net"),
             ("ISNet", "Xuebin Qin 等", "https://github.com/xuebinqin/DIS"),
@@ -2583,7 +2588,7 @@ public sealed partial class MainPage : Page
             ("Windows App SDK / WinUI 3", "Microsoft", "https://github.com/microsoft/WindowsAppSDK"),
             (".NET 8", "Microsoft", "https://github.com/dotnet/runtime"),
             ("ONNX 转换模型(waifu2x/动漫动画)", "deepghs / tidus2102", "https://huggingface.co"),
-            ("Apollo(音乐修复,计划)", "清华大学 / 腾讯 AI Lab", "https://github.com/JusperLee/Apollo"),
+            ("Apollo(音乐修复,规划中 · 免费版未随包)", "清华大学 / 腾讯 AI Lab", "https://github.com/JusperLee/Apollo"),
         };
         foreach (var (name, desc, url) in modelLinks)
         {

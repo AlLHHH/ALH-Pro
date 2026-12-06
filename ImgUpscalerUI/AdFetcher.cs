@@ -59,7 +59,7 @@ public static class AdFetcher
     {
         new AdInfo
         {
-            Title = "全程本地运行,隐私不联网",
+            Title = "素材处理全程本地,不上传你的文件",
             Text = "图片放大 / 视频补帧 / AI 抠图 / 音频增强,效果全在你电脑上完成,不用上传、不怕泄露。",
             Link = "https://github.com/AlLHHH/ALH-Pro",
             LinkText = "去了解",

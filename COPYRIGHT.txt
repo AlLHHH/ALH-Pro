@@ -4,9 +4,13 @@ Copyright (C) 2026 AlL.H
 本软件以 GNU 通用公共许可证第 3 版(GPL-3.0)发布。
 This program is released under the GNU General Public License, version 3.
 
-本文件的正文即 GPL-3.0 许可全文(LICENSE)。上面这几行是本软件的版权声明;
-GPL-3.0 要求:再分发时保留这份版权声明与许可原文;分发改动过的版本,
-须把改动后的完整源码同样以 GPL-3.0 提供。
+本文件是版权声明;GPL-3.0 许可全文见同目录 LICENSE。
+再分发时须保留本版权声明与 LICENSE 原文。
+分发本软件目标码(无论是否修改)均须按 GPL-3.0 第 6 条提供对应源码:
+未修改版可提供本仓库同一版本的完整源码或同等公开获取途径;分发修改版另遵
+第 5 条,须以同样许可提供修改后的完整源码。
 
-源代码:https://github.com/AlLHHH/ALH-Pro
-第三方组件仍按各自许可(见 THIRD_PARTY_NOTICES.txt)。
+源代码(按版本标签获取):https://github.com/AlLHHH/ALH-Pro
+第三方组件(含引擎内 ffmpeg / ffmpeg8 / ffmpeg61 的对应源码入口)仍按各自
+许可分发,详见 THIRD_PARTY_NOTICES.txt 与
+https://alhpro.cn/download.html#source 。

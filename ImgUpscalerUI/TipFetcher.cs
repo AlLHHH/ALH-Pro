@@ -33,7 +33,7 @@ public static class TipFetcher
     {
         new TipInfo
         {
-            Text = "所有处理都在本地完成,不上传、不联网",
+            Text = "素材处理全程在本地完成,不上传你的文件",
             Color = "#7BD88F",
         },
     };

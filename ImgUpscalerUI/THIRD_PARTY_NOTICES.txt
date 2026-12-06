@@ -6,8 +6,8 @@ ALH Pro — 第三方组件许可声明
 如分发本软件,请保留本文件。
 
 【本软件本体许可】ALH Pro 本体以 GNU 通用公共许可证第 3 版(GPL-3.0)发布,原文见随包的
-LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须保留本文件与 LICENSE,分发修改
-过的版本须把改动后的完整源码同样以 GPL-3.0 提供。下列第三方组件仍按各自许可分发
+LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须保留本文件与 LICENSE,分发
+未修改或修改版的目标码均须按 GPL-3.0 第 6 条提供对应源码(分发改动版另遵第 5 条)。下列第三方组件仍按各自许可分发
 (多为 MIT / BSD / Apache-2.0 / LGPL / GPL),不受本软件 GPL-3.0 的影响。
 
 【本文件是唯一源】本文件(ImgUpscalerUI\THIRD_PARTY_NOTICES.txt)是**这份声明的唯一维护源**:
@@ -85,10 +85,13 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
     对应源码: FFmpeg 6.1.1 上游发布包 https://ffmpeg.org/releases/ffmpeg-6.1.1.tar.xz
       与上述构建脚本仓库;本站同样按 GPLv3 第 6 条提供——
       需要时可在 https://alhpro.cn/download.html#source 获取,或直接向我们索取该版本的源码包。
+    实测版本串: ffmpeg version 6.1.1-full_build-www.gyan.dev(135,416,832 字节)
     许可全文: engines\ffmpeg61\COPYING.GPLv3(随包)
    说明: 本软件以独立进程方式调用 ffmpeg/ffprobe,未与其链接;
          依 GPLv3 第 6 条在本站公开提供对应源码(任何人可下载、重建、再分发)。
    版权: FFmpeg 开发团队
+   目标码分发: 分发本软件目标码(无论是否修改)均须按 GPL-3.0 第 6 条随附对应源码
+              或同等公开获取途径;分发修改版另遵第 5 条。
 
 9. Microsoft ONNX Runtime(抠图/超分/补帧/音频 AI 推理)
     项目: https://github.com/microsoft/onnxruntime
@@ -118,7 +121,7 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
 
 13. LavaSR(音频真超分辨率:低采样率源 → 48kHz)
     项目: LavaSR(Sharma 等,Interspeech 2026;
-         官网 https://sharma-kunal.github.io/LavaSR/ )
+          https://github.com/ysharma3501/LavaSR )
     模型: backbone.onnx / spec_head.onnx / denoiser_core.onnx(可选)
     许可: Apache License 2.0(核心)/ MIT License(部分扩展)
     版权: Kunal Sharma 等(2026)
