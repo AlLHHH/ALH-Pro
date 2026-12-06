@@ -123,6 +123,7 @@ public sealed partial class UpscaleView : UserControl
             if (pick < 0 || pick >= freeCount) pick = 0;
             ModelCombo.SelectedIndex = pick;
             _lastFreeModelIdx = pick;
+            SyncUnifiedImageModelSelection();
         }
         // 模型下拉变化同样刷新倍率可用性
         ModelCombo.SelectionChanged += (_, _) =>
@@ -131,6 +132,7 @@ public sealed partial class UpscaleView : UserControl
             if (!ProFeatureGate.IsProItem(ModelCombo.SelectedItem))
             {
                 _lastFreeModelIdx = ModelCombo.SelectedIndex;
+                SyncUnifiedImageModelSelection();
                 if (_suppressEvents) return;
                 AppLogger.UserAction($"图片:选择模型 → {(ModelCombo.SelectedItem as ComboBoxItem)?.Content}");
                 UpdateScaleAvailability();
@@ -139,6 +141,7 @@ public sealed partial class UpscaleView : UserControl
             string name = ProFeatureGate.ExtractProDisplayName(ModelCombo.SelectedItem, "专业版图片超分模型");
             _suppressEvents = true;
             try { ModelCombo.SelectedIndex = _lastFreeModelIdx; } finally { _suppressEvents = false; }
+            SyncUnifiedImageModelSelection();
             _ = ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
         };
         // 增强滑块数值显示(各自独立,可叠加)
@@ -167,7 +170,9 @@ public sealed partial class UpscaleView : UserControl
         ToolGrid.RegionUpscaleRequested += RegionUpscaleAsync;
 
         // 记住上次参数
+        BuildUnifiedImageModelCombo();
         LoadSettings();
+        SyncUnifiedImageModelSelection();
         // 照片模式「预处理降噪」未勾选 → 强度下拉禁用并变灰
         void SetPhotoDenoiseLevelEnabled(bool on)
         {
@@ -1336,6 +1341,122 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     }
 
     /// <summary>置灰「保留透明底」占位行的点击拦截:统一弹专业版引导(免费版不提供该能力)。</summary>
+    private bool _unifiedImgBuilt;
+    private bool _syncingUnifiedImg;
+
+    private void BuildUnifiedImageModelCombo()
+    {
+        if (_unifiedImgBuilt || UnifiedImageModelCombo == null) return;
+        _unifiedImgBuilt = true;
+        _syncingUnifiedImg = true;
+        try
+        {
+            UnifiedImageModelCombo.Items.Clear();
+
+            // 分组一：通用（免费 Real-ESRGAN 通用 + 专业版通用模型）
+            UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateGroupHeader("通用"));
+            for (int i = 0; i < EngineService.PhotoModels.Length; i++)
+            {
+                var m = EngineService.PhotoModels[i];
+                if (!m.Label.StartsWith("通用", StringComparison.Ordinal)) continue;
+                var item = new ComboBoxItem { Content = m.Label, Tag = $"free:0:{i}" };
+                SetModelItemToolTip(item, m.Label, "realesrgan", m.Name);
+                UnifiedImageModelCombo.Items.Add(item);
+            }
+            foreach (var (label, proKey) in ProPhotoModels)
+            {
+                if (label.StartsWith("通用", StringComparison.Ordinal))
+                    UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
+            }
+
+            // 分组二：动漫（免费 Real-ESRGAN 动漫 + 免费 Real-CUGAN 3 档 + 专业版动漫模型）
+            UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateGroupHeader("动漫"));
+            for (int i = 0; i < EngineService.PhotoModels.Length; i++)
+            {
+                var m = EngineService.PhotoModels[i];
+                if (!m.Label.StartsWith("动漫", StringComparison.Ordinal)) continue;
+                var item = new ComboBoxItem { Content = m.Label, Tag = $"free:0:{i}" };
+                SetModelItemToolTip(item, m.Label, "realesrgan", m.Name);
+                UnifiedImageModelCombo.Items.Add(item);
+            }
+            for (int i = 0; i < AlhPro.Core.RealCugan.Tags.Length; i++)
+            {
+                var t = AlhPro.Core.RealCugan.Tags[i];
+                var item = new ComboBoxItem { Content = t.Label, Tag = $"free:1:{i}" };
+                SetModelItemToolTip(item, t.Label, AlhPro.Core.RealCugan.EngineName, t.Tag);
+                UnifiedImageModelCombo.Items.Add(item);
+            }
+            foreach (var (label, proKey) in ProPhotoModels)
+            {
+                if (label.StartsWith("动漫", StringComparison.Ordinal))
+                    UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
+            }
+
+            // 分组三：实拍（专业版实拍模型）
+            UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateGroupHeader("实拍"));
+            foreach (var (label, proKey) in ProPhotoModels)
+            {
+                if (label.StartsWith("实拍", StringComparison.Ordinal))
+                    UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
+            }
+        }
+        finally { _syncingUnifiedImg = false; }
+    }
+
+    private void SyncUnifiedImageModelSelection()
+    {
+        if (UnifiedImageModelCombo == null) return;
+        if (!_unifiedImgBuilt) BuildUnifiedImageModelCombo();
+        int mode = IsCuganMode ? 1 : 0;
+        int idx = Math.Max(0, ModelCombo?.SelectedIndex ?? 0);
+        string wantKey = $"free:{mode}:{idx}";
+        _syncingUnifiedImg = true;
+        try
+        {
+            for (int i = 0; i < UnifiedImageModelCombo.Items.Count; i++)
+            {
+                if (UnifiedImageModelCombo.Items[i] is ComboBoxItem it && (it.Tag as string) == wantKey)
+                {
+                    UnifiedImageModelCombo.SelectedIndex = i;
+                    return;
+                }
+            }
+        }
+        finally { _syncingUnifiedImg = false; }
+    }
+
+    private void UnifiedImageModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingUnifiedImg || _suppressEvents || UnifiedImageModelCombo == null) return;
+        if (UnifiedImageModelCombo.SelectedItem is not ComboBoxItem it) return;
+        string tag = (it.Tag as string) ?? "";
+        if (tag.StartsWith("hdr:", StringComparison.Ordinal)) return;
+        if (ProFeatureGate.IsProTag(tag))
+        {
+            string name = ProFeatureGate.ExtractProDisplayName(it, "专业版图片超分模型");
+            SyncUnifiedImageModelSelection();
+            _ = ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
+            return;
+        }
+        if (tag.StartsWith("free:", StringComparison.Ordinal))
+        {
+            var parts = tag.Split(':');
+            if (parts.Length == 3 && int.TryParse(parts[1], out int mode) && int.TryParse(parts[2], out int idx))
+            {
+                _syncingUnifiedImg = true;
+                try
+                {
+                    if (ModeRadios.SelectedIndex != mode)
+                        ModeRadios.SelectedIndex = mode;
+                    if (idx >= 0 && idx < ModelCombo.Items.Count)
+                        ModelCombo.SelectedIndex = idx;
+                }
+                finally { _syncingUnifiedImg = false; }
+                SaveSettings();
+            }
+        }
+    }
+
     private async void PreserveAlphaProOverlay_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
         e.Handled = true;

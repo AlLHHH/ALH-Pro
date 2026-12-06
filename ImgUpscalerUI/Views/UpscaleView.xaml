@@ -32,11 +32,9 @@
 
                     <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
 
-                    <TextBlock Text="超分引擎" Style="{StaticResource SectionTitle}"/>
-                    <!-- 顺序与视频页一致:Real-ESRGAN 在上(索引 0)、Real-CUGAN 在下(索引 1)。
-                         存盘沿用旧约定(0=动漫 / 1=真实),换算见 UpscaleView 的 ModeFromStored/ModeToStored;
-                         动漫档 2026-11-01 由 waifu2x 换成 Real-CUGAN(用户:图片页的 waifu 直接删掉,把视频的模型搬过来)。 -->
-                    <RadioButtons x:Name="ModeRadios" SelectedIndex="1"
+                    <TextBlock Text="超分引擎" Style="{StaticResource SectionTitle}" Visibility="Collapsed"/>
+                    <!-- 隐藏的引擎单选与旧模型框兼容层：界面已按专业版升级为下方 UnifiedImageModelCombo 单个大展开框，保留控件确保老设置/预设与契约测试 100% 兼容 -->
+                    <RadioButtons x:Name="ModeRadios" SelectedIndex="1" Visibility="Collapsed"
                                   ToolTipService.ToolTip="算法模式:动漫插画用 Real-CUGAN;真实照片用 Real-ESRGAN">
                         <RadioButton Content="Real-ESRGAN"/>
                         <RadioButton Content="Real-CUGAN"/>
@@ -44,7 +42,12 @@
 
                     <StackPanel x:Name="ModelPanel" Spacing="6">
                         <TextBlock x:Name="ModelLabel" Text="超分模型" Style="{StaticResource SectionTitle}"/>
-                        <ComboBox x:Name="ModelCombo" HorizontalAlignment="Stretch"
+                        <ComboBox x:Name="UnifiedImageModelCombo" HorizontalAlignment="Stretch"
+                                  MaxDropDownHeight="540"
+                                  SelectionChanged="UnifiedImageModelCombo_SelectionChanged"
+                                  AutomationProperties.Name="超分模型"
+                                  ToolTipService.ToolTip="超分模型：展开按分组选择全部模型，带金色专业版标的项需使用专业版"/>
+                        <ComboBox x:Name="ModelCombo" HorizontalAlignment="Stretch" Visibility="Collapsed"
                                   SelectedIndex="0"
                                   ToolTipService.ToolTip="超分模型(动漫:Real-CUGAN;照片:Real-ESRGAN)"/>
                     </StackPanel>

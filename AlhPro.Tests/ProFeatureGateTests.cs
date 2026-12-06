@@ -82,5 +82,12 @@ public class ProFeatureGateTests
         Assert.Contains("x:Name=\"CmpStepBackBtn\"", videoXaml);
         Assert.Contains("x:Name=\"LoopSegBtn\"", videoXaml);
         Assert.Contains("Background=\"#FF0D0F14\"", videoXaml);
+
+        // 专业版同款统一大展开模型选择框（视频页 + 图片页均隐藏引擎单选，合并为一个大展开框）
+        Assert.Contains("x:Name=\"UnifiedVideoModelCombo\"", videoXaml);
+        Assert.Contains("MaxDropDownHeight=\"600\"", videoXaml);
+        Assert.Contains("x:Name=\"UnifiedImageModelCombo\"", upscaleXaml);
+        Assert.Contains("MaxDropDownHeight=\"540\"", upscaleXaml);
+        Assert.Contains("CreateGroupHeader", Read("ImgUpscalerUI", "ProFeatureGate.cs"));
     }
 }

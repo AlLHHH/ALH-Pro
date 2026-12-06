@@ -1007,6 +1007,7 @@ public sealed partial class VideoView : UserControl
         {
             // 记下"这一档上次用的是哪支"
             if (is1x) _last1xModelIndex = cur; else _lastUpscaleModelIndex = cur;
+            SyncUnifiedVideoModelSelection();
             return;
         }
 
@@ -1026,6 +1027,7 @@ public sealed partial class VideoView : UserControl
         VideoEsrganModelCombo.SelectedIndex = pick;
         var after = (VideoEsrganModelCombo.SelectedItem as Microsoft.UI.Xaml.Controls.ComboBoxItem)?.Content?.ToString();
         Log($"倍率切换:{(is1x ? "1x 档只用修复条目" : "放大档只用放大模型")} —— 模型已自动从「{before}」切到「{after}」");
+        SyncUnifiedVideoModelSelection();
     }
 
     /// <summary>兼容旧名(调用点见 Combo_Changed):现在只做"按倍率刷新模型可选性"。</summary>
@@ -1181,6 +1183,135 @@ public sealed partial class VideoView : UserControl
         }
         // 确保各下拉有默认选中项(首次/恢复时)
         if (VideoEsrganModelCombo.SelectedIndex < 0) VideoEsrganModelCombo.SelectedIndex = 0;
+        EnsureUnifiedVideoModelComboBuilt();
+        SyncUnifiedVideoModelSelection();
+    }
+
+    private bool _unifiedVideoBuilt;
+    private bool _syncingUnifiedVideo;
+    private string _lastFreeUnifiedVideoKey = "free:0:0";
+
+    private static ComboBoxItem MakeFreeUnifiedVideoItem(string label, string key, string tip)
+    {
+        var it = new ComboBoxItem { Content = label, Tag = key };
+        ToolTipService.SetToolTip(it, tip);
+        return it;
+    }
+
+    private void EnsureUnifiedVideoModelComboBuilt()
+    {
+        if (_unifiedVideoBuilt || UnifiedVideoModelCombo == null) return;
+        _unifiedVideoBuilt = true;
+        _syncingUnifiedVideo = true;
+        try
+        {
+            UnifiedVideoModelCombo.Items.Clear();
+            // 分组一：通用
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateGroupHeader("通用"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · general-x4v3（快）", "free:0:1", "官方通用模型，速度快、显存占用低，适合长视频"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · wdn-x4v3（快）", "free:0:2", "官方通用模型，带去噪训练，细节保留略多"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · x4plus（慢）", "free:0:4", "官方高画质通用模型，细节强但速度较慢"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · Nomos8kSC", "4xNomos8kSC"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-C3", "4xLSDIRCompactC3"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-R3", "4xLSDIRCompactR3"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · BSRGAN", "4xBSRGAN"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · RealPLKSR", "4xNomosWebPhotoRealPLKSR"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · SPAN", "4xNomosUni_span_multijpg"));
+
+            // 分组二：动漫
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateGroupHeader("动漫"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · animevideov3（快）", "free:0:0", "官方动漫视频模型，速度快，适合动漫长视频"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · x4plus-anime（中）", "free:0:3", "官方动漫插画模型，线条与色块干净"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 保守（中）", "free:1:0", "Real-CUGAN 动漫超分保守档，线条干净并保留纹理"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 不降噪（快）", "free:1:1", "Real-CUGAN 动漫超分无降噪档，适合干净高码率片源"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 强降噪（慢）", "free:1:2", "Real-CUGAN 动漫超分强降噪档，适合老片源强去噪"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Anime4K 修复（快）", "free:0:5", "开源着色器 1x 原分辨率线条修复，不放大"));
+        }
+        finally { _syncingUnifiedVideo = false; }
+    }
+
+    private void SyncUnifiedVideoModelSelection()
+    {
+        if (UnifiedVideoModelCombo == null) return;
+        EnsureUnifiedVideoModelComboBuilt();
+        bool is1x = VideoScaleRadios?.SelectedIndex == 0;
+        int eng = SelectedEngineIsRealCugan ? 1 : 0;
+        int idx = eng == 1
+            ? Math.Max(0, VideoRealcuganModelCombo?.SelectedIndex ?? 0)
+            : Math.Max(0, VideoEsrganModelCombo?.SelectedIndex ?? 0);
+        string wantKey = $"free:{eng}:{idx}";
+        _syncingUnifiedVideo = true;
+        try
+        {
+            int targetIdx = -1;
+            for (int i = 0; i < UnifiedVideoModelCombo.Items.Count; i++)
+            {
+                if (UnifiedVideoModelCombo.Items[i] is not ComboBoxItem it) continue;
+                string tag = (it.Tag as string) ?? "";
+                if (tag.StartsWith("hdr:", StringComparison.Ordinal))
+                {
+                    if (tag == "hdr:通用") it.Visibility = is1x ? Visibility.Collapsed : Visibility.Visible;
+                    continue;
+                }
+                if (ALHPro.ProFeatureGate.IsProTag(tag))
+                {
+                    it.Visibility = !is1x ? Visibility.Visible : Visibility.Collapsed;
+                    it.IsEnabled = !is1x;
+                    continue;
+                }
+                bool is1xItem = tag == "free:0:5";
+                bool usable = is1x ? is1xItem : !is1xItem;
+                it.Visibility = usable ? Visibility.Visible : Visibility.Collapsed;
+                it.IsEnabled = usable;
+                if (tag == wantKey) targetIdx = i;
+            }
+            if (targetIdx >= 0)
+            {
+                UnifiedVideoModelCombo.SelectedIndex = targetIdx;
+                _lastFreeUnifiedVideoKey = wantKey;
+            }
+        }
+        finally { _syncingUnifiedVideo = false; }
+    }
+
+    private void UnifiedVideoModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingUnifiedVideo || _suppressEvents || UnifiedVideoModelCombo == null) return;
+        if (UnifiedVideoModelCombo.SelectedItem is not ComboBoxItem it) return;
+        string tag = (it.Tag as string) ?? "";
+        if (tag.StartsWith("hdr:", StringComparison.Ordinal)) return;
+        if (ALHPro.ProFeatureGate.IsProTag(tag))
+        {
+            string name = ALHPro.ProFeatureGate.ExtractProDisplayName(it, "专业版视频超分模型");
+            SyncUnifiedVideoModelSelection();
+            _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该视频超分模型仅在 ALH Pro 专业版中内置与调优。");
+            return;
+        }
+        if (tag.StartsWith("free:", StringComparison.Ordinal))
+        {
+            var parts = tag.Split(':');
+            if (parts.Length == 3 && int.TryParse(parts[1], out int eng) && int.TryParse(parts[2], out int idx))
+            {
+                _lastFreeUnifiedVideoKey = tag;
+                _syncingUnifiedVideo = true;
+                try
+                {
+                    if (VideoEngineRadios != null && VideoEngineRadios.SelectedIndex != eng)
+                        VideoEngineRadios.SelectedIndex = eng;
+                    if (eng == 1)
+                    {
+                        if (VideoRealcuganModelCombo != null && idx >= 0 && idx < VideoRealcuganModelCombo.Items.Count)
+                            VideoRealcuganModelCombo.SelectedIndex = idx;
+                    }
+                    else
+                    {
+                        if (VideoEsrganModelCombo != null && idx >= 0 && idx < VideoEsrganModelCombo.Items.Count)
+                            VideoEsrganModelCombo.SelectedIndex = idx;
+                    }
+                }
+                finally { _syncingUnifiedVideo = false; }
+            }
+        }
     }
 
     /// <summary>动漫去重档位 → 内容帧率提示:内容帧率 = 输入帧率 ÷ 拍N(31:0→2, 3, 2.5, 1.6, 4)。</summary>

@@ -85,7 +85,7 @@
 
                     <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
 
-                    <TextBlock Text="超分引擎" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Text="超分引擎" Style="{StaticResource SectionTitle}" Visibility="Collapsed"/>
                     <!-- 【2026-09-25 用户裁定:视频页移除 waifu2x】原话「禁用吧 直接删掉在视频页面」
                          —— waifu2x 在视频上的观感远差于图片(TTA 写死 false / -n 挂在降噪开关后面
                          默认是 -n -1 / 拆帧是 4:2:0 JPEG 中间帧 / 且它本身是 2017 年的静帧动漫降噪器)。
@@ -95,12 +95,18 @@
                          ⚠ 顺序/项数改了必须同步 EngineChoice 的界面索引常量。
                          【历史留存】Real-CUGAN 是 2026-09-24 末尾追加的(存盘值 3,不复用历史值 2 ——
                          历史 2 一直被解释成 Real-ESRGAN,改回去会让老用户静默换引擎)。 -->
-                    <RadioButtons x:Name="VideoEngineRadios" SelectedIndex="0" ToolTipService.ToolTip="超分引擎(顺序=推荐度):Real-ESRGAN 会主动合成细节(动漫/写实都明显变清晰);Real-CUGAN 是动漫专用超分(线条与色块最干净,但最慢:实测 1080p 2x 约 1.65 秒/帧,约为 animevideov3 的 6.2 倍,且必须有可用显卡)。超分只会在这两款里选:动漫优先 Real-CUGAN(线条干净),写实优先 Real-ESRGAN(细节更多)"
+                    <RadioButtons x:Name="VideoEngineRadios" SelectedIndex="0" Visibility="Collapsed" ToolTipService.ToolTip="超分引擎(顺序=推荐度):Real-ESRGAN 会主动合成细节(动漫/写实都明显变清晰);Real-CUGAN 是动漫专用超分(线条与色块最干净,但最慢:实测 1080p 2x 约 1.65 秒/帧,约为 animevideov3 的 6.2 倍,且必须有可用显卡)。超分只会在这两款里选:动漫优先 Real-CUGAN(线条干净),写实优先 Real-ESRGAN(细节更多)"
                                   SelectionChanged="Combo_Changed">
                         <RadioButton Content="Real-ESRGAN"/>
                         <RadioButton Content="Real-CUGAN"/>
                     </RadioButtons>
                     <TextBlock x:Name="VideoModelLabel" Text="超分模型" Style="{StaticResource SectionTitle}"/>
+                    <!-- 【2026-12-06 与专业版对齐】统一单一大展开框：按「通用 / 动漫」分组展示免费模型与金色「专业版」占位项，
+                         底层与隐藏的 VideoEngineRadios / VideoEsrganModelCombo / VideoRealcuganModelCombo 双向同步，100% 兼容老配置与契约测试。 -->
+                    <ComboBox x:Name="UnifiedVideoModelCombo" HorizontalAlignment="Stretch" MaxDropDownHeight="600"
+                              ToolTipService.ToolTip="视频超分模型（按通用 / 动漫分组展示，悬停各项查看说明；带金色「专业版」徽章的模型仅在专业版可用）"
+                              SelectionChanged="UnifiedVideoModelCombo_SelectionChanged"/>
+                    <StackPanel Visibility="Collapsed">
                     <ComboBox x:Name="VideoEsrganModelCombo" Visibility="Collapsed"
                               ToolTipService.ToolTip="Real-ESRGAN 模型(按速度与体积排列)。&#x0a;每支的速度、体积与权重档位见各自的悬停说明。"
                               SelectionChanged="Combo_Changed">
@@ -256,6 +262,7 @@
                             <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">Real-CUGAN 最强降噪档(-n 3):老片源噪点多、压缩块明显时用它;会一并抹掉部分纹理。&#x0a;适用:录像带/低码率老番。&#x0a;实测速度:1080p 2x 约 1.61~1.65 秒/帧(与保守档同档)。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;模型大小:25.4 MB(models-se 权重目录)。<Run Foreground="#7BD88F">&#x0a;权重 2x / 3x / 4x</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
                         </ComboBoxItem>
                     </ComboBox>
+                    </StackPanel>
                     <!-- 4x 专用权重模型的提示(用户要求:放在模型下拉正下方)
                          【2026-09-13 用户要求】这条不再是"红色警告":改用普通提示样式(中性灰 HintText)、文案里也不带 ⚠ 图标。
                          它说明的是"该模型只有 4x 权重"这一事实,不是错误,没必要用告警色吓人。
@@ -394,7 +401,7 @@
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
 
                     <TextBlock Text="补帧模型" Style="{StaticResource SectionTitle}"/>
-                    <ComboBox x:Name="InterpModelCombo" HorizontalAlignment="Stretch"
+                    <ComboBox x:Name="InterpModelCombo" HorizontalAlignment="Stretch" MaxDropDownHeight="420"
                               ToolTipService.ToolTip="补帧模型:悬停每一项看官方说明、速度与模型大小。&#x0a;下拉为三支 v4 架构模型 —— 都能用 3x/4x/12x/16x 与指定帧率。&#x0a;以前选过 动漫专用 / 高清 / 超高清 / 经典兼容 的话,设置会自动改用 v4.13。"
                               SelectedIndex="0" SelectionChanged="Combo_Changed">
                         <!-- 【2026-09-16 用户裁决:只留 13 + 一个兼容性强的】下拉从 7 项精简到 2 项;

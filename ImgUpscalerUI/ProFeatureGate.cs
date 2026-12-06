@@ -70,6 +70,24 @@ internal static class ProFeatureGate
 		};
 	}
 
+	/// <summary>生成下拉框内不可选的分组小标题（与专业版模型展开框同款）。</summary>
+	public static ComboBoxItem CreateGroupHeader(string title)
+	{
+		return new ComboBoxItem
+		{
+			Tag = "hdr:" + title,
+			IsEnabled = false,
+			Opacity = 0.62,
+			Padding = new Thickness(8, 4, 8, 2),
+			Content = new TextBlock
+			{
+				Text = title,
+				FontSize = 11,
+				FontWeight = FontWeights.SemiBold
+			}
+		};
+	}
+
 	/// <summary>构造动态下拉框里的专业版占位项（用于代码填充的下拉列表，如图片超分模型框）。</summary>
 	public static ComboBoxItem CreateProComboItem(string label, string proKey, string? tooltip = null)
 	{
