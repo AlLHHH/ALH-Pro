@@ -70,5 +70,17 @@ public class ProFeatureGateTests
         Assert.False(File.Exists(Path.Combine(RepoRoot(), "ImgUpscalerUI", "ZeroDiskPipeline.cs")));
         Assert.False(File.Exists(Path.Combine(RepoRoot(), "ImgUpscalerUI", "TensorRtRtxEp.cs")));
         Assert.Contains("<Version>1.5.0</Version>", Read("ImgUpscalerUI", "ImgUpscalerUI.csproj"));
+
+        // 新版视频对比预览 UI 已迁移到免费版
+        Assert.Contains("x:Name=\"PreviewSegHost\"", videoXaml);
+        Assert.Contains("x:Name=\"SegViewOriginalBtn\" Content=\"原片\"", videoXaml);
+        Assert.Contains("x:Name=\"SegViewEffectBtn\" Content=\"效果\"", videoXaml);
+        Assert.Contains("x:Name=\"SegViewBothBtn\" Content=\"两者\"", videoXaml);
+        Assert.Contains("x:Name=\"SegViewSplitBtn\" Content=\"左右\"", videoXaml);
+        Assert.Contains("x:Name=\"ZoomScroll\"", videoXaml);
+        Assert.Contains("x:Name=\"EffectPendingCard\"", videoXaml);
+        Assert.Contains("x:Name=\"CmpStepBackBtn\"", videoXaml);
+        Assert.Contains("x:Name=\"LoopSegBtn\"", videoXaml);
+        Assert.Contains("Background=\"#FF0D0F14\"", videoXaml);
     }
 }

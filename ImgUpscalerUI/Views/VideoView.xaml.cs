@@ -5874,7 +5874,11 @@ private async Task VideoList_ItemClickImpl(object sender, ItemClickEventArgs e)
                 DupToggleBtn.Content = _dupOpen ? "重复帧 ▴" : "重复帧 ▾";
             }
             if (PreviewViewRadios != null)
-                PreviewViewRadios.Visibility = !_trimMode ? Visibility.Visible : Visibility.Collapsed;
+                PreviewViewRadios.Visibility = Visibility.Collapsed;
+            if (PreviewSegHost != null)
+                PreviewSegHost.Visibility = !_trimMode ? Visibility.Visible : Visibility.Collapsed;
+            if (!_trimMode) SyncSegViewVisual(PreviewViewRadios?.SelectedIndex ?? 0);
+            SyncEffectPendingCard();
         }
         catch { }
     }
@@ -6674,6 +6678,7 @@ private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
     private void PreviewViewRadios_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_viewSyncing) return;
+        SyncSegViewVisual(PreviewViewRadios?.SelectedIndex ?? 0);
         ApplyPreviewView();
     }
 
@@ -6906,6 +6911,8 @@ private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
                     EffectPlayerHint.Visibility = Visibility.Visible;
                 }
             }
+            SyncSegViewVisual(mode);
+            SyncEffectPendingCard();
             // 结果还没生成时,结果区不显示(否则那半会是一块黑底,把底层提示盖掉)
             if (!hasResult && mode != ViewOriginal) EffectPlayerHost.Visibility = Visibility.Collapsed;
             // 【清晰度自证】切到「看处理效果」时,把"这一条放的是不是原生像素"如实记一行(见上面的硬规矩注释)。
@@ -8472,11 +8479,10 @@ private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
     /// (进页面那一刻布局可能还没测量出宽度,ApplyPreviewView 里那次会因 w<=40 被跳过 —— 真机就是这么漏掉的)。</summary>
     private void PlayerArea_SizeChanged(object sender, SizeChangedEventArgs e)
     {
+        LayoutZoomPane();
         ApplyZoomClip();          // 裁切框跟着播放区尺寸走(放大后的画面一律裁在框内 ⇒ 不越界)✔
         ApplyPlayerClip();
         ApplyOriginalHalfScale(_origHalfLeft);
-        // 【2026-09-18 用户:"中间对齐、越靠边偏移越大"= 比例误差】根因:布局变了以后我没有重算遮罩几何 ✗,
-        // 于是画面按新尺寸排、线按旧尺寸算 → 中心重合、边缘发散 ✓。布局一变就**重算一次** ✔
         if (_maskSplitActive) { try { TryMaskSplit(true); } catch { } }
         RefreshSplitterPlacement();   // 尺寸变了:线要按新的缩放换算重新落位 ✔
     }
@@ -9093,44 +9099,16 @@ private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
     ///   上一版把"适应窗口"当 1.0、最大 8 倍 ⇒ 没有 1:1 锚点、百分比也没意义 ✗</summary>
     private void PlayerArea_Wheel(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
-        return;   // 【2026-09-19 用户要求:撤销实时缩放】滚轮不再缩放(见 XAML 顶栏注释:长时间无响应/比例不一致/只剩一小块)
-        // 【别让滚轮"没反应却什么都不说"】用户实测反馈:"滚轮没有缩放" —— 其实就是当时**还没有预览结果**,
-        // 两侧没有可比的东西,所以形态没开。这里给一句明确的话,并把原因写进日志 ✔
         try
         {
-            if ((PreviewViewRadios?.SelectedIndex ?? -1) == ViewBoth && !_zmOn)
-            {
-                bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
-                string tip = hasResult
-                    ? "缩放正在准备中(等两侧画面就绪),稍后再滚一次"
-                    : "先点下面「开始预览」跑一小段,再回来滚轮缩放 —— 两侧要有原片和处理后才能同区域对比";
-                if (EffectPlayerHint != null && EffectPlayerHint.Visibility == Visibility.Visible)
-                    EffectPlayerHint.Text = tip;
-                if (PowerShellHintDue()) Log($"[两者同时] 滚轮缩放未生效:{tip}");
-            }
-        }
-        catch { }
-        // 【2026-09-19 放开:单画面视图随时可缩放】用户实测"滚轮没有缩放" —— 根因是它被绑死在"必须有处理结果"上 ✗。
-        // 像某商业软件 那样:**预览窗里有画面就能缩放**。这里只排除对比视图(两者同时走 _zmOn 那条;左右对比保持"擦除"语义)✔
-        if (_compareMode) return;
-        try
-        {
+            if (ZoomScroll == null) return;
             var pt = e.GetCurrentPoint(PlayerArea);
             double delta = pt.Properties.MouseWheelDelta;
             if (Math.Abs(delta) < 0.1) return;
-            int idx = Array.IndexOf(ZoomLadder, _zoomPct);
-            if (idx < 0) idx = 0;
-            int nextIdx = delta > 0 ? Math.Min(ZoomLadder.Length - 1, idx + 1) : Math.Max(0, idx - 1);
-            if (nextIdx == idx) { e.Handled = true; return; }
-            double oldScale = _zoomScale <= 0.0001 ? 1 : _zoomScale;
-            _zoomPct = ZoomLadder[nextIdx];
-            double fit = ComputeFitScale();
-            double newScale = (_zoomPct <= 0 || fit <= 0) ? 1.0 : Math.Clamp((_zoomPct / 100.0) / fit, 0.02, 64);
-            // 让光标底下那个画面点不动:local = (p − pan)/scale ⇒ pan' = p − local×newScale
-            double x = pt.Position.X, y = pt.Position.Y;
-            _zoomPanX = x - (x - _zoomPanX) / oldScale * newScale;
-            _zoomPanY = y - (y - _zoomPanY) / oldScale * newScale;
-            ApplyZoom();
+            double cur = Math.Max(1.0, ZoomScroll.ZoomFactor);
+            double next = delta > 0 ? Math.Min(8.0, cur * 1.25) : Math.Max(1.0, cur / 1.25);
+            if (Math.Abs(next - cur) < 0.01) { e.Handled = true; return; }
+            ApplyZoomScrollFactor(next);
             e.Handled = true;
         }
         catch { }
@@ -9191,10 +9169,166 @@ private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
         // (无缩放层可释放)
     }
 
+    private bool _zoomUiSync;
+    private bool _loopSeg = true;
+
     private void ResetZoom()
     {
         _zoomPct = 0; _zoomScale = 1.0; _zoomPanX = 0; _zoomPanY = 0;
         ApplyZoom();
+        ApplyZoomScrollFactor(1.0);
+    }
+
+    private void LayoutZoomPane()
+    {
+        try
+        {
+            if (ZoomPane == null || PlayerArea == null) return;
+            double aw = PlayerArea.ActualWidth, ah = PlayerArea.ActualHeight;
+            if (aw < 8 || ah < 8) return;
+            if (Math.Abs(ZoomPane.Width - aw) > 0.5) ZoomPane.Width = aw;
+            if (Math.Abs(ZoomPane.Height - ah) > 0.5) ZoomPane.Height = ah;
+        }
+        catch { }
+    }
+
+    private void ApplyZoomScrollFactor(double factor)
+    {
+        try
+        {
+            double z = Math.Clamp(factor, 1.0, 8.0);
+            if (ZoomScroll != null && ZoomScroll.Visibility == Visibility.Visible)
+            {
+                double vw = ZoomScroll.ViewportWidth;
+                double vh = ZoomScroll.ViewportHeight;
+                double cx = (z <= 1.01) ? 0.0 : Math.Max(0.0, (ZoomPane.ActualWidth * z - vw) * 0.5);
+                double cy = (z <= 1.01) ? 0.0 : Math.Max(0.0, (ZoomPane.ActualHeight * z - vh) * 0.5);
+                ZoomScroll.ChangeView(cx, cy, (float)z, disableAnimation: true);
+            }
+            UpdateZoomUi(z);
+        }
+        catch { }
+    }
+
+    private void UpdateZoomUi(double z)
+    {
+        _zoomUiSync = true;
+        try
+        {
+            int pct = (int)Math.Round(Math.Clamp(z, 1.0, 8.0) * 100.0);
+            if (ZoomSlider != null) ZoomSlider.Value = pct;
+            if (ZoomLabel != null) ZoomLabel.Text = $"{pct}%";
+            if (ZoomResetBtn != null) ZoomResetBtn.IsEnabled = pct > 101;
+        }
+        finally { _zoomUiSync = false; }
+    }
+
+    private void ZoomScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+    {
+        // 严禁在此回调内修改 ZoomPane 尺寸（防 LayoutCycleException）
+        if (!e.IsIntermediate && ZoomScroll != null)
+        {
+            UpdateZoomUi(ZoomScroll.ZoomFactor);
+        }
+    }
+
+    private void ZoomSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_zoomUiSync || ZoomScroll == null) return;
+        ApplyZoomScrollFactor(e.NewValue / 100.0);
+    }
+
+    private void ZoomResetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyZoomScrollFactor(1.0);
+    }
+
+    private void SegViewBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        if (!int.TryParse(fe.Tag?.ToString(), out int idx)) return;
+        if (PreviewViewRadios != null && PreviewViewRadios.SelectedIndex != idx)
+        {
+            PreviewViewRadios.SelectedIndex = idx;
+        }
+        SyncSegViewVisual(idx);
+    }
+
+    private void SyncSegViewVisual(int activeIdx)
+    {
+        try
+        {
+            var btns = new[] { SegViewOriginalBtn, SegViewEffectBtn, SegViewBothBtn, SegViewSplitBtn };
+            var activeBg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 59, 130, 246));
+            var idleBg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            var activeFg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White);
+            var idleFg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 184, 192, 204));
+            for (int i = 0; i < btns.Length; i++)
+            {
+                if (btns[i] == null) continue;
+                bool on = (i == activeIdx);
+                btns[i].Background = on ? activeBg : idleBg;
+                btns[i].Foreground = on ? activeFg : idleFg;
+            }
+        }
+        catch { }
+    }
+
+    private void SyncEffectPendingCard()
+    {
+        try
+        {
+            if (EffectPendingCard == null) return;
+            int mode = PreviewViewRadios?.SelectedIndex ?? ViewOriginal;
+            bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
+            bool show = !_trimMode && mode != ViewOriginal && !hasResult && !_effBusy;
+            EffectPendingCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch { }
+    }
+
+    private void CmpStepBack_Click(object sender, RoutedEventArgs e) => StepPreviewFrame(-1);
+
+    private void CmpStepFwd_Click(object sender, RoutedEventArgs e) => StepPreviewFrame(1);
+
+    private void StepPreviewFrame(int dir)
+    {
+        try
+        {
+            double fps = (_previewItem != null && _previewItem.ContentFps > 1.0) ? _previewItem.ContentFps : 30.0;
+            double delta = dir / fps;
+            if (TlActive && _tlCtrl != null)
+            {
+                _tlCtrl.Pause();
+                double next = Math.Max(0.0, _tlCtrl.Position.TotalSeconds + delta);
+                _tlCtrl.Position = TimeSpan.FromSeconds(next);
+            }
+            else
+            {
+                var mp = (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
+                if (mp != null)
+                {
+                    mp.Pause();
+                    double next = Math.Max(0.0, mp.PlaybackSession.Position.TotalSeconds + delta);
+                    mp.PlaybackSession.Position = TimeSpan.FromSeconds(next);
+                }
+            }
+            RefreshCompareBar();
+        }
+        catch { }
+    }
+
+    private void LoopSeg_Click(object sender, RoutedEventArgs e)
+    {
+        _loopSeg = LoopSegBtn?.IsChecked == true;
+        try
+        {
+            if (PreviewPlayer?.MediaPlayer != null) PreviewPlayer.MediaPlayer.IsLoopingEnabled = _loopSeg;
+            if (EffectPlayer?.MediaPlayer != null) EffectPlayer.MediaPlayer.IsLoopingEnabled = _loopSeg;
+            if (CmpPlayerTop?.MediaPlayer != null) CmpPlayerTop.MediaPlayer.IsLoopingEnabled = _loopSeg;
+            if (CmpPlayerBottom?.MediaPlayer != null) CmpPlayerBottom.MediaPlayer.IsLoopingEnabled = _loopSeg;
+        }
+        catch { }
     }
 
     /// <summary>适应窗口时"一个视频像素占几个屏幕像素" —— 有了它,百分比档位才有意义(100% = 1:1)。
