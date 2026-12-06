@@ -30,6 +30,27 @@ public sealed partial class UpscaleView : UserControl
     private int _lastJpgQuality = 2;   // 上次 JPG 模式选中的码率档(0-4):切到 PNG 时把"无损"占位替换,保存时保留 JPG 真实档
     private bool _settingsLoaded;      // LoadSettings 完成后才允许保存(防构造期默认值覆盖用户设置)——修复"记不住格式"的守卫
     private bool _suppressEvents;      // 应用预设/加载时抑制控件事件触发 SaveSettings(防覆盖)
+    private int _lastFreeModelIdx = 0; // 上一次选中的【免费】模型下标:误点专业版占位项时回滚到这里
+
+    /// <summary>免费版图片页展示的 14 支 ALH Pro 专业版图片超分模型(纯占位:选中即弹专业版引导,
+    /// 绝不参与索引读写,也绝不下发推理)。必须追加在免费模型之后,老存盘序号因此不受影响。</summary>
+    private static readonly (string Label, string ProKey)[] ProPhotoModels =
+    {
+        ("通用 · Nomos8kSC", "4xNomos8kSC"),
+        ("通用 · LSDIR-C3", "4xLSDIRCompactC3"),
+        ("通用 · LSDIR-R3", "4xLSDIRCompactR3"),
+        ("通用 · BSRGAN", "4xBSRGAN"),
+        ("通用 · RealPLKSR", "4xNomosWebPhotoRealPLKSR"),
+        ("通用 · SPAN", "4xNomosUni_span_multijpg"),
+        ("通用 · LSDIR-CR3", "4xLSDIRCompactCR3"),
+        ("通用 · LSDIR-N", "4xLSDIRCompactN"),
+        ("通用 · LSDIR-v2", "4xLSDIRCompactv2"),
+        ("通用 · LSDIR-Compact", "4xLSDIRCompact"),
+        ("动漫 · HFA2k", "4xHFA2k"),
+        ("通用 · Nomos8kDAT", "4xNomos8kDAT"),
+        ("实拍 · RealWebPhoto DAT2", "4xRealWebPhoto_v4_dat2"),
+        ("通用 · Nomos8kHAT-L", "4xNomos8kHAT-L_otf"),
+    };
 
     // ---- 暂停/恢复:暂停后停在下一张之前,可删除"未处理"的项目 ----
     private bool _paused;
@@ -73,28 +94,52 @@ public sealed partial class UpscaleView : UserControl
         {
             var saved = ModelCombo.SelectedIndex;
             ModelCombo.Items.Clear();
+            int freeCount;
             if (isCugan)
+            {
                 foreach (var t in AlhPro.Core.RealCugan.Tags)
                 {
                     var item = new ComboBoxItem { Content = t.Label };
                     SetModelItemToolTip(item, t.Label, AlhPro.Core.RealCugan.EngineName, t.Tag);
                     ModelCombo.Items.Add(item);
                 }
+                freeCount = AlhPro.Core.RealCugan.Tags.Length;
+            }
             else
+            {
                 foreach (var m in EngineService.PhotoModels)
                 {
                     var item = new ComboBoxItem { Content = m.Label };
                     SetModelItemToolTip(item, m.Label, "realesrgan", m.Name);
                     ModelCombo.Items.Add(item);
                 }
-            // 尽量保留上次选中(跨模式按新列表 index 兜底);否则默认第一个
-            ModelCombo.SelectedIndex = (saved >= 0 && saved < ModelCombo.Items.Count) ? saved : 0;
+                freeCount = EngineService.PhotoModels.Length;
+                // 末尾追加 14 支专业版占位项(金色徽章 + 点击引导):不参与索引读写
+                foreach (var (label, proKey) in ProPhotoModels)
+                    ModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
+            }
+            // 尽量保留上次选中(跨模式按新列表 index 兜底);绝不选中 pro: 项,越界一律钳回免费范围
+            int pick = saved >= 0 && saved < freeCount ? saved : _lastFreeModelIdx;
+            if (pick < 0 || pick >= freeCount) pick = 0;
+            ModelCombo.SelectedIndex = pick;
+            _lastFreeModelIdx = pick;
         }
         // 模型下拉变化同样刷新倍率可用性
         ModelCombo.SelectionChanged += (_, _) =>
         {
-            AppLogger.UserAction($"图片:选择模型 → {(ModelCombo.SelectedItem as ComboBoxItem)?.Content}");
-            UpdateScaleAvailability();
+            // 免费项:记住它,正常刷新;专业版占位项:绝不真正选中
+            if (!ProFeatureGate.IsProItem(ModelCombo.SelectedItem))
+            {
+                _lastFreeModelIdx = ModelCombo.SelectedIndex;
+                if (_suppressEvents) return;
+                AppLogger.UserAction($"图片:选择模型 → {(ModelCombo.SelectedItem as ComboBoxItem)?.Content}");
+                UpdateScaleAvailability();
+                return;
+            }
+            string name = ProFeatureGate.ExtractProDisplayName(ModelCombo.SelectedItem, "专业版图片超分模型");
+            _suppressEvents = true;
+            try { ModelCombo.SelectedIndex = _lastFreeModelIdx; } finally { _suppressEvents = false; }
+            _ = ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
         };
         // 增强滑块数值显示(各自独立,可叠加)
         DetailSlider.ValueChanged += (_, e) => DetailValue.Text = ((int)e.NewValue).ToString();
@@ -1290,6 +1335,14 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         PreviewOverlay.Visibility = Visibility.Collapsed;
     }
 
+    /// <summary>置灰「保留透明底」占位行的点击拦截:统一弹专业版引导(免费版不提供该能力)。</summary>
+    private async void PreserveAlphaProOverlay_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        AppLogger.UserAction("图片:点击「保留透明底(专业版)」");
+        await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, "图片超分保留透明底", "开启后可在超分时自动保护透明通道与边缘色扩散防黑边，并锁定无损 PNG 导出。");
+    }
+
     // ---------- 选择 ----------
     public void PickImage() => PickBtn_Click(this, new RoutedEventArgs());
     public void Run() => RunBtn_Click(this, new RoutedEventArgs());
@@ -1520,6 +1573,13 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     private async void RunBtn_Click(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("图片:点击「开始处理」");
+        // 二次防线:万一专业版占位项仍被选中(程序化设置/异常路径),绝不进入推理
+        if (ProFeatureGate.IsProItem(ModelCombo.SelectedItem))
+        {
+            string proName = ProFeatureGate.ExtractProDisplayName(ModelCombo.SelectedItem, "专业版图片超分模型");
+            await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, proName, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
+            return;
+        }
         // 只处理选中的项(勾选后):否则处理全部
         bool onlySelected = SelectedOnlyCheck.IsChecked == true;
         var items = (onlySelected ? ToolGrid.SelectedItems : ToolGrid.Items).ToArray();

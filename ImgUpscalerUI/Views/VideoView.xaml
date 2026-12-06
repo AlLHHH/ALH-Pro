@@ -177,6 +177,64 @@
                                 <TextBlock Text="动漫 · Anime4K 修复（快）" VerticalAlignment="Center"/>
                             </StackPanel>
                         </ComboBoxItem>
+                        <!-- 【2026-12-06 · 免费版金标专业版入口】末尾追加 6 支 ALH Pro 专业版视频超分模型占位项。
+                             ⚠ 它们只有界面展示:Tag 一律 `pro:` 前缀,点击由 Combo_Changed 拦下并弹窗引导,
+                               绝不写入设置、绝不参与实跑。序号从 6 起,免费项 0~5 与 VideoModelOrder 口径完全不变。
+                             ⚠ 禁止在 C# 里用 Items.Add 动态追加(必须留在 XAML 里,契约测试按 XAML 文本核对)。 -->
+                        <ComboBoxItem Tag="pro:4xNomos8kSC" AutomationProperties.Name="通用 · Nomos8kSC"
+                                      ToolTipService.ToolTip="通用 · Nomos8kSC:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · Nomos8kSC" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:4xLSDIRCompactC3" AutomationProperties.Name="通用 · LSDIR-C3"
+                                      ToolTipService.ToolTip="通用 · LSDIR-C3:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · LSDIR-C3" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:4xLSDIRCompactR3" AutomationProperties.Name="通用 · LSDIR-R3"
+                                      ToolTipService.ToolTip="通用 · LSDIR-R3:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · LSDIR-R3" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:4xBSRGAN" AutomationProperties.Name="通用 · BSRGAN"
+                                      ToolTipService.ToolTip="通用 · BSRGAN:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · BSRGAN" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:4xNomosWebPhotoRealPLKSR" AutomationProperties.Name="通用 · RealPLKSR"
+                                      ToolTipService.ToolTip="通用 · RealPLKSR:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · RealPLKSR" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:4xNomosUni_span_multijpg" AutomationProperties.Name="通用 · SPAN"
+                                      ToolTipService.ToolTip="通用 · SPAN:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · SPAN" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
                     </ComboBox>
                     <!-- 【2026-09-24 新增:Real-CUGAN 的模型下拉】与其它两个不同,它的"选哪支模型"是
                          (权重目录 × 降噪档) 两个自由度的组合 ⇒ Tag 写成 `models-se:-1` 形式,
@@ -361,6 +419,54 @@
                              ⚠ 顺序即序号,只许追加:2 = rife-v4.26。 -->
                         <ComboBoxItem Content="通用画质再新 (RIFE v4.26)"
                                       ToolTipService.ToolTip="通用画质再新 (RIFE v4.26):RIFE 4.26 的模型权重(上游 Practical-RIFE 系列,权重与代码同为 MIT 许可)。&#x0a;本机实测(1080p,同素材)约 80~93 ms/输出帧,与 v4.13 同档(两次独立实测互有快慢,没有稳定差距)。&#x0a;功能:同 v4.13/v4.6,支持 3x/4x/12x/16x 与指定帧率。&#x0a;模型大小:10.9 MB。"/>
+                        <!-- 【2026-12-06 · 免费版金标专业版入口】末尾追加 5 支 ALH Pro 专业版补帧模型占位项。
+                             ⚠ 只有界面展示:Tag 一律 `pro:` 前缀,点击由 Combo_Changed 拦下并弹窗引导,
+                               绝不写入设置、绝不参与实跑。免费项 0~2 的序号口径完全不变,专业版项从 3 起。 -->
+                        <ComboBoxItem Tag="pro:rife-v4.9" AutomationProperties.Name="通用 · RIFE v4.9"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.9:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · RIFE v4.9" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:rife-v4.13-lite" AutomationProperties.Name="通用 · RIFE v4.13-lite"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.13-lite:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · RIFE v4.13-lite" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:rife-v4.26-large" AutomationProperties.Name="通用 · RIFE v4.26-large"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.26-large:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · RIFE v4.26-large" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:IFRNet_S_GoPro" AutomationProperties.Name="真人 · IFRNet"
+                                      ToolTipService.ToolTip="真人 · IFRNet:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="真人 · IFRNet" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem Tag="pro:ema-vfi" AutomationProperties.Name="真人 · EMA-VFI"
+                                      ToolTipService.ToolTip="真人 · EMA-VFI:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="真人 · EMA-VFI" VerticalAlignment="Center" Opacity="0.78"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
                     </ComboBox>
                     <!-- 补帧模型提示:随所选模型动态更新,说明推荐/各模型的问题(选 v4.13 提示推荐,选其它提示风险) -->
                     <TextBlock x:Name="InterpModelHint" FontSize="10" Opacity="0.65" TextWrapping="Wrap"

@@ -153,8 +153,11 @@ public class InterpDropdownContractTests
         Assert.True(end > start, comboName + " 没有闭合的 </ComboBox>");
         var block = xaml.Substring(start, end - start);
 
-        // 切项:第一段是 `<ComboBoxItem` 之前的表头/注释,丢掉
-        return block.Split(new[] { "<ComboBoxItem" }, StringSplitOptions.None).Skip(1).ToList();
+        // 切项:第一段是 `<ComboBoxItem` 之前的表头/注释,丢掉;排除 Tag="pro:..." 的专业版引导占位项
+        return block.Split(new[] { "<ComboBoxItem" }, StringSplitOptions.None)
+            .Skip(1)
+            .Where(it => !it.Contains("Tag=\"pro:", StringComparison.OrdinalIgnoreCase))
+            .ToList();
     }
 
     private static void AssertItemsAllHaveTooltipWithSize(List<string> items, int expectedCount, string which)

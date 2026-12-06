@@ -245,6 +245,13 @@ public sealed partial class AudioView : UserControl
         RunBtn.Content = _running ? "处理中..." : "开始处理";
     }
 
+    /// <summary>「AI 音乐超分」为专业版专属入口:置灰展示,点击统一弹专业版引导。</summary>
+    private async void MusicSrProOverlay_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, "AI 音乐超分", "专业版内置高频重建模型，可修复压缩音频丢失的高频细节。");
+    }
+
     private void Options_Changed(object sender, RoutedEventArgs e)
     {
         // 「自定义组合」选中 → 显示轨道勾选 + 音量滑块面板

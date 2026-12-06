@@ -268,7 +268,9 @@ public class VideoModelOrderTests
         var block = xaml.Substring(start, end - start);
 
         var tags = System.Text.RegularExpressions.Regex.Matches(block, "Tag=\"([^\"]+)\"")
-            .Select(m => m.Groups[1].Value).ToArray();
+            .Select(m => m.Groups[1].Value)
+            .Where(t => !t.StartsWith("pro:", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
 
         // Rev12 的目标顺序:五支官方放大模型(快/小 → 慢/大)+ 末尾 1 个 1x 修复条目,与迁移表必须一致
         Assert.Equal(new[]

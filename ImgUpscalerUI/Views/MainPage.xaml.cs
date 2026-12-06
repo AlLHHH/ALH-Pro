@@ -3098,6 +3098,43 @@ public sealed partial class MainPage : Page
             catch { }
         };
         content.Children.Add(openEngBtn);
+
+        // ================= 专业版:TensorRT-RTX 加速(置灰入口) =================
+        // 免费版只展示能力入口,不引入任何 TensorRT-RTX 推理代码;点击统一引导前往官网专业版页。
+        var tensorRtRow = new Grid { Margin = new Microsoft.UI.Xaml.Thickness(0, 4, 0, 0) };
+        var tensorRtPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
+            IsHitTestVisible = false,
+        };
+        tensorRtPanel.Children.Add(new CheckBox
+        {
+            Content = "启用 NVIDIA TensorRT-RTX 加速",
+            IsChecked = false,
+            IsEnabled = false,
+            Opacity = 0.62,
+        });
+        tensorRtPanel.Children.Add(ALHPro.ProFeatureGate.CreateGoldBadge());
+        tensorRtRow.Children.Add(tensorRtPanel);
+        var tensorRtOverlay = new Border
+        {
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+        };
+        ToolTipService.SetToolTip(tensorRtOverlay,
+            "NVIDIA TensorRT-RTX 加速为 ALH Pro 专业版专属功能,点击前往官网了解专业版");
+        tensorRtOverlay.PointerPressed += (_, args) =>
+        {
+            args.Handled = true;
+            // 设置页是 Popup(非 ContentDialog),这里直接走统一串行闸门,由 SafeDialog 保证不叠窗。
+            _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot,
+                "NVIDIA TensorRT-RTX 加速",
+                "专业版支持针对 RTX 30 系及以上显卡启用 TensorRT-RTX 加速推理。");
+        };
+        tensorRtRow.Children.Add(tensorRtOverlay);
+        content.Children.Add(tensorRtRow);
+
         content.Children.Add(new Border
         {
             Height = 1,

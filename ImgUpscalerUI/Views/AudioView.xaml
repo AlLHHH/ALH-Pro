@@ -26,6 +26,19 @@
                     <TextBlock x:Name="AudioInfo" Text="未选择音频"
                                Style="{StaticResource HintText}" TextTrimming="CharacterEllipsis"/>
 
+                    <!-- AI 音乐超分:专业版专属入口(置灰展示,点击引导前往官网) -->
+                    <Grid Margin="0,4,0,0">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <CheckBox x:Name="MusicSrProCheck" Content="AI 音乐超分" IsChecked="False" IsEnabled="False" Opacity="0.62"/>
+                            <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                            </Border>
+                        </StackPanel>
+                        <Border x:Name="MusicSrProOverlay" Background="Transparent"
+                                PointerPressed="MusicSrProOverlay_PointerPressed"
+                                ToolTipService.ToolTip="AI 音乐超分为 ALH Pro 专业版专属功能，点击前往官网了解专业版"/>
+                    </Grid>
+
                     <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
 
                     <!-- 板块1:采样率修复(AI 升采样率,效果;与其他板块可同时勾选,作用到最终输出) -->

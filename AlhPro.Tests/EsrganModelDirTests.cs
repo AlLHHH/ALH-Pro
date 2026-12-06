@@ -101,7 +101,7 @@ public class EsrganModelDirTests
 
         foreach (var tag in tags)
         {
-            if (tag == Anime4k.ModelTag) continue;   // 1x 修复走着色器:没有权重文件,也不经 ncnn
+            if (tag == Anime4k.ModelTag || tag.StartsWith("pro:", StringComparison.OrdinalIgnoreCase)) continue;   // 1x 修复走着色器;pro: 为专业版引导占位项,不带免费版权重
             string rel = EsrganModelDir.For(tag).Replace("models", "").TrimStart('\\');
             string target = rel.Length == 0 ? modelsDir : Path.Combine(modelsDir, rel);
             string[] candidates = new[] { tag + ".param" }

@@ -851,6 +851,47 @@ public sealed partial class VideoView : UserControl
 
     private void Combo_Changed(object sender, Microsoft.UI.Xaml.Controls.SelectionChangedEventArgs e)
     {
+        if (!_suppressEvents)
+        {
+            if (ReferenceEquals(sender, VideoEsrganModelCombo))
+            {
+                if (ALHPro.ProFeatureGate.IsProItem(VideoEsrganModelCombo.SelectedItem))
+                {
+                    string name = ALHPro.ProFeatureGate.ExtractProDisplayName(VideoEsrganModelCombo.SelectedItem, "专业版视频超分模型");
+                    _suppressEvents = true;
+                    try
+                    {
+                        int back = (_lastFreeVideoModelIdx >= 0 && _lastFreeVideoModelIdx < VideoEsrganModelCombo.Items.Count
+                                    && !ALHPro.ProFeatureGate.IsProItem(VideoEsrganModelCombo.Items[_lastFreeVideoModelIdx]))
+                            ? _lastFreeVideoModelIdx : 0;
+                        VideoEsrganModelCombo.SelectedIndex = back;
+                    }
+                    finally { _suppressEvents = false; }
+                    _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该视频超分模型仅在 ALH Pro 专业版中内置与调优。");
+                    return;
+                }
+                if (VideoEsrganModelCombo.SelectedIndex >= 0) _lastFreeVideoModelIdx = VideoEsrganModelCombo.SelectedIndex;
+            }
+            else if (ReferenceEquals(sender, InterpModelCombo))
+            {
+                if (ALHPro.ProFeatureGate.IsProItem(InterpModelCombo.SelectedItem))
+                {
+                    string name = ALHPro.ProFeatureGate.ExtractProDisplayName(InterpModelCombo.SelectedItem, "专业版补帧模型");
+                    _suppressEvents = true;
+                    try
+                    {
+                        int back = (_lastFreeInterpModelIdx >= 0 && _lastFreeInterpModelIdx < InterpModelCombo.Items.Count
+                                    && !ALHPro.ProFeatureGate.IsProItem(InterpModelCombo.Items[_lastFreeInterpModelIdx]))
+                            ? _lastFreeInterpModelIdx : 0;
+                        InterpModelCombo.SelectedIndex = back;
+                    }
+                    finally { _suppressEvents = false; }
+                    _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该补帧模型仅在 ALH Pro 专业版中内置与调优。");
+                    return;
+                }
+                if (InterpModelCombo.SelectedIndex >= 0) _lastFreeInterpModelIdx = InterpModelCombo.SelectedIndex;
+            }
+        }
         if (!_syncingScaleModel) SyncScaleAndAnime4k(sender);
         // 【Rev9 · 2026-09-21 修】锁定/解锁会改模型下拉的选中项(插入临时项、恢复原选择)——
         // 那**不是**"用户换了模型",不许触发"推荐边缘增强":否则切一下 1x 就会把用户的后处理参数改掉
@@ -868,6 +909,11 @@ public sealed partial class VideoView : UserControl
     }
 
     private bool _syncingScaleModel;
+    /// <summary>【金标专业版 · 2026-12-06】用户上一次选中的**免费**视频超分模型序号。
+    /// 免费版下拉末尾有专业版占位项(pro:),用户点到它们时立即还原到这里 —— 不落盘、不改状态。</summary>
+    private int _lastFreeVideoModelIdx = 0;
+    /// <summary>【金标专业版 · 2026-12-06】用户上一次选中的**免费**补帧模型序号(同上)。</summary>
+    private int _lastFreeInterpModelIdx = 0;
     /// <summary>用户上一次在"放大档(2x/3x/4x/自定义)"里选的模型序号 —— 从 1x 切回来时恢复它。</summary>
     private int _lastUpscaleModelIndex = -1;
     /// <summary>用户上一次在 1x 档里选的模型序号(Anime4K / 现实 1x)—— 再切到 1x 时恢复它。</summary>
@@ -934,6 +980,14 @@ public sealed partial class VideoView : UserControl
         {
             if (VideoEsrganModelCombo.Items[i] is not Microsoft.UI.Xaml.Controls.ComboBoxItem it) continue;
             string tag = (it.Tag as string) ?? "";
+            if (ALHPro.ProFeatureGate.IsProTag(tag))
+            {
+                bool showPro = !is1x;
+                it.Visibility = showPro ? Visibility.Visible : Visibility.Collapsed;
+                it.IsEnabled = showPro;
+                it.Opacity = showPro ? 1.0 : 0.35;
+                continue;
+            }
             bool is1xEntry = AlhPro.Core.Upscale1x.Is1xEntry(tag);
             bool usable = is1x ? is1xEntry : !is1xEntry;
             // 【自审后的改法】不支持的项**直接隐藏**,不只是置灰 —— 用户抱怨"要滚过 8 个用不了的才看到能用的"。
@@ -947,6 +1001,7 @@ public sealed partial class VideoView : UserControl
         int cur = VideoEsrganModelCombo.SelectedIndex;
         bool curOk = cur >= 0 && cur < count
                      && VideoEsrganModelCombo.Items[cur] is Microsoft.UI.Xaml.Controls.ComboBoxItem cit
+                     && !ALHPro.ProFeatureGate.IsProTag(cit.Tag)
                      && (AlhPro.Core.Upscale1x.Is1xEntry((cit.Tag as string) ?? "") == is1x);
         if (curOk)
         {
