@@ -35,13 +35,16 @@ namespace AlhPro.Tests
         {
             var s = View();
             int extract = s.IndexOf("string? wav = await ExtractAudioToWavAsync(p);", StringComparison.Ordinal);
-            int addItem = s.IndexOf("var it = new AudioItem { Path = usePath };", StringComparison.Ordinal);
+            // 试听/解码用 WAV，但输出目录和文件名必须来自用户导入的文件。
+            int addItem = s.IndexOf("var it = new AudioItem { Path = usePath, SourcePath = p };", StringComparison.Ordinal);
             Assert.True(extract > 0, "音频页没有调用 ExtractAudioToWavAsync");
             Assert.True(addItem > extract, "提取音频必须发生在建列表项之前,否则列表里还是那个视频");
 
             // 提取成功要换成 wav 的路径,不能继续用视频路径
             Assert.Contains("if (wav != null)", s);
             Assert.Contains("usePath = wav;", s);
+            Assert.Contains("new AudioOutputPaths(item.SourcePath, outputDir, ext)", s);
+            Assert.DoesNotContain("GetDirectoryName(item.Path)", s);
         }
 
         [Fact]

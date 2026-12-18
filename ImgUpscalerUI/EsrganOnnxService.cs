@@ -1309,9 +1309,9 @@ public static class EsrganOnnxService
                     using var tileBmp = RunTile(src, modelPath, gpuId, ct, sessionOverride, dmlDeviceHint);
                     int tW = tileBmp.Width, tH = tileBmp.Height;
                     if (Math.Abs(tW - ow) > 1 || Math.Abs(tH - oh) > 1)
-                        SaveScaled(tileBmp, output, ow, oh);
+                        SaveScaled(tileBmp, output, ow, oh, ct);
                     else
-                        tileBmp.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+                        SaveFrameAtomic(tileBmp, output, ct);
                 }
                 progress?.Report((100, "完成"));
                 return;
@@ -1365,9 +1365,9 @@ public static class EsrganOnnxService
             {
                 using var tileBmp = RunTile(rgbSrc, modelPath, gpuId, ct, sessionOverride, dmlDeviceHint);
                 if (Math.Abs(tileBmp.Width - ow) > 1 || Math.Abs(tileBmp.Height - oh) > 1)
-                    SaveScaled(tileBmp, tmpRgb, ow, oh);
+                    SaveScaled(tileBmp, tmpRgb, ow, oh, ct);
                 else
-                    tileBmp.Save(tmpRgb, System.Drawing.Imaging.ImageFormat.Png);
+                    SaveFrameAtomic(tileBmp, tmpRgb, ct);
             }
             // 输出 32bpp:超分 RGB + 缩放后的 alpha(高效:LockBits 指针写 BGRA,不用逐像素 SetPixel)
             using var outBmp = new System.Drawing.Bitmap(ow, oh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -1408,7 +1408,7 @@ public static class EsrganOnnxService
                     scaledAlpha.UnlockBits(aData);
                 }
             }
-            outBmp.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+            SaveFrameAtomic(outBmp, output, ct);
         }
         finally
         {
@@ -1537,9 +1537,9 @@ public static class EsrganOnnxService
 
         // 兜底:舍入致输出尺寸与 ow/oh 略有出入时精确缩放回去
         if (Math.Abs(ow - outBmp.Width) > 1 || Math.Abs(oh - outBmp.Height) > 1)
-            SaveScaled(outBmp, output, ow, oh);
+            SaveScaled(outBmp, output, ow, oh, ct);
         else
-            outBmp.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+            SaveFrameAtomic(outBmp, output, ct);
         progress?.Report((100, "完成"));
     }
 
@@ -1996,14 +1996,52 @@ public static class EsrganOnnxService
         finally { src.UnlockBits(data); }
     }
 
-    private static void SaveScaled(System.Drawing.Bitmap src, string output, int ow, int oh)
+    private static void SaveScaled(System.Drawing.Bitmap src, string output, int ow, int oh, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         using var dst = new System.Drawing.Bitmap(Math.Max(1, ow), Math.Max(1, oh));
         using var g = System.Drawing.Graphics.FromImage(dst);
         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
         g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
         g.DrawImage(src, 0, 0, dst.Width, dst.Height);
-        dst.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+        SaveFrameAtomic(dst, output, ct);
+    }
+
+    /// <summary>
+    /// 带取消校验的原子落盘：先写同目录临时文件，未取消时才原子移动提交到目标路径。
+    /// 这样取消后后台推理即使多跑了半块，也不会把调用方已删除的 outPath 重新写回来。
+    /// </summary>
+    private static void SaveFrameAtomic(System.Drawing.Bitmap bmp, string path, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var dir = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(dir)) dir = ".";
+        var temp = Path.Combine(dir,
+            Path.GetFileNameWithoutExtension(path) + ".part_" + Guid.NewGuid().ToString("N") + Path.GetExtension(path));
+        try
+        {
+            bmp.Save(temp, System.Drawing.Imaging.ImageFormat.Png);
+            ct.ThrowIfCancellationRequested();
+            File.Move(temp, path, overwrite: true);
+            if (ct.IsCancellationRequested)
+            {
+                // 极小竞态：检查通过后、移动完成前用户点了取消。移动后再兜底删除，
+                // 保证取消分支删除的 outPath 不会被后台任务留下。
+                try
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("取消后清理 ONNX 输出失败(忽略):" + ex.Message.Split('\n')[0]);
+                }
+                ct.ThrowIfCancellationRequested();
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { /* 清理失败忽略 */ }
+        }
     }
 }

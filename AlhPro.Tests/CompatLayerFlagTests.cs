@@ -81,8 +81,6 @@ namespace AlhPro.Tests
 
         [Theory]
         [InlineData("installer.iss")]
-        [InlineData("installer_full.iss")]
-        [InlineData("installer_nocut.iss")]
         public void Every_installer_deletes_a_stale_run_as_admin_marker(string iss)
         {
             var text = Read(iss);

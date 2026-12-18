@@ -14,32 +14,126 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
                 <!-- Other merged dictionaries here -->
             </ResourceDictionary.MergedDictionaries>
-            <!-- 全局深色调色板 -->
-            <Color x:Key="AppBg">#14161B</Color>
-            <Color x:Key="AppPanel">#1B1D24</Color>
-            <Color x:Key="AppPanel2">#20222A</Color>
-            <Color x:Key="AppBorder">#2C2F38</Color>
-            <Color x:Key="AppAccent">#5B8DEF</Color>
+
+            <!-- 全局深色调色板(2026-12-16 视觉对齐专业版 Max 深黑扁平工作台) -->
+            <Color x:Key="AppBg">#07080A</Color>
+            <Color x:Key="AppPanel">#0D0F14</Color>
+            <Color x:Key="AppPanel2">#14171F</Color>
+            <Color x:Key="AppBorder">#16FFFFFF</Color>
+            <Color x:Key="AppAccent">#4E83EB</Color>
+            <Color x:Key="AppText">#EDF1F7</Color>
+            <Color x:Key="AppSubText">#9DA8B9</Color>
+            <Color x:Key="AppHint">#6F7A8C</Color>
+            <Color x:Key="AppDivider">#0DFFFFFF</Color>
+            <Color x:Key="AppHover">#10FFFFFF</Color>
+            <Color x:Key="AppField">#101319</Color>
+            <Color x:Key="AppSuccess">#7BD88F</Color>
+            <Color x:Key="AppWarn">#F0B45A</Color>
+            <Color x:Key="AppDanger">#F07178</Color>
+            <Color x:Key="AppLink">#8AB4F8</Color>
+            <Color x:Key="AppOverlay">#B0050608</Color>
 
             <SolidColorBrush x:Key="AppBgBrush" Color="{StaticResource AppBg}" />
             <SolidColorBrush x:Key="AppPanelBrush" Color="{StaticResource AppPanel}" />
             <SolidColorBrush x:Key="AppPanel2Brush" Color="{StaticResource AppPanel2}" />
             <SolidColorBrush x:Key="AppBorderBrush" Color="{StaticResource AppBorder}" />
             <SolidColorBrush x:Key="AppAccentBrush" Color="{StaticResource AppAccent}" />
+            <SolidColorBrush x:Key="AppTextBrush" Color="{StaticResource AppText}" />
+            <SolidColorBrush x:Key="AppSubTextBrush" Color="{StaticResource AppSubText}" />
+            <SolidColorBrush x:Key="AppHintBrush" Color="{StaticResource AppHint}" />
+            <SolidColorBrush x:Key="AppDividerBrush" Color="{StaticResource AppDivider}" />
+            <SolidColorBrush x:Key="AppHoverBrush" Color="{StaticResource AppHover}" />
+            <SolidColorBrush x:Key="AppFieldBrush" Color="{StaticResource AppField}" />
+            <SolidColorBrush x:Key="AppSuccessBrush" Color="{StaticResource AppSuccess}" />
+            <SolidColorBrush x:Key="AppWarnBrush" Color="{StaticResource AppWarn}" />
+            <SolidColorBrush x:Key="AppDangerBrush" Color="{StaticResource AppDanger}" />
+            <SolidColorBrush x:Key="AppLinkBrush" Color="{StaticResource AppLink}" />
+            <SolidColorBrush x:Key="AppOverlayBrush" Color="{StaticResource AppOverlay}" />
             <SolidColorBrush x:Key="WhiteBrush" Color="White" />
             <SolidColorBrush x:Key="BlackBrush" Color="Black" />
+
+            <!-- 显式覆写 WinUI 强调色系统键:根治 CheckBox / Slider / RadioButton / ProgressBar / 主按钮默认浅天蓝 #60CDFF -->
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#4E83EB" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#5F91F0" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#3B6FD4" />
+            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#8AB4F8" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#E6FFFFFF" />
+
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#4E83EB" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#5F91F0" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#3B6FD4" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#4E83EB" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#5F91F0" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#3B6FD4" />
+
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#4E83EB" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#5F91F0" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#3B6FD4" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#4E83EB" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#FFFFFF" />
+
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedStroke" Color="#4E83EB" />
+            <SolidColorBrush x:Key="RadioButtonOuterEllipseCheckedFill" Color="#00000000" />
+            <SolidColorBrush x:Key="RadioButtonCheckGlyphFill" Color="#4E83EB" />
+
+            <SolidColorBrush x:Key="ProgressBarForeground" Color="#4E83EB" />
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="#4E83EB" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#5F91F0" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#3B6FD4" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
+
+            <!-- 统一弹窗 / 下拉菜单 / 悬浮提示色系：不透明细边，杜绝圆角抗锯齿毛边与双色切分 -->
+            <SolidColorBrush x:Key="ContentDialogBackground" Color="#11141B" />
+            <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#11141B" />
+            <SolidColorBrush x:Key="ContentDialogBorderBrush" Color="#222836" />
+            <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="#1A1F2B" />
+            <SolidColorBrush x:Key="ContentDialogSmokeFill" Color="#B8040507" />
+            <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#14171F" />
+            <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#222836" />
+            <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#14171F" />
+            <SolidColorBrush x:Key="FlyoutPresenterBorderBrush" Color="#222836" />
+            <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#14171F" />
+            <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#222836" />
+            <SolidColorBrush x:Key="ToolTipBackground" Color="#14171F" />
+            <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#222836" />
+
+            <!-- 全局圆角令牌(与 Max 一致;供各页逐步对齐) -->
+            <CornerRadius x:Key="ControlCornerRadius">5</CornerRadius>
+            <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
+            <CornerRadius x:Key="ContentDialogCornerRadius">8</CornerRadius>
+            <CornerRadius x:Key="ControlRadius">5</CornerRadius>
+            <CornerRadius x:Key="CardRadius">8</CornerRadius>
+            <CornerRadius x:Key="PillRadius">10</CornerRadius>
+            <Thickness x:Key="ContentDialogBorderThickness">1</Thickness>
 
             <x:Double x:Key="AppFontSize">13</x:Double>
 
             <Style x:Key="SectionTitle" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="12"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>
-                <Setter Property="Foreground" Value="#B8C0CC"/>
+                <Setter Property="Foreground" Value="#9DA8B9"/>
             </Style>
 
             <Style x:Key="HintText" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="11"/>
-                <Setter Property="Foreground" Value="#667"/>
+                <!-- 2026-12-08 深查：原 #667 在 AppPanel #1B1D24 上对比度约 2.99:1，低于 WCAG AA 4.5:1。
+                     提到 #9AA3B2（约 5.4:1），仍是弱化正文，不抢主信息。 -->
+                <Setter Property="Foreground" Value="#9AA3B2"/>
+            </Style>
+
+            <!-- 全工程小「重置」按钮统一紧凑样式(12px / 10,4 内边距 / 最小 52x28 / 5px 圆角) -->
+            <Style x:Key="CompactResetButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Padding" Value="10,4"/>
+                <Setter Property="MinWidth" Value="52"/>
+                <Setter Property="MinHeight" Value="28"/>
+                <Setter Property="CornerRadius" Value="5"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
             </Style>
         </ResourceDictionary>
     </Application.Resources>

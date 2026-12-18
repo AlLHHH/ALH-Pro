@@ -36,6 +36,8 @@
               新增「注册表可见但两套枚举都没有」的自动识别(问题代码进日志与诊断包);
               CPU 弹窗/黄字提示改成逐条处置、界面不点具体显卡型号。公告见 release_history.json 与 RELEASE_NOTES.md。 -->
         <Version>1.5.0</Version>
+        <!-- 【v1.5.0 体积瘦身】只保留中/英文卫星资源(.mui),不再随发布输出 84 个无用 locale 目录(约省 3.3 MiB 未压缩) -->
+        <SatelliteResourceLanguages>zh-CN;en-US</SatelliteResourceLanguages>
         <!-- 汇编元数据:文件属性里显示的作者/版权(版权保护的第一步:署名清晰、可追责) -->
         <Authors>AlL.H</Authors>
         <Company>AlL.H</Company>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AlhPro.Core;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -31,29 +32,16 @@ public sealed partial class AudioView : UserControl
         public bool Lowcut { get; set; }
         public bool Eq { get; set; }
         public int OutputFmt { get; set; } = 0;      // 0=MP3 1=WAV 2=FLAC
+        public string OutDir { get; set; } = "";     // 留空时逐个使用原音频或视频所在目录
     }
 
     private static string SettingsFile => ParaPaths.SettingsFile("audio-settings.json");
-    private System.Collections.Generic.List<string> _allOutputs = new();   // 本次任务输出文件(完成弹窗用)
     // 【初值必须是 true】理由(2026-09-12 自检发现):InitializeComponent() 在 LoadSettings() 之前,
     // XAML 里 IsChecked="True" 这类默认值在解析期就会触发 Checked → SaveSettings(),瞬间把**默认值写盘**,
     // 随后 LoadSettings 读到的正是这份刚被覆盖的文件 → 音频页的「记住上次参数」永远恢复不了。
     // 抠图页早就用"字段初值 true + LoadSettings 末尾置 false"修过同一个坑,这里对齐。
     private bool _suppressSave = true;   // 加载/重置期间抑制写盘,避免默认值被中途覆盖写回
 
-    /// <summary>唯一化输出路径:同名时自动加 (1)/(2)... 不覆盖(与图片/视频页一致)。</summary>
-    public static string UniquePath(string dir, string fileName)
-    {
-        var candidate = Path.Combine(dir, fileName);
-        if (!File.Exists(candidate)) return candidate;
-        var ext = Path.GetExtension(fileName);
-        var baseName = Path.GetFileNameWithoutExtension(fileName);
-        for (int i = 2; ; i++)
-        {
-            candidate = Path.Combine(dir, $"{baseName} ({i}){ext}");
-            if (!File.Exists(candidate)) return candidate;
-        }
-    }
     /// <summary>音频列表项。【C4 · 2026-09-23】实现 <see cref="System.ComponentModel.INotifyPropertyChanged"/>:
     /// 任务跑完会把 <see cref="Display"/> 改成"文件名 (已处理)"、并置 IsDone/Status,而列表模板绑定的正是
     /// Display —— 不通知的话这些赋值**不会反映到界面**(旧文字一直挂着,用户只能重新点选列表或重开页面才看到),
@@ -65,6 +53,8 @@ public sealed partial class AudioView : UserControl
         private void Raise(string name)
             => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
 
+        // Path 供解码与试听，导入视频时它指向缓存 WAV。成品始终以原始路径为准。
+        public required string SourcePath { get; init; }
         private string _path = "";
         public string Path
         {
@@ -207,6 +197,7 @@ public sealed partial class AudioView : UserControl
             _previewHandler = null;
         };
         UpdateRunState();
+        UpdateDropHint();
     }
 
     // ---------- 音量(滑动条,拖到最左=静音) ----------
@@ -242,14 +233,59 @@ public sealed partial class AudioView : UserControl
     {
         RunBtn.IsEnabled = _items.Count > 0 && !_running;
         CancelBtn.IsEnabled = _running;
+        AudioOutDirBox.IsEnabled = PickAudioOutDirBtn.IsEnabled = !_running;
+        ResetAllAudioBtn.IsEnabled = !_running;
         RunBtn.Content = _running ? "处理中..." : "开始处理";
     }
 
-    /// <summary>「AI 音乐超分」为专业版专属入口:置灰展示,点击统一弹专业版引导。</summary>
-    private async void MusicSrProOverlay_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    /// <summary>右侧列表空状态提示:纯视觉,仅在列表为空时显示;不拦截拖放。</summary>
+    private void UpdateDropHint()
     {
-        e.Handled = true;
-        await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, "AI 音乐超分", "专业版内置高频重建模型，可修复压缩音频丢失的高频细节。");
+        if (AudioDropHint == null) return;
+        AudioDropHint.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>高级处理折叠区(降噪/音色调整):纯视觉展开收起,不改任何参数与保存逻辑。</summary>
+    private void AudioAdvToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            bool open = AudioAdvPanel.Visibility != Visibility.Visible;
+            AudioAdvPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            AudioAdvToggleBtn.Content = open ? "高级处理 ▴" : "高级处理 ▾";
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("音频页高级处理折叠切换失败: " + ex.Message);
+        }
+    }
+
+    private async void PickAudioOutDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (_running) return;
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker,
+                WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder != null && !_running)
+                AudioOutDirBox.Text = folder.Path;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("音频页选择输出目录失败", ex);
+            AudioStatus.Text = "无法打开文件夹选择器，请直接粘贴输出目录。";
+        }
+    }
+
+    private void AudioOutDirBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var box = (TextBox)sender;
+        ToolTipService.SetToolTip(box, string.IsNullOrWhiteSpace(box.Text)
+            ? "留空则与源音频或视频同目录" : box.Text);
+        if (!_suppressSave) SaveSettings();
     }
 
     private void Options_Changed(object sender, RoutedEventArgs e)
@@ -258,25 +294,18 @@ public sealed partial class AudioView : UserControl
         if (CustomMixPanel != null)
             CustomMixPanel.Visibility = DemucsRadios.SelectedIndex == 4
                 ? Visibility.Visible : Visibility.Collapsed;
-        // 升采样率提示:效果——勾选后作用到最终输出(不单独出文件)
-        bool srs = SrsCheck?.IsChecked == true;
         if (SrsHint != null)
-        {
-            SrsHint.Text = srs
-                ? "已勾选:低采样率源(8k/16k/22k/32k)将升级到 48kHz,效果作用到最终输出;44.1k 全频带源会自动跳过"
-                : (LavaSrService.Available()
-                    ? "仅低采样率源(8k/16k/22k/32k)有效;44.1k 音乐已全频带,无需升采样率(用下方「增强」)"
-                    : "升采样率模型未安装(需 engines/lavasr),仅低采样率源有效");
-        }
+            SrsHint.Text = LavaSrService.Available()
+                ? "适用于低采样率录音，44.1 kHz 及以上自动跳过。"
+                : "未安装升采样率模型，处理时将跳过此项。";
         // 自定义组合提示:最终只输出 1 个混合文件(按音量);升采样率/增强作为效果并入
         if (CmHint != null && CustomMixPanel != null && CustomMixPanel.Visibility == Visibility.Visible)
         {
             bool accC = CmAcc.IsChecked == true;
             bool subC = CmOther1.IsChecked == true || CmOther2.IsChecked == true;
-            CmHint.Text = "按各轨音量混合,最终输出 1 个「_自定义」文件(勾选的升采样率/增强一并作用)"
-                + (accC && subC
-                    ? "\n⚠ 伴奏=去掉人声的全部音乐(鼓/贝斯都在里面),同时勾「其他」= 那部分被算了两次;想单独提取某一块,只勾那个即可"
-                    : (accC ? "\n(伴奏已含鼓/贝斯等全部乐器)" : ""));
+            CmHint.Text = accC && subC
+                ? "伴奏已含鼓、贝斯等乐器。同时选中其他分轨会重复叠加。"
+                : "按所选音轨和音量混合，导出一个文件。";
         }
         if (!_suppressSave) SaveSettings();
     }
@@ -319,6 +348,7 @@ public sealed partial class AudioView : UserControl
             LowcutCheck.IsChecked = d.Lowcut;
             EqCheck.IsChecked = d.Eq;
             FmtRadios.SelectedIndex = Math.Clamp(d.OutputFmt, 0, 2);
+            AudioOutDirBox.Text = d.OutDir ?? "";
         }
         catch { /* 读取失败用默认 */ }
         finally { _suppressSave = false; }
@@ -347,6 +377,7 @@ public sealed partial class AudioView : UserControl
         LowcutCheck.IsChecked = false;
         EqCheck.IsChecked = false;
         FmtRadios.SelectedIndex = 0;
+        AudioOutDirBox.Text = "";
         _suppressSave = false;
         Options_Changed(this, new RoutedEventArgs());   // 刷新自定义组合面板/提示并写盘
         Log("已重置所有音频参数为默认值");
@@ -373,6 +404,7 @@ public sealed partial class AudioView : UserControl
                     Lowcut = LowcutCheck.IsChecked == true,
                     Eq = EqCheck.IsChecked == true,
                     OutputFmt = FmtRadios.SelectedIndex,
+                    OutDir = RememberAudioCheck?.IsChecked == true ? AudioOutDirBox.Text.Trim() : "",
                 }));
         }
         catch { /* 保存失败忽略 */ }
@@ -441,6 +473,7 @@ public sealed partial class AudioView : UserControl
         ClearAudioBtn.IsEnabled = hasList && !_running;
         ClearDoneAudioBtn.IsEnabled = _items.Any(it => it.IsDone) && !_running;
         UpdateRunState();
+        UpdateDropHint();
     }
 
     // ---------- 鼠标框选(橡皮筋,与视频/图片页一致) ----------
@@ -576,16 +609,12 @@ public sealed partial class AudioView : UserControl
         }
     }
 
-    // 【2026-11-19】视频也能直接拖进来提取音频:ffmpeg 读 mp4/mkv 的音轨和读 mp3 没区别
-    // (实测 5 秒 mp4 → 5.00 秒 44.1kHz 立体声 wav)。以前这里只认音频后缀,
-    // 视频拖到音频页会被判"不是支持的音频格式",于是"视频转音频"看起来像没做。
-    private static bool IsAudioExt(string p) => new[]
-    {
-        ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".wma",
-        ".mp4", ".m4v", ".mkv", ".mov", ".avi", ".webm", ".ts", ".m2ts",
-        ".flv", ".wmv", ".mpg", ".mpeg",
-    }
-        .Any(ext => p.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
+    // 文件选择器与拖放使用相同的格式，视频在导入时提取音轨。
+    private static readonly HashSet<string> AudioInputs = new(
+        AlhPro.DroppedPaths.AudioExtensions.Concat(AlhPro.DroppedPaths.VideoExtensions),
+        StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsAudioExt(string p) => AudioInputs.Contains(Path.GetExtension(p));
 
     /// <summary>把视频里的音轨提取成 WAV(保持原采样率与声道,pcm_s16le 无损)。
     /// 成功返回 wav 全路径;失败返回 null(由调用方回落成"视频"条目,不打断导入)。</summary>
@@ -652,6 +681,7 @@ public sealed partial class AudioView : UserControl
         var videoExts = new System.Collections.Generic.HashSet<string>(
             AlhPro.DroppedPaths.VideoExtensions, StringComparer.OrdinalIgnoreCase);
         int videos = 0;
+        int extracted = 0;
         int done = 0;
         foreach (var p in paths)
         {
@@ -679,7 +709,7 @@ public sealed partial class AudioView : UserControl
                 {
                     display = System.IO.Path.GetFileName(p) + " · 视频(没有音轨,不需要提取)";
                     AppLogger.Info($"音频页:视频没有音轨,保持原样 —— {System.IO.Path.GetFileName(p)}");
-                    var itNoAudio = new AudioItem { Path = p };
+                    var itNoAudio = new AudioItem { Path = p, SourcePath = p };
                     itNoAudio.Display = display;
                     itNoAudio.DurationSec = (float)vdur;
                     _items.Add(itNoAudio);
@@ -695,6 +725,7 @@ public sealed partial class AudioView : UserControl
                 if (wav != null)
                 {
                     usePath = wav;
+                    extracted++;
                     AppLogger.Info($"音频页:已把视频转成 WAV —— {System.IO.Path.GetFileName(p)} → {System.IO.Path.GetFileName(wav)}");
                 }
                 display = usePath == p
@@ -705,7 +736,7 @@ public sealed partial class AudioView : UserControl
             {
                 display = System.IO.Path.GetFileName(p);
             }
-            var it = new AudioItem { Path = usePath };
+            var it = new AudioItem { Path = usePath, SourcePath = p };
             it.Display = display;
             // 探测时长(用于裁剪滑块与展示)—— 同样挪到后台线程,别卡 UI
             var (dur, _, _, _, _) = await Task.Run(() => AudioService.Probe(usePath));
@@ -718,8 +749,8 @@ public sealed partial class AudioView : UserControl
         {
             try { FmtRadios.SelectedIndex = 1; } catch { }   // 1 = WAV,无损
         }
-        AudioInfo.Text = videos > 0
-            ? $"{_items.Count} 个音频 · {videos} 个视频已转成 WAV(无损)"
+        AudioInfo.Text = extracted > 0
+            ? $"{_items.Count} 个音频 · {extracted} 个视频已转成 WAV(无损)"
             : $"{_items.Count} 个音频";
         Log($"已添加 {paths.Length} 个音频({videos} 个来自视频)");
         // 【2026-09-23 修 A3】加完文件必须刷按钮 —— 原来这里只调 UpdateRunState()(它只管「开始处理」),
@@ -794,14 +825,8 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
         var picker = new FileOpenPicker();
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-        picker.FileTypeFilter.Add(".mp3");
-        picker.FileTypeFilter.Add(".wav");
-        picker.FileTypeFilter.Add(".flac");
-        picker.FileTypeFilter.Add(".aac");
-        picker.FileTypeFilter.Add(".m4a");
-        picker.FileTypeFilter.Add(".ogg");
-        picker.FileTypeFilter.Add(".opus");
-        picker.FileTypeFilter.Add(".wma");
+        foreach (string extension in AudioInputs)
+            picker.FileTypeFilter.Add(extension);
         var files = await picker.PickMultipleFilesAsync();
         if (files == null || files.Count == 0) return;
         await AddFilesAsync(files.Select(f => f.Path).ToArray());
@@ -1143,15 +1168,39 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("音频:点击「开始处理」");
         if (_running || _items.Count == 0) return;
+        var batch = _items.ToArray();
+        var outputs = new List<string>();
+        var requestedDir = AudioOutDirBox.Text;
         _running = true;
         _cts = new CancellationTokenSource();
-        UpdateRunState();
+        UpdateListButtons();
         AudioProgress.Value = 0;
-        AudioStatus.Text = $"正在开始处理 {_items.Count} 个音频...";
-        int total = _items.Count, done = 0, fail = 0;
+        AudioStatus.Text = "正在检查输出目录…";
+        int total = batch.Length, done = 0, fail = 0;
+        bool cancelled = false;
+        string? outputDir;
         try
         {
-            foreach (var item in _items)
+            try
+            {
+                outputDir = await Task.Run(() => AudioOutputPaths.PrepareDirectory(requestedDir));
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("音频输出目录不可用", ex);
+                AudioStatus.Text = "输出目录不可用，请重新选择文件夹或清空路径。";
+                await SafeDialog.ShowAsync(new ContentDialog
+                {
+                    Title = "输出目录不可用",
+                    Content = $"{ex.Message}\n\n请重新选择可写的文件夹，或清空路径以保存到源文件旁。",
+                    CloseButtonText = "知道了",
+                    XamlRoot = XamlRoot,
+                }, "音频输出目录");
+                AudioOutDirBox.StartBringIntoView();
+                return;
+            }
+
+            foreach (var item in batch)
             {
                 if (_cts.IsCancellationRequested) break;
                 Log($"处理中: {item.Name}");
@@ -1161,15 +1210,13 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                 {
                     var outFmt = FmtRadios.SelectedIndex;   // 0=MP3 1=WAV 2=FLAC
                     var ext = outFmt == 0 ? ".mp3" : outFmt == 1 ? ".wav" : ".flac";
-                    var outPath = UniquePath(System.IO.Path.GetDirectoryName(item.Path)!,
-                        System.IO.Path.GetFileNameWithoutExtension(item.Path) + "_增强" + ext);
-                    var sepOutputs = new System.Collections.Generic.List<string>();   // 本次输出(分离/增强),弹窗用
+                    var paths = new AudioOutputPaths(item.SourcePath, outputDir, ext);
                     var prog = new Progress<(int pct, string msg)>(t =>
                     {
                         AudioProgress.Value = t.pct;
                         AudioStatus.Text = t.msg;
                     });
-                    // ==== 板块独立:升采样率 / 增强 / AI 分离 可同时勾选,各自输出独立文件 ====
+                    // 升采样率和增强可叠加到分离结果上。
                     int demucsSel = DemucsRadios.SelectedIndex;   // 0=关 1=人声 2=去人声 3=分离(两文件) 4=自定义组合
                     int srSel = SrRadios.SelectedIndex;           // 0=关 1=柔和 2=标准 3=强力(增强)
                     bool doSrs = SrsCheck?.IsChecked == true && LavaSrService.Available();
@@ -1177,12 +1224,19 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                     bool wantRemaster = srSel > 0;
                     double trS = item.TrimStart > 0.1 ? item.TrimStart : 0;
                     double trE = (item.TrimEnd > 0.1 && item.DurationSec > 0.2) ? item.TrimEnd : 0;
-                    var srcDir = System.IO.Path.GetDirectoryName(item.Path)!;
-                    var srcBase = System.IO.Path.GetFileNameWithoutExtension(item.Path);
                     int denoiseSel = DenoiseRadios.SelectedIndex;
                     bool loudSel = LoudnessCheck.IsChecked == true;
                     bool lowcutSel = LowcutCheck.IsChecked == true;
                     bool eqSel = EqCheck.IsChecked == true;
+
+                    // 所有成品共用同一个出口，普通转码、裁剪也要计入完成窗口。
+                    async Task ExportAsync(string input, string output, int rate = 0)
+                    {
+                        await AudioService.EnhanceAsync(input, output, denoiseSel, loudSel, lowcutSel, eqSel,
+                            outFmt, 320, prog, _cts.Token, trS, trE, rate);
+                        if (!File.Exists(output)) throw new IOException($"未生成输出文件：{output}");
+                        outputs.Add(output);
+                    }
 
                     // 源采样率探测(AI 板块需要;分离/增强在 44.1k 完成,最终输出回到源率)
                     int srcRate = 0;
@@ -1227,9 +1281,10 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                         await AudioService.ConvertToWav44kAsync(srsApplied ? srsWav! : item.Path, tmpWav);
                         // 【B6 · 2026-09-23】这里只是在**尝试** DML:建会话失败就自动改 CPU 会话,所以文案不许断言
                         // "正在用显卡加速" —— 说"显卡加速中"而实际跑在 CPU 上就是假话(本轮核查发现的第 3 处)。
+                        // 没有显卡加速(未选显卡或本机没有可用显卡)时直接改用 CPU,状态行同样如实说明。
                         bool aiGpu = AppSettings.GpuIndex >= 0;   // 设置里选了显卡 → 尝试 DML;没选/无显卡 → 直接 CPU
                         string accel = aiGpu
-                            ? "优先显卡加速(DirectML;本机撑不住时自动改用 CPU)"
+                            ? "优先显卡加速,本机撑不住时自动改用 CPU"
                             : "CPU 较慢:约 1.5 分钟/分钟音频,可先离开本页处理其它任务";
                         Log($"AI 分轨处理中({accel}...)");
                         AudioStatus.Text = $"AI 分离中({accel}): {item.Name}...";
@@ -1249,7 +1304,6 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                         {
                             if (demucsSel == 1)   // 提取人声(增强并入:人声链优化)
                             {
-                                var p = UniquePath(srcDir, srcBase + "_人声" + ext);
                                 Log("AI 分离完成(人声)" + (wantRemaster ? ",应用增强(人声优化)" : "") + ",应用降噪/音色调整并转换 " + ext + "(" + aiOutRate + "Hz) ...");
                                 AudioStatus.Text = "分离完成,转换输出(人声)...";
                                 var src = vWav;
@@ -1259,13 +1313,10 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                                     await AudioService.OptimizeStemAsync(vWav, sw, true, srSel, prog, _cts.Token);
                                     src = sw;
                                 }
-                                await AudioService.EnhanceAsync(src, p, denoiseSel, loudSel, lowcutSel, eqSel,
-                                    outFmt, 320, null, prog, _cts.Token, trS, trE, aiOutRate);
-                                sepOutputs.Add(p);
+                                await ExportAsync(src, paths.ForEffect("人声"), aiOutRate);
                             }
                             else if (demucsSel == 2)   // 去人声(卡拉OK伴奏)(增强并入:伴奏链优化)
                             {
-                                var p = UniquePath(srcDir, srcBase + "_伴奏" + ext);
                                 Log("AI 分离完成(伴奏)" + (wantRemaster ? ",应用增强(伴奏优化)" : "") + ",应用降噪/音色调整并转换 " + ext + "(" + aiOutRate + "Hz) ...");
                                 AudioStatus.Text = "分离完成,转换输出(伴奏)...";
                                 var src = aWav;
@@ -1275,18 +1326,12 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                                     await AudioService.OptimizeStemAsync(aWav, sw, false, srSel, prog, _cts.Token);
                                     src = sw;
                                 }
-                                await AudioService.EnhanceAsync(src, p, denoiseSel, loudSel, lowcutSel, eqSel,
-                                    outFmt, 320, null, prog, _cts.Token, trS, trE, aiOutRate);
-                                sepOutputs.Add(p);
+                                await ExportAsync(src, paths.ForEffect("伴奏"), aiOutRate);
                             }
                             else if (demucsSel == 3)   // 分离两文件 → "音频名_分离"文件夹(人声/伴奏各走各的优化链)
                             {
-                                var sepDir = System.IO.Path.Combine(srcDir, srcBase + "_分离");
-                                System.IO.Directory.CreateDirectory(sepDir);
                                 Log("AI 分离完成(两文件)" + (wantRemaster ? ",应用增强(人声/伴奏分别优化)" : "") + ",应用降噪/音色调整并转换 " + ext + "(" + aiOutRate + "Hz) ...");
                                 AudioStatus.Text = "分离完成,转换输出(人声+伴奏 两个文件)...";
-                                var fv = UniquePath(sepDir, "人声" + ext);
-                                var fa = UniquePath(sepDir, "伴奏" + ext);
                                 var sv = vWav;
                                 var sa = aWav;
                                 if (wantRemaster)
@@ -1298,12 +1343,9 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                                     sv = ov;
                                     sa = oa;
                                 }
-                                await AudioService.EnhanceAsync(sv, fv, denoiseSel, loudSel, lowcutSel, eqSel,
-                                    outFmt, 320, null, prog, _cts.Token, trS, trE, aiOutRate);
-                                await AudioService.EnhanceAsync(sa, fa, denoiseSel, loudSel, lowcutSel, eqSel,
-                                    outFmt, 320, null, prog, _cts.Token, trS, trE, aiOutRate);
-                                sepOutputs.Add(fv);
-                                sepOutputs.Add(fa);
+                                var (vocals, accompaniment) = paths.ForSeparation();
+                                await ExportAsync(sv, vocals, aiOutRate);
+                                await ExportAsync(sa, accompaniment, aiOutRate);
                             }
                             else   // demucsSel == 4 自定义组合:按各轨音量混合成 1 个文件(升采样率/增强作为效果并入)
                             {
@@ -1343,11 +1385,8 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                                 }
                                 var mixWav = System.IO.Path.Combine(aiDir, "custom.wav");
                                 await AudioService.MixWavsAsync(work, mixWav, prog, _cts.Token, null);
-                                var mixOut = UniquePath(srcDir, srcBase + "_自定义" + ext);
                                 Log("应用降噪/音色调整并转换 " + ext + "(" + aiOutRate + "Hz) ...");
-                                await AudioService.EnhanceAsync(mixWav, mixOut, denoiseSel, loudSel, lowcutSel, eqSel,
-                                    outFmt, 320, null, prog, _cts.Token, trS, trE, aiOutRate);
-                                sepOutputs.Add(mixOut);
+                                await ExportAsync(mixWav, paths.ForEffect("自定义"), aiOutRate);
                             }
                         }
                         else if (wantRemaster)
@@ -1357,11 +1396,8 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                             AudioStatus.Text = $"增强中(人声/伴奏优化重混): {item.Name}...";
                             var mixWav = System.IO.Path.Combine(aiDir, "remix.wav");
                             await AudioService.RemasterAsync(vWav, aWav, mixWav, srSel, prog, _cts.Token);
-                            var enOut = UniquePath(srcDir, srcBase + "_增强" + ext);
                             Log("增强完成,应用降噪/音色调整并转换 " + ext + "(" + aiOutRate + "Hz) ...");
-                            await AudioService.EnhanceAsync(mixWav, enOut, denoiseSel, loudSel, lowcutSel, eqSel,
-                                outFmt, 320, null, prog, _cts.Token, trS, trE, aiOutRate);
-                            sepOutputs.Add(enOut);
+                            await ExportAsync(mixWav, paths.ForEffect("增强"), aiOutRate);
                         }
                         // 清理临时文件
                         try { System.IO.File.Delete(tmpWav); } catch { }
@@ -1372,12 +1408,9 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                     // ---- ③ 升采样率只在"单独勾选"时输出「_升采样率」文件;与分离/增强一起时作为效果并入不单独出 ----
                     if (srsApplied && !wantSep && !wantRemaster)
                     {
-                        var srsOut = UniquePath(srcDir, srcBase + "_升采样率" + ext);
                         Log("升采样率输出:应用降噪/音色调整并转换 " + ext + "(48000Hz) ...");
                         AudioStatus.Text = $"升采样率完成,转换输出: {item.Name}...";
-                        await AudioService.EnhanceAsync(srsWav!, srsOut, denoiseSel, loudSel, lowcutSel, eqSel,
-                            outFmt, 320, null, prog, _cts.Token, trS, trE, aiOutRate);
-                        sepOutputs.Add(srsOut);
+                        await ExportAsync(srsWav!, paths.ForEffect("升采样率"), aiOutRate);
                     }
                     if (srsApplied)
                     {
@@ -1387,32 +1420,29 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                     // ---- ④ 无任何 AI 生效时的普通增强(降噪/音色/裁剪) ----
                     if (!srsApplied && !didAi)
                     {
-                        await AudioService.EnhanceAsync(item.Path, outPath,
-                            denoiseSel,   // 0=关 1=弱 2=中 3=强(afftdn nf=-25/-30/-35)
-                            loudSel, lowcutSel, eqSel,
-                            outFmt, 320, null,   // MP3 用 320k 高品质(源 AAC 256k 时不再降档;WAV/FLAC 无损,此值忽略)
-                            prog, _cts.Token, trS, trE);
+                        await ExportAsync(item.Path, paths.ForEffect("增强"));
                     }
                     item.IsDone = true;
                     item.Status = "✅ 完成";
                     item.Display = item.Name + "  (已处理)";
                     done++;
-                    _allOutputs.AddRange(sepOutputs.Where(f => File.Exists(f)));
                 }
                 catch (OperationCanceledException)
                 {
+                    cancelled = true;
                     Log("⚠ 已取消");
                     break;
                 }
                 catch (Exception ex)
                 {
                     fail++;
+                    item.IsDone = false;
                     item.Status = "❌ 失败:" + ex.Message.Split('\n')[0];
                     item.Display = item.Name + "  (失败)";
                     Log($"失败: {item.Name} — {ex.Message.Split('\n')[0]}");
                     AppLogger.Error($"音频处理失败: {item.Name}", ex);
                 }
-                AudioProgress.Value = (int)(done * 100.0 / total);
+                AudioProgress.Value = (done + fail) * 100.0 / total;
             }
         }
         // 【2026-12-01 全面自检】这里原来只有 try + finally,没有 catch:循环体里的界面写法
@@ -1425,44 +1455,52 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
             Log($"✗ 处理中断:{ex.GetType().Name} {ex.Message.Split('\n')[0]}");
             try { AudioStatus.Text = "✗ 处理中断:" + ex.Message.Split('\n')[0]; } catch { }
             try { StatusChanged?.Invoke("音频处理已中断"); } catch { }
+            return;
         }
         finally
         {
+            cancelled |= _cts?.IsCancellationRequested == true;
             _running = false;
             _cts?.Dispose();
             _cts = null;
-            UpdateRunState();
-            Log($"任务结束:成功 {done},失败 {fail},共 {total}");
-            AudioStatus.Text = done > 0 && fail == 0
-                ? $"✅ 完成:成功 {done} 个" + (fail > 0 ? "" : "")
-                : $"⚠ 完成:成功 {done},失败 {fail}";
-            StatusChanged?.Invoke($"音频处理完成:成功 {done} 失败 {fail}");
-            try
+            UpdateListButtons();
+        }
+
+        string result = cancelled ? "已停止" : "处理完成";
+        AudioStatus.Text = $"{result}，成功 {done} 个，失败 {fail} 个";
+        Log(AudioStatus.Text);
+        if (outputs.Count == 0) return;
+        try
+        {
+            bool multipleDirs = outputs.Select(Path.GetDirectoryName)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any();
+            var directory = multipleDirs ? outputDir : Path.GetDirectoryName(outputs[0]);
+            var files = outputs.Take(8).Select(f => "· " + (multipleDirs ? f : Path.GetFileName(f)));
+            var heading = directory == null ? "各源文件所在目录" : directory;
+            var dlg = new ContentDialog
             {
-                // 完成弹窗:打开输出文件夹(与图片/视频页一致)
-                if (done > 0 && _allOutputs.Count > 0)
+                Title = result,
+                Content = new TextBlock
                 {
-                    var dir = System.IO.Path.GetDirectoryName(_allOutputs[0]) ?? "";
-                    var dlg = new ContentDialog
-                    {
-                        Title = "处理完成",
-                        Content = new TextBlock
-                        {
-                            Text = $"已处理 {done} 个音频\n输出:\n{string.Join("\n", _allOutputs.Take(8).Select(f => "· " + System.IO.Path.GetFileName(f)))}{( _allOutputs.Count > 8 ? $"\n...共 {_allOutputs.Count} 个" : "")}",
-                            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-                        },
-                        PrimaryButtonText = "打开输出文件夹",
-                        CloseButtonText = "关闭",
-                        XamlRoot = this.XamlRoot,
-                    };
-                    // 【2026-10-16】走串行闸门:音频跑完时用户很可能正开着别的框(公告/提示) ⇒ 排队而不是抛。
-                    var (shownAudioDone, r) = await ALHPro.SafeDialog.TryShowAsync(dlg, "处理完成");
-                    if (shownAudioDone && r == ContentDialogResult.Primary)
-                        ProcessStartHelper.OpenSelect(_allOutputs);
-                }
+                    Text = $"成功 {done} 个，失败 {fail} 个\n输出目录　{heading}\n\n{string.Join("\n", files)}"
+                        + (outputs.Count > 8 ? $"\n共 {outputs.Count} 个文件" : ""),
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                },
+                PrimaryButtonText = directory == null ? "打开首个文件夹" : "打开输出文件夹",
+                CloseButtonText = "关闭",
+                XamlRoot = XamlRoot,
+            };
+            var (shown, choice) = await SafeDialog.TryShowAsync(dlg, "音频处理结果");
+            if (shown && choice == ContentDialogResult.Primary)
+            {
+                if (multipleDirs && outputDir != null) ProcessStartHelper.OpenFolder(outputDir);
+                else ProcessStartHelper.OpenSelect(outputs);
             }
-            catch { }
-            _allOutputs = new();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("显示音频输出结果失败", ex);
         }
     }
 

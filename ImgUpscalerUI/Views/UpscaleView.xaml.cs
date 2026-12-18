@@ -32,26 +32,6 @@ public sealed partial class UpscaleView : UserControl
     private bool _suppressEvents;      // 应用预设/加载时抑制控件事件触发 SaveSettings(防覆盖)
     private int _lastFreeModelIdx = 0; // 上一次选中的【免费】模型下标:误点专业版占位项时回滚到这里
 
-    /// <summary>免费版图片页展示的 14 支 ALH Pro 专业版图片超分模型(纯占位:选中即弹专业版引导,
-    /// 绝不参与索引读写,也绝不下发推理)。必须追加在免费模型之后,老存盘序号因此不受影响。</summary>
-    private static readonly (string Label, string ProKey)[] ProPhotoModels =
-    {
-        ("通用 · Nomos8kSC", "4xNomos8kSC"),
-        ("通用 · LSDIR-C3", "4xLSDIRCompactC3"),
-        ("通用 · LSDIR-R3", "4xLSDIRCompactR3"),
-        ("通用 · BSRGAN", "4xBSRGAN"),
-        ("通用 · RealPLKSR", "4xNomosWebPhotoRealPLKSR"),
-        ("通用 · SPAN", "4xNomosUni_span_multijpg"),
-        ("通用 · LSDIR-CR3", "4xLSDIRCompactCR3"),
-        ("通用 · LSDIR-N", "4xLSDIRCompactN"),
-        ("通用 · LSDIR-v2", "4xLSDIRCompactv2"),
-        ("通用 · LSDIR-Compact", "4xLSDIRCompact"),
-        ("动漫 · HFA2k", "4xHFA2k"),
-        ("通用 · Nomos8kDAT", "4xNomos8kDAT"),
-        ("实拍 · RealWebPhoto DAT2", "4xRealWebPhoto_v4_dat2"),
-        ("通用 · Nomos8kHAT-L", "4xNomos8kHAT-L_otf"),
-    };
-
     // ---- 暂停/恢复:暂停后停在下一张之前,可删除"未处理"的项目 ----
     private bool _paused;
     private TaskCompletionSource<bool>? _resumeTcs;
@@ -114,9 +94,6 @@ public sealed partial class UpscaleView : UserControl
                     ModelCombo.Items.Add(item);
                 }
                 freeCount = EngineService.PhotoModels.Length;
-                // 末尾追加 14 支专业版占位项(金色徽章 + 点击引导):不参与索引读写
-                foreach (var (label, proKey) in ProPhotoModels)
-                    ModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
             }
             // 尽量保留上次选中(跨模式按新列表 index 兜底);绝不选中 pro: 项,越界一律钳回免费范围
             int pick = saved >= 0 && saved < freeCount ? saved : _lastFreeModelIdx;
@@ -142,6 +119,7 @@ public sealed partial class UpscaleView : UserControl
             _suppressEvents = true;
             try { ModelCombo.SelectedIndex = _lastFreeModelIdx; } finally { _suppressEvents = false; }
             SyncUnifiedImageModelSelection();
+            ReleaseImageComboScrollLock();   // 弹窗前先放锁：ContentDialog 抢焦点时 DropDownClosed 可能延后
             _ = ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
         };
         // 增强滑块数值显示(各自独立,可叠加)
@@ -261,8 +239,7 @@ public sealed partial class UpscaleView : UserControl
             // 模型同 ApplyImgSettings:优先按模型名定位,找不到才退回下标(两处必须同一读法)
             int lmi = FindModelIndexByName(d.W2xModelName, d.Mode == 1);
             if (lmi < 0) lmi = d.W2xModel;
-            if (lmi >= 0 && lmi < ModelCombo.Items.Count)
-                ModelCombo.SelectedIndex = lmi;
+            ModelCombo.SelectedIndex = IsFreeModelIndex(lmi) ? lmi : 0;
             // 倍率存的就是 4 项单选索引(0=1x超分 1=2x 2=3x 3=4x,与 SaveSettings 写入侧一致),读侧必须原样 Clamp。
             // 再按"旧版五项"做 -1 映射就会把存 3(4x) 读成 2(3x) —— "4x 重启变 3x / 2x 变 1x" 的根因。
             // 旧文件里残留的 4(旧语义 4x)由 Clamp 收敛到 3=4x,方向正确(0~3 两套语义重叠,无法逐值区分)。
@@ -305,6 +282,8 @@ public sealed partial class UpscaleView : UserControl
             if (d.Denoise is >= 0 and <= 100) DenoiseSlider.Value = d.Denoise;
             if (d.Aa is >= 0 and <= 100) AaSlider.Value = d.Aa;
             if (d.Dehaze is >= 0 and <= 100) DehazeSlider.Value = d.Dehaze;
+            // 老用户已设置过任一非默认增强参数时自动展开增强区，避免参数被折叠后找不到
+            SetEnhanceExpanded(HasSavedEnhanceValues());
             if (d.ImgQualityCustom is >= 1 and <= 100)
                 ImgQualityCustomBox.Text = d.ImgQualityCustom.ToString(System.Globalization.CultureInfo.InvariantCulture);
             PreDenoiseCheck.IsChecked = d.PreDenoise;
@@ -399,6 +378,9 @@ public sealed partial class UpscaleView : UserControl
         }
         return -1;
     }
+
+    private bool IsFreeModelIndex(int index) =>
+        index >= 0 && index < ModelCombo.Items.Count && !ProFeatureGate.IsProItem(ModelCombo.Items[index]);
 
     /// <summary>把当前页面参数收集为一个快照(供「保存预设」复用;不含输出目录等位置偏好)。</summary>
     private UpscaleSettings CollectSettings() => new()
@@ -634,14 +616,8 @@ public sealed partial class UpscaleView : UserControl
             // 只存下标的话,模型表增删一项就会让所有老预设/老设置静默指到别的模型上。
             int mi = FindModelIndexByName(d.W2xModelName, d.Mode == 1);
             if (mi < 0) mi = d.W2xModel;
-            if (mi >= 0 && mi < ModelCombo.Items.Count) ModelCombo.SelectedIndex = mi;
-            // 【F5 · 2026-09-25 t47 审计】名与下标**都无效**时必须**显式回落**,不许"什么都不做":
-            // 上面那句 `ModeRadios.SelectedIndex = …` 会触发 PopulateModelCombo 重建列表,而它只保证
-            // "同一个**数字**下标不越界"(见 PopulateModelCombo 的注释)—— 于是跨模式套预设时,若预设里的
-            // 模型名与下标都对不上新列表,下拉就停在上一个模式的模型上(用户什么都没点,显示的却是别的档)。
-            // 视频页对同类情况一律显式回落(见 ApplyVideoParams 里 InterpModelCombo / EsrganModelCombo 几处),
-            // 这里同款:落回当前模式的第一项(0 = 该模式的首选模型,PopulateModelCombo 的默认项)。
-            else ModelCombo.SelectedIndex = 0;
+            // 旧预设的模型序号可能无效或指向专业版占位，统一回到当前模式的第一项。
+            ModelCombo.SelectedIndex = IsFreeModelIndex(mi) ? mi : 0;
             // 【F3 的另一半】「只处理选中的图片」:预设里存了(CollectSettings),这里必须恢复,否则
             // "套完预设那个勾停在上一次的状态" —— 与视频页那条漏项同一类(存了却没生效)。
             SelectedOnlyCheck.IsChecked = d.SelectedOnly;
@@ -668,6 +644,8 @@ public sealed partial class UpscaleView : UserControl
             if (d.Dehaze is >= 0 and <= 100) DehazeSlider.Value = d.Dehaze;
             PreDenoiseCheck.IsChecked = d.PreDenoise;
             if (d.DenoiseLevel is >= 0 and <= 2) DenoiseLevelCombo.SelectedIndex = d.DenoiseLevel;
+            // 预设里已设置过增强参数时同样自动展开，保持与设置恢复一致的口径
+            SetEnhanceExpanded(HasSavedEnhanceValues());
         }
         finally { _suppressEvents = false; }
     }
@@ -1254,6 +1232,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
             DenoiseSlider.Value = 0;
             AaSlider.Value = 0;
             DehazeSlider.Value = 0;
+            SetEnhanceExpanded(false);
         }
         finally { _suppressEvents = false; }
         SaveSettings();
@@ -1266,6 +1245,41 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         bool show = HighQualityPanel.Visibility != Visibility.Visible;
         HighQualityPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         HighQualityToggleBtn.Content = show ? "高级 ▴" : "高级 ▾";
+    }
+
+    /// <summary>增强区折叠展开:默认收起;纯视觉切换,不改任何设置字段。</summary>
+    private void EnhanceFoldBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            SetEnhanceExpanded(EnhanceOptionsPanel.Visibility != Visibility.Visible);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("图片页增强折叠切换失败: " + ex.Message);
+        }
+    }
+
+    private void SetEnhanceExpanded(bool expanded)
+    {
+        if (EnhanceOptionsPanel == null || EnhanceFoldBtn == null) return;
+        EnhanceOptionsPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        EnhanceFoldBtn.Content = expanded ? "收起 ▴" : "展开 ▾";
+    }
+
+    /// <summary>10 条增强滑条中是否已有用户设置值(保留细节默认 50 不算用户已设)。</summary>
+    private bool HasSavedEnhanceValues()
+    {
+        return (int)DehazeSlider.Value > 0
+            || (int)DenoiseSlider.Value > 0
+            || (int)SharpenSlider.Value > 0
+            || (int)ClaritySlider.Value > 0
+            || (int)UsmSlider.Value > 0
+            || ((int)DetailSlider.Value > 0 && (int)DetailSlider.Value != 50)
+            || (int)DetailEnhanceSlider.Value > 0
+            || (int)DeblurSlider.Value > 0
+            || (int)EdgeSlider.Value > 0
+            || (int)AaSlider.Value > 0;
     }
 
     /// <summary>追加一行日志(带时间戳),自动滚动到底部,超限自动清理最旧部分。</summary>
@@ -1328,7 +1342,15 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         try
         {
-            PreviewImage.Source = new BitmapImage(new Uri(item.Path));
+            // 只解码到预览需要的尺寸：8K/16K 原图若整幅解码，一张就占数百 MB 内存，连续预览易 OOM。
+            // Logical 单位会按显示器缩放换算物理像素，高分屏下依然清晰。
+            var bmp = new BitmapImage
+            {
+                DecodePixelType = DecodePixelType.Logical,
+                DecodePixelWidth = 1600,
+                UriSource = new Uri(item.Path),
+            };
+            PreviewImage.Source = bmp;
             PreviewOverlay.Visibility = Visibility.Visible;
         }
         catch (Exception) { }
@@ -1338,9 +1360,9 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("图片:关闭预览");
         PreviewOverlay.Visibility = Visibility.Collapsed;
+        PreviewImage.Source = null;   // 立即释放预览解码表面，避免大图常驻内存
     }
 
-    /// <summary>置灰「保留透明底」占位行的点击拦截:统一弹专业版引导(免费版不提供该能力)。</summary>
     private bool _unifiedImgBuilt;
     private bool _syncingUnifiedImg;
 
@@ -1353,7 +1375,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         {
             UnifiedImageModelCombo.Items.Clear();
 
-            // 分组一：通用（免费 Real-ESRGAN 通用 + 专业版通用模型）
+            // 分组一：通用（免费通用模型 + 专业版通用模型逐项展示）
             UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateGroupHeader("通用"));
             for (int i = 0; i < EngineService.PhotoModels.Length; i++)
             {
@@ -1363,13 +1385,26 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 SetModelItemToolTip(item, m.Label, "realesrgan", m.Name);
                 UnifiedImageModelCombo.Items.Add(item);
             }
-            foreach (var (label, proKey) in ProPhotoModels)
-            {
-                if (label.StartsWith("通用", StringComparison.Ordinal))
-                    UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
-            }
+            AddPro("通用 · Nomos8kSC（极慢）", "4xNomos8kSC",
+                "通用 · Nomos8kSC（极慢）\n效果：通用高细节恢复，观感接近 x4plus，权重体积约两倍。\n性能：1080p 约 13.5 秒/帧，仅适合图片或短片段。\n模型大小：66.8 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · LSDIR-C3（快）", "4xLSDIRCompactC3",
+                "通用 · LSDIR-C3（快）\n效果：轻量快速，明显增强纹理与细节；速度与 general-x4v3 同档。\n性能：1080p 约 0.33 秒/帧。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · LSDIR-R3（快）", "4xLSDIRCompactR3",
+                "通用 · LSDIR-R3（快）\n效果：与 LSDIR-C3 同族，纹理取向更稳，速度同档。\n性能：1080p 约 0.55 秒/帧。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · LSDIR-CR3（快）", "4xLSDIRCompactCR3",
+                "通用 · LSDIR-CR3（快）\n效果：C3 与 R3 的折中，额外能扛一点噪点。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · LSDIR-N3（快）", "4xLSDIRCompactN",
+                "通用 · LSDIR-N3（快）\n效果：给干净的高质量源用，不处理压缩块与噪点，纹理最自然。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · LSDIR-v2（快）", "4xLSDIRCompactv2",
+                "通用 · LSDIR-v2（快）\n效果：比初代细节稍多，取向接近 R3。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · LSDIR 原版（快）", "4xLSDIRCompact",
+                "通用 · LSDIR 原版（快）\n效果：本组里最保守的一支，细节最少但最不容易出怪纹。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · RealPLKSR（慢）", "4xNomosWebPhotoRealPLKSR",
+                "通用 · RealPLKSR（慢）\n效果：实拍人像与自然照片的细节和保真在本表内 PSNR 最高，耗时比 x4plus 快约 2.5 倍。\n性能：1080p 约 6.1 秒/帧。\n模型大小：16.6 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("通用 · SPAN（快）", "4xNomosUni_span_multijpg",
+                "通用 · SPAN（快）\n效果：通用快速档，训练覆盖 JPEG 压缩与轻度退化，适合被压缩过的网络源。\n性能：1080p 约 0.54 秒/帧。\n模型大小：1.7 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
 
-            // 分组二：动漫（免费 Real-ESRGAN 动漫 + 免费 Real-CUGAN 3 档 + 专业版动漫模型）
+            // 分组二：动漫（免费动漫模型 + 免费动漫三档 + 专业版动漫模型）
             UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateGroupHeader("动漫"));
             for (int i = 0; i < EngineService.PhotoModels.Length; i++)
             {
@@ -1386,21 +1421,25 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 SetModelItemToolTip(item, t.Label, AlhPro.Core.RealCugan.EngineName, t.Tag);
                 UnifiedImageModelCombo.Items.Add(item);
             }
-            foreach (var (label, proKey) in ProPhotoModels)
-            {
-                if (label.StartsWith("动漫", StringComparison.Ordinal))
-                    UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
-            }
+            AddPro("动漫 · HFA2k（快）", "4xHFA2k",
+                "动漫 · HFA2k（快）\n效果：动漫线条与色块边缘最锐利，平涂区域不会被抹平；文字与界面截图会被抹花，这类素材别选。\n实现：稳定引擎专用权重，固定走稳定引擎，装载约一秒。\n模型大小：67.1 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
 
-            // 分组三：实拍（专业版实拍模型）
+            // 分组三：实拍（免费版没有实拍专用模型，只展示专业版能力入口）
             UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateGroupHeader("实拍"));
-            foreach (var (label, proKey) in ProPhotoModels)
-            {
-                if (label.StartsWith("实拍", StringComparison.Ordinal))
-                    UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, proKey));
-            }
+            AddPro("实拍 · BSRGAN（极慢）", "4xBSRGAN",
+                "实拍 · BSRGAN（极慢）\n效果：对模糊、噪声、压缩等退化源更宽容，上游唯一带人像标签的档。\n性能：1080p 约 15.4 秒/帧。\n模型大小：33.4 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("实拍 · DAT（慢）", "4xNomos8kDAT",
+                "实拍 · DAT（慢）\n效果：细小结构与纹理恢复比通用快档更稳，适合欠采样、轻噪的实拍源。\n限制：第一次选用要等十几秒装载权重，单帧耗时约为通用快档的数倍。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("实拍 · DAT2（慢）", "4xRealWebPhoto_v4_dat2",
+                "实拍 · DAT2（慢）\n效果：实拍人像与自然照片的皮肤纹理更真实，取向偏保真、不抹平。\n限制：第一次选用同样要等十几秒装载权重。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+            AddPro("实拍 · HAT-L（极慢）", "4xNomos8kHAT-L_otf",
+                "实拍 · HAT-L（极慢）\n效果：细节恢复最强的一支，细小结构最清晰。\n限制：装载十几秒、单帧耗时全表最慢，只适合单张精修，不适合批量。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。");
+
+            void AddPro(string label, string key, string tip)
+                => UnifiedImageModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(label, key, tip));
         }
         finally { _syncingUnifiedImg = false; }
+        ModelTooltipMirror.Apply(UnifiedImageModelCombo);   // 收起态悬停：显示当前模型完整说明
     }
 
     private void SyncUnifiedImageModelSelection()
@@ -1418,11 +1457,48 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 if (UnifiedImageModelCombo.Items[i] is ComboBoxItem it && (it.Tag as string) == wantKey)
                 {
                     UnifiedImageModelCombo.SelectedIndex = i;
+                    ModelTooltipMirror.Apply(UnifiedImageModelCombo);
                     return;
                 }
             }
         }
         finally { _syncingUnifiedImg = false; }
+        ModelTooltipMirror.Apply(UnifiedImageModelCombo);
+    }
+
+    // 【2026-12-08 深查】图片页左栏下拉展开时同样锁住外层 ScrollViewer：
+    // 弹层滚到底后滚轮会传给外层，整栏跟着移动，视觉上像抖动。与视频页同一套行为。
+    private readonly HashSet<ComboBox> _scrollLockOpenCombos = new();
+
+    private void UnifiedImageModelCombo_DropDownOpened(object sender, object e)
+    {
+        if (sender is ComboBox cb) _scrollLockOpenCombos.Add(cb);
+        if (ImageLeftScroll != null) ImageLeftScroll.VerticalScrollMode = ScrollMode.Disabled;
+    }
+
+    private void UnifiedImageModelCombo_DropDownClosed(object sender, object e)
+    {
+        if (sender is ComboBox cb) _scrollLockOpenCombos.Remove(cb);
+        if (_scrollLockOpenCombos.Count == 0) RestoreImageLeftScroll();
+    }
+
+    private void UnifiedImageModelCombo_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is ComboBox cb) _scrollLockOpenCombos.Remove(cb);
+        if (_scrollLockOpenCombos.Count == 0) RestoreImageLeftScroll();
+    }
+
+    /// <summary>金色专业版项会弹 ContentDialog；弹窗前主动放锁，避免 DropDownClosed 延后导致左栏卡住。</summary>
+    private void ReleaseImageComboScrollLock()
+    {
+        _scrollLockOpenCombos.Clear();
+        RestoreImageLeftScroll();
+    }
+
+    private void RestoreImageLeftScroll()
+    {
+        if (ImageLeftScroll == null) return;
+        ImageLeftScroll.VerticalScrollMode = ScrollMode.Auto;
     }
 
     private void UnifiedImageModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1435,6 +1511,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         {
             string name = ProFeatureGate.ExtractProDisplayName(it, "专业版图片超分模型");
             SyncUnifiedImageModelSelection();
+            ReleaseImageComboScrollLock();   // 弹窗前先放锁：ContentDialog 抢焦点时 DropDownClosed 可能延后
             _ = ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
             return;
         }
@@ -1455,13 +1532,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 SaveSettings();
             }
         }
-    }
-
-    private async void PreserveAlphaProOverlay_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        e.Handled = true;
-        AppLogger.UserAction("图片:点击「保留透明底(专业版)」");
-        await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, "图片超分保留透明底", "开启后可在超分时自动保护透明通道与边缘色扩散防黑边，并锁定无损 PNG 导出。");
+        ModelTooltipMirror.Apply(UnifiedImageModelCombo);
     }
 
     // ---------- 选择 ----------

@@ -8,101 +8,118 @@
     xmlns:local="using:ALHPro.Views"
     mc:Ignorable="d">
 
-    <!-- 内容区(背景由 MainPage 统一,这里只做内部圆角卡片) -->
+    <!-- 内容区：左栏参数面 + 右侧主画布通顶通底一体衔接 -->
     <Grid>
         <Grid.ColumnDefinitions>
-            <!-- 参数面板 -->
-            <ColumnDefinition Width="300"/>
+            <!-- 参数面板：与专业版及其余三页统一 322 宽 -->
+            <ColumnDefinition Width="322"/>
             <!-- 右侧:图片列表 + 预览 -->
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- ============ 参数面板(圆角卡片) ============ -->
+        <!-- ============ 参数面板(通顶通底，仅右侧 1px 分割线) ============ -->
         <Border Grid.Column="0" Background="{StaticResource AppPanelBrush}"
-                BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                CornerRadius="12" Margin="0,0,10,10">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,1,0"
+                CornerRadius="0" Margin="0">
+            <ScrollViewer x:Name="ImageLeftScroll" VerticalScrollBarVisibility="Auto">
                 <StackPanel Padding="14,16" Spacing="14">
 
                     <TextBlock Text="输入" Style="{StaticResource SectionTitle}"/>
                     <Button x:Name="PickBtn" Content="添加图片(可多选)..." Click="PickBtn_Click"
-                            HorizontalAlignment="Stretch"/>
+                            HorizontalAlignment="Stretch"
+                            ToolTipService.ToolTip="从本地选择一张或多张图片加入列表；也可直接把图片拖入右侧"/>
                     <TextBlock x:Name="FileInfo" Text="未添加图片" Style="{StaticResource HintText}"
                                TextTrimming="CharacterEllipsis"/>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
+                    <RadioButtons x:Name="ScaleRadios" SelectedIndex="1" MaxColumns="4"
+                                  AutomationProperties.Name="放大倍数">
+                        <RadioButtons.Header>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="放大倍数" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Grid.Column="1" Text="1x 保持原尺寸" Style="{StaticResource HintText}"
+                                           TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </Grid>
+                        </RadioButtons.Header>
+                        <RadioButton x:Name="Scale1xRadio" Content="1x" MinWidth="62"
+                                     AutomationProperties.Name="1 倍，保持原尺寸"
+                                     ToolTipService.ToolTip="先放大到 2 倍，再缩回原尺寸"/>
+                        <RadioButton x:Name="Scale2xRadio" Content="2x" MinWidth="62" AutomationProperties.Name="放大 2 倍"/>
+                        <RadioButton x:Name="Scale3xRadio" Content="3x" MinWidth="62" AutomationProperties.Name="放大 3 倍"/>
+                        <RadioButton x:Name="Scale4xRadio" Content="4x" MinWidth="62" AutomationProperties.Name="放大 4 倍"/>
+                    </RadioButtons>
+
+                    <!-- 隐藏的引擎与旧模型框保留原设置和预设的索引。 -->
                     <TextBlock Text="超分引擎" Style="{StaticResource SectionTitle}" Visibility="Collapsed"/>
-                    <!-- 隐藏的引擎单选与旧模型框兼容层：界面已按专业版升级为下方 UnifiedImageModelCombo 单个大展开框，保留控件确保老设置/预设与契约测试 100% 兼容 -->
                     <RadioButtons x:Name="ModeRadios" SelectedIndex="1" Visibility="Collapsed"
-                                  ToolTipService.ToolTip="算法模式:动漫插画用 Real-CUGAN;真实照片用 Real-ESRGAN">
-                        <RadioButton Content="Real-ESRGAN"/>
-                        <RadioButton Content="Real-CUGAN"/>
+                                  ToolTipService.ToolTip="算法模式：动漫插画或真实照片">
+                        <RadioButton Content="真实照片"/>
+                        <RadioButton Content="动漫插画"/>
                     </RadioButtons>
 
                     <StackPanel x:Name="ModelPanel" Spacing="6">
                         <TextBlock x:Name="ModelLabel" Text="超分模型" Style="{StaticResource SectionTitle}"/>
                         <ComboBox x:Name="UnifiedImageModelCombo" HorizontalAlignment="Stretch"
-                                  MaxDropDownHeight="540"
+                                  FontSize="12" Padding="8,5,0,7" MaxDropDownHeight="540"
                                   SelectionChanged="UnifiedImageModelCombo_SelectionChanged"
+                                  DropDownOpened="UnifiedImageModelCombo_DropDownOpened"
+                                  DropDownClosed="UnifiedImageModelCombo_DropDownClosed"
+                                  Unloaded="UnifiedImageModelCombo_Unloaded"
                                   AutomationProperties.Name="超分模型"
-                                  ToolTipService.ToolTip="超分模型：展开按分组选择全部模型，带金色专业版标的项需使用专业版"/>
+                                  ToolTipService.ToolTip="按图片类型选择模型，金色项需专业版"/>
                         <ComboBox x:Name="ModelCombo" HorizontalAlignment="Stretch" Visibility="Collapsed"
                                   SelectedIndex="0"
-                                  ToolTipService.ToolTip="超分模型(动漫:Real-CUGAN;照片:Real-ESRGAN)"/>
-                    </StackPanel>
+                                  ToolTipService.ToolTip="超分模型：按当前模式选择"/>
 
-                    <TextBlock Text="放大倍数" Style="{StaticResource SectionTitle}"/>
-                    <RadioButtons x:Name="ScaleRadios" SelectedIndex="1"
-                                  ToolTipService.ToolTip="放大倍数:输出尺寸 = 原图 × 倍数(1x 超分 = 先 2x 超分再缩回原尺寸,画质更好)">
-                        <RadioButton x:Name="Scale1xRadio" Content="1x 超分（2x 放大后缩回）"/>
-                        <RadioButton x:Name="Scale2xRadio" Content="2x"/>
-                        <RadioButton x:Name="Scale3xRadio" Content="3x"/>
-                        <RadioButton x:Name="Scale4xRadio" Content="4x"/>
-                    </RadioButtons>
-                    <!-- 【C1 · 2026-09-23 删除】这里原先有一个永远不可见的橙色提示 TextBlock(x:Name=ScaleHint,
-                         Foreground=#E8A33D,Visibility=Collapsed):它当初是给"某些模型不支持 3x/4x 所以置灰"用的,
-                         但 waifu2x 级联实测通过后 3x/4x 一律可用,代码里唯一碰它的地方(UpdateScaleAvailability)
-                         就只剩一句"把它设为 Collapsed" ⇒ 用户永远看不到、代码只读不写 = 死界面。 -->
-
-                    <!-- 【2026-11-01 删除「降噪级别」下拉】它只对 waifu2x 生效(waifu2x 的 -n 档),
-                         图片页动漫档换成 Real-CUGAN 后没有任何控件能用到它(降噪已并进模型档位)。 -->
-
-                    <!-- 照片模式弥补:预处理降噪(cunet 先降噪,再超分;引擎仍是 waifu2x ncnn,界面不再提单它) -->
-                    <StackPanel x:Name="PhotoDenoisePanel" Spacing="6" Visibility="Collapsed">
-                        <CheckBox x:Name="PreDenoiseCheck"
-                                  Content="预处理降噪"
-                                  ToolTipService.ToolTip="照片模式专属:先降噪再超分,适合噪点多的照片(Real-ESRGAN 本身不降噪)"/>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBlock Text="强度" FontSize="11" Opacity="0.7"
-                                       VerticalAlignment="Center"/>
-                            <ComboBox x:Name="DenoiseLevelCombo" SelectedIndex="0" Width="100"
-                                      ToolTipService.ToolTip="预处理降噪强度:弱/中/强">
+                        <Grid x:Name="PhotoDenoisePanel" ColumnSpacing="8" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <CheckBox x:Name="PreDenoiseCheck" Content="预处理降噪" VerticalAlignment="Center"
+                                      ToolTipService.ToolTip="在超分前去除噪点，适合颗粒感较强的图片"/>
+                            <TextBlock Grid.Column="1" Text="强度" Style="{StaticResource HintText}" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="DenoiseLevelCombo" Grid.Column="2" SelectedIndex="0" MinWidth="84"
+                                      VerticalAlignment="Center" AutomationProperties.Name="预处理降噪强度"
+                                      ToolTipService.ToolTip="建议从弱档开始，强度过高可能损失细节">
                                 <ComboBoxItem Content="弱"/>
                                 <ComboBoxItem Content="中"/>
                                 <ComboBoxItem Content="强"/>
                             </ComboBox>
-                        </StackPanel>
+                        </Grid>
                     </StackPanel>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
-                    <!-- 增强:与视频页后处理一致(紧凑滑块行,只留一个总重置) -->
-                    <Grid>
+                    <!-- 增强:与视频页后处理一致(紧凑滑块行,默认折叠以减轻左栏平铺压力,只留一个总重置) -->
+                    <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="增强" Style="{StaticResource SectionTitle}"
                                    VerticalAlignment="Center"/>
-                        <Button x:Name="EnhanceResetBtn" Grid.Column="1" Content="重置"
-                                FontSize="11" Padding="12,4" Click="EnhanceResetBtn_Click"
-                                ToolTipService.ToolTip="把所有增强参数恢复默认"/>
+                        <Button x:Name="EnhanceFoldBtn" Grid.Column="1" Content="展开 ▾"
+                                FontSize="12" Padding="10,4" MinHeight="28"
+                                Click="EnhanceFoldBtn_Click"
+                                AutomationProperties.Name="展开或收起增强参数"
+                                ToolTipService.ToolTip="锐化、减少杂色等调整会在超分后生效"/>
+                        <Button x:Name="EnhanceResetBtn" Grid.Column="2" Content="重置"
+                                Style="{StaticResource CompactResetButtonStyle}" Click="EnhanceResetBtn_Click"
+                                AutomationProperties.Name="重置增强参数"
+                                ToolTipService.ToolTip="仅将增强区的滑块恢复为默认值"/>
                     </Grid>
-                    <StackPanel Spacing="2">
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="去雾:暗通道先验去雾,去除雾霾/逆光灰蒙。⚠ 只对真有雾/灰蒙蒙的图有效,没雾的图开了只会变灰变脏。本版已把强度压到实测有效区间(拉满 = 最彻底,约在 87 处效果最好)">
+                    <StackPanel x:Name="EnhanceOptionsPanel" Spacing="2" Visibility="Collapsed">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="去除雾霾与灰蒙，只适合有雾的图片">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -112,9 +129,9 @@
                             <TextBlock x:Name="DehazeValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="减少杂色:中值滤波去噪点/颗粒,保边缘不糊(先降噪再做锐化最稳)。强度是连续力度:20~30 只轻抹颗粒,70 以上才接近「彻底」。⚠ 3×3 中值会抹掉 1 像素宽的细线/发丝(强度 50 时留一半、100 时全没)">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="去除噪点与颗粒，强度过高会抹掉细线">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -124,9 +141,9 @@
                             <TextBlock x:Name="DenoiseValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="锐化:亮度域小半径锐化 + 按边缘强度加权 —— 强边缘多给、平坦区与细纹理少给,不会出彩色描边(实测同强度下白边比「钝化蒙版」少一半)。想要更利落用它,想要更保险用「钝化蒙版」">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="增强边缘细节，效果自然，不易出现白边">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -136,9 +153,9 @@
                             <TextBlock x:Name="SharpenValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="清晰:大范围局部对比,但只作用在中间调 —— 暗部与高光几乎不动,提的是通透感而不是锐度(所以高光边缘不会被顶白)">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="提升中间调通透感，不改变明暗层次">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -148,9 +165,9 @@
                             <TextBlock x:Name="ClarityValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="钝化蒙版:经典做法 —— 逐通道反锐化,带阈值保护(平坦区、弱噪声不动)。三档锐化里最标准的一个,拿不准就用它">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="标准锐化方式，带阈值保护，适合多数图片">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -160,9 +177,9 @@
                             <TextBlock x:Name="UsmValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="保留细节:自适应直方图均衡(CLAHE),提的是局部明暗层次 —— 六个档里唯一天生不出白边的(实测白边像素 ≈0),边缘也几乎无损。⚠ 它提的不是「锐度」,拉普拉斯细节指标看不出变化,得看图">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="提升局部明暗层次，不增加锐度">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -172,9 +189,9 @@
                             <TextBlock x:Name="DetailValue" Grid.Column="2" Text="50" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="细节增强:3×3 高通提微细节 + 软门槛 —— 幅值太小的(噪点)不放大,只放大成形的纹理。六个锐化档里同等清晰度下代价最小的一个,日常首选用它">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="增强细微纹理，噪点不会被放大">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -184,9 +201,9 @@
                             <TextBlock x:Name="DetailEnhanceValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="去模糊:理查森-露西反卷积,复原轻微运动/对焦模糊(核与迭代都随强度连续变化)。⚠ 只对真的糊了的原片有用;放大后的图本身不糊,开了基本是白亏。⚠ 超过 900 万像素(约 4K 以上)会自动退化成普通锐化">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="修复轻微运动或对焦模糊，仅对模糊原图有效">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -196,9 +213,9 @@
                             <TextBlock x:Name="DeblurValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="边缘增强:Sobel 边缘掩膜(幅值 + 拉普拉斯符号偏置),轮廓更硬。⚠ 它只往亮的方向加,所以只出白边不出暗边 —— 十档里最不建议开的一档(本版已把强度限幅,拉满约等于原来的 31 档)">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="强化轮廓边缘，容易产生白边，谨慎使用">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -208,9 +225,9 @@
                             <TextBlock x:Name="EdgeValue" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
                         </Grid>
-                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="边缘抗锯齿:只磨局部对比度 ≥16 的边缘阶梯,平坦区不动。它是十档里唯一各项指标都变好的一档(PSNR 升、白边降),代价是细节变少 —— Real-ESRGAN 基底 40~60 合适,动漫档本来就软,建议 ≤30">
+                        <Grid ColumnSpacing="8" ToolTipService.ToolTip="柔化边缘阶梯，动漫图片建议低强度">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="76"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
@@ -222,16 +239,16 @@
                         </Grid>
                     </StackPanel>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
                     <!-- 高级(TTA):放在「记住上次参数」上方,与「增强」后处理隔开,默认折叠 -->
                     <Button x:Name="HighQualityToggleBtn" Content="高级 ▾" HorizontalAlignment="Stretch"
                             Click="HighQualityToggleBtn_Click"
-                            ToolTipService.ToolTip="高级:反复推演,细节更稳更清晰。⚠ 开启后会严重增加导出时间(约 2~3 倍)"/>
+                            ToolTipService.ToolTip="高级增强：反复推演，细节更稳，耗时明显增加"/>
                     <StackPanel x:Name="HighQualityPanel" Spacing="8" Margin="0,8,0,4" Visibility="Collapsed">
-                        <CheckBox x:Name="TtaCheck" Content="开启高级增强(反复推演,更清晰)"
-                                  ToolTipService.ToolTip="高级:反复推演,细节更稳更清晰。⚠ 开启后会严重增加导出时间(约 2~3 倍)"/>
-                        <TextBlock Text="⚠ 开启后会严重增加导出时间" Style="{StaticResource HintText}" TextWrapping="Wrap"/>
+                        <CheckBox x:Name="TtaCheck" Content="开启高级增强"
+                                  ToolTipService.ToolTip="开启后细节更稳，导出时间明显增加"/>
+                        <TextBlock Text="开启后导出时间会明显增加" Style="{StaticResource HintText}" TextWrapping="Wrap"/>
                     </StackPanel>
 
                     <!-- 参数预设:整套图片超分参数快照,一键保存/应用(与视频页预设区分,导出为 .alhimg) -->
@@ -256,28 +273,28 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Button x:Name="ImgResetBtn" Grid.Column="0" Content="重置所有参数"
-                                ToolTipService.ToolTip="恢复全部默认参数(算法/模型/倍率/降噪/TTA/格式/全部增强/预处理降噪)"
+                                ToolTipService.ToolTip="恢复全部默认参数(算法/模型/倍率/降噪/高级增强/格式/全部增强/预处理降噪)"
                                 HorizontalAlignment="Stretch" Click="ImgResetBtn_Click"/>
                         <CheckBox x:Name="RememberCheck" Grid.Column="1" Content="记住上次参数" IsChecked="True"
                                   VerticalAlignment="Center"
-                                  ToolTipService.ToolTip="记住:算法模式、超分模型、放大倍数、TTA、输出格式、输出目录、保留细节、锐化、预处理降噪及其强度"/>
+                                  ToolTipService.ToolTip="记住:算法模式、超分模型、放大倍数、高级增强、输出格式、输出目录、保留细节、锐化、预处理降噪及其强度"/>
                     </Grid>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
                     <TextBlock Text="输出" Style="{StaticResource SectionTitle}"/>
                     <StackPanel Spacing="6">
                         <TextBlock Text="格式" Style="{StaticResource HintText}"/>
                         <ComboBox x:Name="FmtCombo" HorizontalAlignment="Stretch"
                                   SelectedIndex="0"
-                                  ToolTipService.ToolTip="输出格式:JPG 有损压缩(文件小,照片日常首选);PNG 无损(文件大,用于需要透明/后续编辑)">
+                                  ToolTipService.ToolTip="JPG 文件较小，PNG 无损并支持透明">
                             <ComboBoxItem Content="JPG"/>
                             <ComboBoxItem Content="PNG"/>
                         </ComboBox>
-                        <TextBlock Text="输出码率" Style="{StaticResource HintText}"/>
+                        <TextBlock Text="输出质量" Style="{StaticResource HintText}"/>
                         <ComboBox x:Name="ImgQualityCombo" HorizontalAlignment="Stretch"
                                   SelectionChanged="ImgQualityCombo_Changed"
-                                  ToolTipService.ToolTip="JPG=压缩质量(越高文件越大画质越好);PNG=无损,档位只影响文件大小与保存速度,画质不变"/>
+                                  ToolTipService.ToolTip="JPG 为压缩质量，PNG 档位不影响画质"/>
                         <Grid x:Name="ImgQualityCustomRow" ColumnSpacing="8" Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -289,25 +306,14 @@
                                      IsSpellCheckEnabled="False" TextChanged="ImgQualityCustomBox_TextChanged"/>
                             <TextBlock Grid.Column="2" Text="1~100" VerticalAlignment="Center" FontSize="11" Opacity="0.6"/>
                         </Grid>
-                        <!-- 专业版占位:置灰 + 金色徽章;透明 Border 拦截点击并引导前往官网专业版 -->
-                        <Grid Margin="0,2,0,0">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
-                                <CheckBox x:Name="PreserveAlphaProCheck" Content="保留透明底" IsChecked="False" IsEnabled="False" Opacity="0.62"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                                </Border>
-                            </StackPanel>
-                            <Border x:Name="PreserveAlphaProOverlay" Background="Transparent"
-                                    PointerPressed="PreserveAlphaProOverlay_PointerPressed"
-                                    ToolTipService.ToolTip="保留透明底为 ALH Pro 专业版专属功能，点击前往官网了解专业版"/>
-                        </Grid>
                     </StackPanel>
                     <TextBox x:Name="OutDirBox" PlaceholderText="默认与源图同目录"
                              IsSpellCheckEnabled="False" TextChanged="OutDirBox_TextChanged"
-                             ToolTipService.ToolTip="输出文件夹:留空=和源图同目录"/>
+                             ToolTipService.ToolTip="输出文件夹：留空则与源图同目录"/>
                     <Button Content="选择输出文件夹..." Click="BrowseOut_Click"
-                            HorizontalAlignment="Stretch"/>
-                    <TextBlock Text="多张图片时自动在输出目录创建子文件夹"
+                            HorizontalAlignment="Stretch"
+                            ToolTipService.ToolTip="选择输出目录；留空则与源图同目录"/>
+                    <TextBlock Text="多张图片时自动创建输出子文件夹"
                                Style="{StaticResource HintText}" TextWrapping="Wrap"/>
 
                     <!-- 操作按钮:上一排「开始放大」(占满变宽),中间「暂停/恢复」,最下方「停止」 -->
@@ -315,7 +321,8 @@
                         <Button x:Name="RunBtn" Content="开始处理"
                                 Style="{StaticResource AccentButtonStyle}"
                                 HorizontalAlignment="Stretch" MinHeight="48"
-                                IsEnabled="False" Click="RunBtn_Click"/>
+                                IsEnabled="False" Click="RunBtn_Click"
+                                ToolTipService.ToolTip="按当前参数放大列表中的图片；处理中可暂停或强制结束"/>
                         <!-- 耗时提示(黄色):启用耗时功能时提示处理时间会增加 -->
                         <TextBlock x:Name="SpeedHint" Text=""
                                    Foreground="#E8A33D" FontSize="11" TextWrapping="Wrap"
@@ -343,7 +350,7 @@
                         <Button x:Name="CancelBtn" Content="强制结束"
                                 HorizontalAlignment="Stretch" MinHeight="44" Background="#E5484D" Foreground="White"
                                 IsEnabled="False" Click="CancelBtn_Click"
-                                ToolTipService.ToolTip="强制结束当前任务(这次处理会被丢弃;已完成的文件不受影响)。休息时若想跳过休息,请点窗口底部状态栏右侧那个「跳过休息」按钮 —— 本按钮**始终**是「强制结束」,不会变文案"/>
+                                ToolTipService.ToolTip="强制结束当前任务，已完成的文件保留。跳过休息请用状态栏按钮。"/>
                     </StackPanel>
 
                     <ProgressBar x:Name="TaskProgress" Minimum="0" Maximum="100" Value="0"/>
@@ -353,10 +360,10 @@
                     <TextBlock x:Name="OutSpecText" FontSize="11" Opacity="0.75"
                                TextWrapping="Wrap" Visibility="Collapsed"/>
 
-                    <!-- 日志详情:记录处理过程,自动滚动,超限自动清理 -->
-                    <Border Background="{StaticResource AppPanelBrush}"
-                            BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="8,6">
+                    <!-- 日志详情:仅后台文件记录，界面隐藏(保留控件名兼容既有代码) -->
+                    <Border Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                            BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
+                            CornerRadius="5" Padding="8,6">
                         <!-- 滚动条常驻:见 VideoView.xaml 的说明(Auto + 自动折行会成布局循环) -->
                         <ScrollViewer x:Name="TaskLogScroll" MaxHeight="220"
                                       VerticalScrollBarVisibility="Visible"
@@ -372,21 +379,24 @@
         </Border>
 
         <!-- ============ 右侧:列表控件 + 预览覆盖层 ============ -->
-        <Grid Grid.Column="1" Margin="0,0,10,10">
+        <Grid Grid.Column="1" Padding="14,12,14,12">
             <Grid>
                 <local:ImageToolGrid x:Name="ToolGrid"
                                      SelectionChanged="ToolGrid_SelectionChanged"/>
 
                 <!-- 大图预览覆盖层(双击缩略图打开,纯查看) -->
-                <Grid x:Name="PreviewOverlay" Visibility="Collapsed" Background="#CC0D0F14">
+                <Grid x:Name="PreviewOverlay" Visibility="Collapsed" Margin="-14,-12,-14,-12" Background="{StaticResource AppBgBrush}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <Image x:Name="PreviewImage" Stretch="Uniform" Margin="16"/>
+                    <Image x:Name="PreviewImage" Stretch="Uniform" Margin="16"
+                           AutomationProperties.Name="大图预览"
+                           ToolTipService.ToolTip="双击缩略图打开；预览只解码到 1600 逻辑像素，避免 8K/16K 原图占满内存"/>
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10"
                                 HorizontalAlignment="Center" Margin="0,0,0,14">
-                        <Button Content="关闭预览" Click="PreviewClose_Click"/>
+                        <Button Content="关闭预览" Click="PreviewClose_Click"
+                                ToolTipService.ToolTip="关闭预览并释放预览图占用的内存"/>
                     </StackPanel>
                 </Grid>
             </Grid>

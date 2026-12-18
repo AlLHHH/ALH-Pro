@@ -75,6 +75,11 @@ public static class AppSettings
     /// <summary>是否「不再显示更新弹窗」(设置里用户勾选;true=永久不再弹,false=每次启动有新版就弹)。</summary>
     public static bool HideUpdatePopup { get; set; }
 
+    /// <summary>【2026-12-15 新增】无硬件编码器时是否允许 CPU 软编导出(默认 false)。
+    /// 默认关闭 = 保持旧版「视频不落 CPU」策略(无硬编开跑前提示错误,不悄悄变慢);
+    /// 仅当用户在设置→视频编码里显式勾选后才允许回退到 libx264/libx265。</summary>
+    public static bool AllowCpuVideoEncode { get; set; }
+
     /// <summary>已检测到但尚未提示用户的新版本 tag(如 "v1.3.1")。记录后:本次延迟10分钟弹,若没弹到,下次启动直接弹此 tag;为空=未发现新版本。</summary>
     public static string PendingUpdateTag { get; set; } = "";
 
@@ -91,6 +96,8 @@ public static class AppSettings
                 // 用引擎推荐编号(VulkanCheck.Devices,按 -g 编号),不用注册表索引(双卡机上两者编号可能相反)。
                 try { GpuIndex = GpuInfo.GetRecommendedEngineId(); } catch { }
                 try { GpuName = GpuInfo.GetEngineDeviceName(GpuIndex) ?? ""; } catch { }
+                AllowCpuVideoEncode = false;
+                AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(false);
                 return;
             }
             // 主文件读不出来(截断/损坏)时回退到 Save 时留下的 .bak —— 否则一次断电就把显卡编号、
@@ -126,11 +133,16 @@ public static class AppSettings
             TempDir = d.TempDir ?? "";
             LastShownVersion = d.LastShownVersion ?? "";
             HideUpdatePopup = d.HideUpdatePopup;
+            AllowCpuVideoEncode = d.AllowCpuVideoEncode;
             PendingUpdateTag = d.PendingUpdateTag ?? "";
+            // 同步到 Core 策略:默认 false 保持旧行为;只有用户显式开启过才允许落 CPU 软编。
+            AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(AllowCpuVideoEncode);
         }
         catch (Exception ex)
         {
             // 【2026-12-01 自检】原来是空 catch:字段赋值里任何一处抛异常都会静默用默认值。
+            AllowCpuVideoEncode = false;
+            AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(false);
             AppLogger.Warn("读取设置失败(本次用默认值):" + ex.Message);
         }
     }
@@ -184,6 +196,7 @@ public static class AppSettings
                         TempDir = TempDir,
                         LastShownVersion = LastShownVersion,
                         HideUpdatePopup = HideUpdatePopup,
+                        AllowCpuVideoEncode = AllowCpuVideoEncode,
                         PendingUpdateTag = PendingUpdateTag,
                     });
                 WriteAtomic(FilePath, json);
@@ -244,6 +257,7 @@ public static class AppSettings
         public string TempDir { get; set; } = "";
         public string LastShownVersion { get; set; } = "";
         public bool HideUpdatePopup { get; set; }
+        public bool AllowCpuVideoEncode { get; set; }
         public string PendingUpdateTag { get; set; } = "";
     }
 }

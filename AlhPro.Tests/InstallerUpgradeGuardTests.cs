@@ -9,7 +9,7 @@ namespace AlhPro.Tests
     ///
     /// 起因:用户反馈「更新到 1.4.9 之后界面还显示 1.4.8」。最像的成因不是更新检查出错,
     /// 而是安装时 ALH Pro 还开着 —— Windows 锁住 ALHPro.exe / ALHPro.dll,安装程序只能跳过,
-    /// 装完打开还是旧版本。所以三个安装脚本都要在开装前把「请先退出」这句话讲清楚。</summary>
+    /// 装完打开还是旧版本。v1.5.0 起统一为唯一完整版安装脚本 installer.iss,开装前仍必须把「请先退出」这句话讲清楚。</summary>
     public class InstallerUpgradeGuardTests
     {
         private static string RepoRoot()
@@ -25,8 +25,6 @@ namespace AlhPro.Tests
 
         [Theory]
         [InlineData("installer.iss")]
-        [InlineData("installer_full.iss")]
-        [InlineData("installer_nocut.iss")]
         public void Every_installer_stops_when_the_old_version_is_still_running(string file)
         {
             var s = File.ReadAllText(Path.Combine(RepoRoot(), file));

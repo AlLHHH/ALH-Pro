@@ -15,6 +15,7 @@ namespace AlhPro.Tests;
 ///      · EngineService 里"GPU 黑块 → 用 ncnn-CPU 逐块重算"那一整段。
 /// **诚实边界**:契约只能证明"这条降级路径被删掉了",证明不了"真机跑起来确实走的是重试+提示错误" ——
 /// 后者要真实失败一次才能看到(本轮无法在真机上人为制造硬编失败,见交接清单的"未实测"清单)。</summary>
+[Collection("CpuFallbackPolicy")]
 public class CpuFallbackPolicyTests
 {
     // ───────────────────────── ① 纯逻辑判据 ─────────────────────────

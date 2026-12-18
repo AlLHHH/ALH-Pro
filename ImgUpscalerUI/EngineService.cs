@@ -1970,14 +1970,15 @@ public static partial class EngineService
         return list.Count == 0;
     }
 
-    /// <summary>抠图模型(rembg)**单独一项**:它不随包发布(标准版没有,是另外约 1.4GB 的下载),
+    /// <summary>抠图模型(rembg)**单独一项**:v1.5.0 起完整版安装包已内置全部 5 个免费抠图模型,
+    /// 缺失只会是文件被误删/被安全软件隔离 ⇒ 提示重新运行完整版安装包覆盖安装修复。
     /// 缺了只影响"图片抠图"这一个功能,不该让「超分 / 补帧引擎」那一行显示"缺失"
     /// (见 <see cref="CheckEngines"/> 的说明)。检查的是**当前默认模型**(与 CutoutService 同源,别再写死 birefnet)。</summary>
     public static bool CheckCutoutModel(out string missing)
     {
         var list = new System.Collections.Generic.List<string>();
         if (FindCutoutModel("isnet-general-use.onnx") is null)
-            list.Add("rembg 抠图模型包(默认用 ISNet 精细边缘)");
+            list.Add("抠图模型(安装包已内置，缺失请重新运行完整版安装包覆盖安装修复；默认 ISNet 精细边缘)");
         missing = string.Join("、", list);
         return list.Count == 0;
     }
@@ -1991,7 +1992,7 @@ public static partial class EngineService
     /// 【为什么要抽出来】这一行原本只说"齐全/缺失"、**不写缺什么**,而且把抠图模型算进了引擎那一行
     /// (自相矛盾,见 <see cref="CheckEngines"/>)。抽成纯函数后可以用**真实案例**做定点验证:
     /// 诊断包那台 GTX 1050Ti 机 = 引擎齐(waifu2x/realesrgan/rife 已装)+ 抠图模型缺
-    /// ⇒ 引擎行必须仍是「齐全」,抠图行才是「缺失(缺 rembg 抠图模型包…)」。
+    /// ⇒ 引擎行必须仍是「齐全」,抠图行才是「缺失(缺 抠图模型…)」。
     /// 返回:(引擎行 ok,引擎行文本,抠图行 ok,抠图行文本)。</summary>
     public static (bool EnginesOk, string EnginesLine, bool CutoutOk, string CutoutLine) ReportSummary(
         bool enginesOk, string enginesMissing, bool cutoutOk, string cutoutMissing)
@@ -3291,6 +3292,9 @@ public static partial class EngineService
     {
         if (scale <= 0 || scale > 32)
             throw new ArgumentOutOfRangeException(nameof(scale), "放大倍数必须在 0~32 之间");
+        // 【截断图预检】必须在删旧输出/1x 递归/分块之前：截断 JPEG/PNG 仍可能被解码器读出宽高，
+        // 引擎 exit=0 却把缺失的下半部补成纯灰。这里只查结构结束标记，不按画面内容判。
+        ValidateInputImageStream(input);
         tileSize = SafeRender.ResolveTile(tileSize);   // 未显式指定时按"安全渲染"墙自适应
         // 中文路径 → 8.3 短路径(引擎按 ANSI/GBK 解析参数,中文路径会 Illegal byte sequence)
         input = AudioService.FfmpegSafePath(input);
@@ -3344,15 +3348,40 @@ public static partial class EngineService
             if (iw > safeWholeTile || ih > safeWholeTile)
             {
                 // 分块拼接(SetPixel 羽化 + 合成 + 保存)很吃 CPU,放后台线程,避免卡 UI
-                var tiled = await Task.Run(() => UpscaleTiledAsync(input, output, engine, model,
+                var staged = await Task.Run(() => UpscaleTiledAsync(input, output, engine, model,
                     scale, noise, gpuId, tta, progress, ct, tileSize)).ConfigureAwait(false);
                 // 【2026-09-27 · 保留(不带行为改路,只对"成品"提示错误)】拼好的成品同样要过"exit=0 却整帧全黑"的守卫。
                 // 为什么这次**恢复**它而不是连着视频那条链一起删:判据 IsSilentBlackFailure = 输出近黑 且 输入不近黑,
                 // 【自带源图豁免】—— 单张静帧不存在"黑转场"这回事,不会被素材本来就黑误伤;
                 // 它修的是"引擎 exit=0 却整帧全黑"(缺权重/驱动静默失败),图片页没有别的兜底,
                 // 删掉它 ⇒ 真实故障会静默出黑图且零日志。【别搞混】HasBlackPng 是**单图分块路径**那条(判黑 ⇒ 抛 BLACKOUT_NEED_ONNX ⇒ 整张改走 ONNX 重试),它同样按 2026-09-27 的界线删除;视频批量的逐帧判黑走的是 UpscaleDirAsync 那条路,与它不是同一条 —— 两者都已删除。
-                GuardSilentBlackOutput(input, tiled, engine, model, 4);
-                return tiled;
+                try
+                {
+                    // 分块路径的中间产物是 PNG，必须和单块路径一样经过 EnsureFinalOutput，
+                    // 按目标扩展名真正转码（JPG 质量 / PNG 压缩），否则 .jpg 里装的是 PNG 字节。
+                    ct.ThrowIfCancellationRequested();
+                    EnsureFinalOutput(output, jpgQuality, pngCompress, staged);
+                    // 转码期间用户可能已取消：此时成品尚未提交给界面，删掉刚生成的输出，
+                    // 保证取消分支不会在用户目标路径留下文件（旧输出已在方法开头清理）。
+                    ct.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException)
+                {
+                    try { if (File.Exists(output)) File.Delete(output); } catch { /* 清理失败忽略 */ }
+                    throw;
+                }
+                finally
+                {
+                    try { if (File.Exists(staged)) File.Delete(staged); } catch { /* 清理失败忽略 */ }
+                }
+                GuardSilentBlackOutput(input, output, engine, model, 4);
+                // 守卫读图期间也可能被取消：最后一次确认，避免取消后仍把成品留在目标路径。
+                if (ct.IsCancellationRequested)
+                {
+                    try { if (File.Exists(output)) File.Delete(output); } catch { /* 清理失败忽略 */ }
+                    ct.ThrowIfCancellationRequested();
+                }
+                return output;
             }
         }
 
@@ -3517,6 +3546,7 @@ public static partial class EngineService
     /// <summary>
     /// 大图重叠分块超分:把超过 tile 的大图切成带 overlap 重叠的小块,一次引擎启动批量处理全部块,
     /// 再按"左/上边缘淡入"的羽化权重交叉融合,消除引擎内部 tiling 的"一块一块"拼接接缝。
+    /// 返回值为临时暂存 PNG 路径:调用方负责经 EnsureFinalOutput 按目标格式转码提交,并在 finally 删除。
     /// </summary>
     private static async Task<string> UpscaleTiledAsync(
         string input, string output, string engine, string model,
@@ -3710,12 +3740,29 @@ public static partial class EngineService
             canvas.UnlockBits(cData);
         }
 
-        var tmpOut = Path.Combine(tmpDir, "final.png");
-        canvas.Save(tmpOut, System.Drawing.Imaging.ImageFormat.Png);
-        File.Copy(tmpOut, output, overwrite: true);
-
-        try { Directory.Delete(tmpDir, true); } catch { /* 清理失败忽略 */ }
-        return output;
+        try
+        {
+            var stagedPng = Path.Combine(tmpDir, "staged.png");
+            canvas.Save(stagedPng, System.Drawing.Imaging.ImageFormat.Png);
+            // 不直接写用户目标路径：先落到临时暂存文件，由未取消的调用方经
+            // EnsureFinalOutput 按目标格式转码并原子提交；取消时这里绝不会覆盖 outPath。
+            ct.ThrowIfCancellationRequested();
+            var staged = Path.Combine(TempRoot, "imgup_staged_" + Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                File.Copy(stagedPng, staged, overwrite: true);
+                return staged;
+            }
+            catch
+            {
+                try { if (File.Exists(staged)) File.Delete(staged); } catch { /* 清理失败忽略 */ }
+                throw;
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { /* 清理失败忽略 */ }
+        }
     }
 
     /// <summary>smoothstep(0→1):平滑缓入,避免线性交叉的"硬线",让跨块淡入更无痕。</summary>
@@ -4107,15 +4154,36 @@ public static partial class EngineService
     }
 
     /// <summary>
+    /// 输入图片结构完整性校验的薄封装：截断文件原样抛给用户；
+    /// 校验自身的 IO 异常只记 Warn，不阻断正常图片（网络盘/权限瞬时抖动时不能误伤）。
+    /// 判定逻辑在 AlhPro.Core.ImageInputValidation（纯逻辑，单元测试可直接跑）。
+    /// </summary>
+    private static void ValidateInputImageStream(string input)
+    {
+        try
+        {
+            AlhPro.Core.ImageInputValidation.Validate(input);
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("注意：输入图片完整性检查失败(忽略,不阻塞):" + ex.Message.Split('\n')[0]);
+        }
+    }
+
+    /// <summary>
     /// 收拢引擎实际输出到预期路径:
     /// 引擎对带 alpha 的输入输出 JPG 时会自动把文件名改为 "xxx.jpg.png"(保持 PNG 格式),
     /// 这里检测并处理:PNG 目标直接改名,JPG 目标做真实格式转换。
     /// 同时应用输出码率:JPG 按质量重新编码;PNG 按压缩级别重新保存(无损,只影响文件大小/速度)。
     /// </summary>
-    private static void EnsureFinalOutput(string output, float jpgQuality = 0.92f, int pngCompress = 6)
+    private static void EnsureFinalOutput(string output, float jpgQuality = 0.92f, int pngCompress = 6, string? stagedSource = null)
     {
-        var actual = File.Exists(output) ? output :
-            (File.Exists(output + ".png") ? output + ".png" : null);
+        var actual = stagedSource ?? (File.Exists(output) ? output :
+            (File.Exists(output + ".png") ? output + ".png" : null));
         if (actual == null)
             throw new InvalidOperationException(
                 "引擎未生成输出文件:输入图片可能已损坏,或格式不被支持");
@@ -4123,6 +4191,39 @@ public static partial class EngineService
         if (fi.Length == 0)
             throw new InvalidOperationException(
                 "引擎输出文件为空(0 字节):输入图片可能无法解码,已视为失败");
+        if (stagedSource != null)
+        {
+            // 分块路径的中间产物（stagedSource）先转码到目标目录的临时文件，
+            // 成功后再原子替换 output：取消/转码失败时不会留下半个坏成品。
+            var dir = Path.GetDirectoryName(Path.GetFullPath(output));
+            if (string.IsNullOrEmpty(dir)) dir = ".";
+            var stagedOutput = Path.Combine(dir,
+                Path.GetFileNameWithoutExtension(output) + ".part_" + Guid.NewGuid().ToString("N") + Path.GetExtension(output));
+            try
+            {
+                if (output.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                    output.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 分块中间产物是 PNG：转成真正的 JPG（按用户码率质量）
+                    ConvertPngToJpg(actual, stagedOutput, jpgQuality);
+                }
+                else if (pngCompress < 0)
+                {
+                    File.Copy(actual, stagedOutput, overwrite: true);
+                }
+                else
+                {
+                    using var bmp = new System.Drawing.Bitmap(actual);
+                    SavePngWithCompression(bmp, stagedOutput, pngCompress);
+                }
+                File.Move(stagedOutput, output, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(stagedOutput)) File.Delete(stagedOutput); } catch { /* 清理失败忽略 */ }
+            }
+            return;
+        }
         if (actual == output) return;
 
         if (output.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
@@ -5410,6 +5511,8 @@ public static partial class EngineService
     /// </summary>
     public static async Task<string> ConvertToStandardPngAsync(string input)
     {
+        // 引擎解码失败后的重试转码也不能绕过截断检查：否则坏 JPEG 会被 WIC 补成灰底 PNG 后继续超分。
+        ValidateInputImageStream(input);
         var outPath = Path.Combine(EngineService.TempRoot, $"imgup_conv_{Guid.NewGuid():N}.png");
         var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(input);
         using var stream = await file.OpenReadAsync();

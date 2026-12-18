@@ -269,7 +269,6 @@ public class VideoModelOrderTests
 
         var tags = System.Text.RegularExpressions.Regex.Matches(block, "Tag=\"([^\"]+)\"")
             .Select(m => m.Groups[1].Value)
-            .Where(t => !t.StartsWith("pro:", StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
         // Rev12 的目标顺序:五支官方放大模型(快/小 → 慢/大)+ 末尾 1 个 1x 修复条目,与迁移表必须一致
@@ -309,8 +308,8 @@ public class VideoModelOrderTests
         Assert.DoesNotContain("alhpro-", visible);
         Assert.DoesNotContain("alhreal2x", visible);
         Assert.DoesNotContain("alhgame2x", visible);
-        // ③ 左栏宽度回到加宽前的 300(那 22px 是为药丸加的,用途已消失)
-        Assert.Contains("<ColumnDefinition Width=\"300\"/>", xaml);
+        // ③ 左栏宽度与专业版 Max 对齐为 322（2026-12 视觉对齐）
+        Assert.Contains("<ColumnDefinition Width=\"322\"/>", xaml);
         // ④ 下拉整体的悬停提示里不许再提"末尾四项自训模型"
         Assert.DoesNotContain("自训", visible);
     }

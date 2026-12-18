@@ -54,11 +54,62 @@ public class EncoderProbeLogTests
         Assert.Contains("{OneLineHead(detail)}", code);
         Assert.Contains("OneLineHead(lastDetail)", code);
 
-        // 取头部的实现:3 行 / 300 字符
-        Assert.Contains("VideoEncodeGuard.HeadOf(text, 3, 300)", code);
+        // 【2026-12-15 修】OneLineHead 改走 ExtractErrorSummary(过滤 banner/Input #0,优先取真实错误行),
+        // 不再对已拼装的 DescribeProcessFailure 文本做二次头部截断。
+        Assert.Contains("VideoEncodeGuard.ExtractErrorSummary(text, 3, 300)", code);
+        // 每次探测尝试(主/备 ffmpeg、去 preset)的原因都要汇总留下,不许只保留最后一次
+        Assert.Contains("attemptReasons.Add(", code);
+        Assert.Contains("attemptReasons.Distinct()", code);
+        // 探测命令必须带 -hide_banner,别让版本横幅吃掉头部预算
+        Assert.Contains("-y -hide_banner -f lavfi", code);
 
         // 不许再出现"只取第一行"的写法(事故根因)
         Assert.DoesNotContain("Split('\\n')[0]", code);
         Assert.DoesNotContain("private static string FirstLine", code);
+    }
+
+    /// <summary>【2026-12-15】真实诊断包里 OneLineHead 只取到「命令失败」+「ffmpeg version」/「Input #0」,
+    /// 真正报错行在 DescribeProcessFailure 拼出来的尾部 500 字符里被二次截断丢掉。
+    /// 这里钉住:ExtractErrorSummary 必须提取出尾部真实错误行,并过滤横幅/输入信息。</summary>
+    [Fact]
+    public void Error_summary_keeps_the_real_tail_error_and_filters_banner_and_input_lines()
+    {
+        string stderr =
+            "ffmpeg version N-126247-gb79d4c4c0a-20260823 Copyright (c) 2000-2026 the FFmpeg developers\n"
+            + "built with gcc 15.2.0 (GCC)\n"
+            + "configuration: --enable-gpl --enable-libx264\n"
+            + "libavutil      59. 55.100 / 59. 55.100\n"
+            + "Input #0, lavfi, from 'testsrc=size=1280x720:rate=30:duration=0.4':\n"
+            + "  Duration: 00:00:00.40, start: 0.000000, bitrate: N/A\n"
+            + "  Stream #0:0: Video: rawvideo (RGB[24]), rgb24, 1280x720, 30 fps, 30 tbr, 30 tbn\n"
+            + "Stream mapping:\n"
+            + "  Stream #0:0 -> #0:0 (rawvideo (native) -> h264 (h264_nvenc))\n"
+            + new string('x', 700) + "\n"
+            + "[h264_nvenc @ 000001] Cannot load nvcuda.dll\n"
+            + "[h264_nvenc @ 000001] Driver does not support the required nvenc API version. Required: 13.1 Found: 12.2\n"
+            + "[h264_nvenc @ 000001] No capable devices found\n"
+            + "Conversion failed!\n";
+
+        string described = AlhPro.Core.VideoEncodeGuard.DescribeProcessFailure("探测", -40, stderr);
+        string summary = AlhPro.Core.VideoEncodeGuard.ExtractErrorSummary(described, 3, 300);
+
+        Assert.Contains("Cannot load nvcuda.dll", summary);
+        Assert.Contains("nvenc API version", summary);
+        Assert.Contains("No capable devices found", summary);
+        Assert.DoesNotContain("ffmpeg version", summary);
+        Assert.DoesNotContain("Input #0", summary);
+        Assert.DoesNotContain("Stream #", summary);
+        Assert.DoesNotContain("命令失败 (exit -40)", summary);
+        Assert.True(summary.Length <= 300, $"摘要必须受 300 字符上限约束,实际 {summary.Length}");
+
+        // 未截断(完整输出)形态同样要过滤横幅/Input #0,直接给真因
+        string shortDescribed = AlhPro.Core.VideoEncodeGuard.DescribeProcessFailure(
+            "探测", -40,
+            "ffmpeg version 8.1 Copyright (c) 2000-2026\nInput #0, lavfi, from 'testsrc':\n  Stream #0:0: Video: rawvideo\n"
+            + "[h264_nvenc @ 0x1] Driver does not support the required nvenc API version\nConversion failed!");
+        string shortSummary = AlhPro.Core.VideoEncodeGuard.ExtractErrorSummary(shortDescribed, 3, 300);
+        Assert.Contains("nvenc API version", shortSummary);
+        Assert.DoesNotContain("ffmpeg version", shortSummary);
+        Assert.DoesNotContain("Input #0", shortSummary);
     }
 }

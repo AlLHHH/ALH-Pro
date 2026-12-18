@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace AlhPro.Tests;
@@ -15,8 +16,8 @@ namespace AlhPro.Tests;
 ///   ③ 对比播放条底行挤了「播放键 + 四个倍速 + 静音 + 时间码」,而播放区在窄窗口里只有三百多像素
 ///      (左边导航 178 + 参数栏 300 就吃掉了)⇒ 慢动作4×/8× 和时间码被切。
 ///
-/// 本文件把三条契约钉住:画面行可以让位、退出按钮永远在第一行、时间码不再和倍速抢那一行 ——
-/// 谁再把这些值改回去,这四条会立刻红。
+/// 本文件把三条契约钉住:画面行可以让位、顶栏始终是单行三段式(素材 | 四段胶囊 | 退出)、
+/// 四档倍速同一行且时间码在进度条右侧的独立列、不挤占倍速组 —— 谁再把这些值改回去,测试会立刻红。
 public class PreviewLayoutTests
 {
     private static string Xaml() => StripBom(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml"));
@@ -30,49 +31,160 @@ public class PreviewLayoutTests
         Assert.DoesNotContain("MinHeight=\"140\"", xaml);
     }
 
-    /// <summary>顶栏拆成两行:退出按钮在第一行(名字右边),视图四选一单独占第二行。</summary>
+    /// <summary>顶栏是单行三段式:左素材/规格 + 中四段视图胶囊 + 右退出,全部在同一条顶栏容器里。
+    /// 2026-12-08 对齐 Max 监视器后,旧的「退出第一行、四段第二行」两行结构已被废弃。</summary>
     [Fact]
-    public void The_exit_button_sits_on_the_first_row_and_the_view_switch_on_the_second()
+    public void The_top_bar_keeps_material_segments_and_exit_on_one_single_row()
     {
         var xaml = Xaml();
 
-        // 退出按钮:第一行 + 最后一列
-        var exitLine = xaml.Split('\n').FirstOrDefault(l => l.Contains("Content=\"退出\"") && l.Contains("PreviewClose_Click"));
-        Assert.NotNull(exitLine);
-        Assert.Contains("Grid.Row=\"0\"", exitLine);
-        Assert.Contains("Grid.Column=\"1\"", exitLine);
+        int overlayAt = xaml.IndexOf("x:Name=\"VideoPreviewOverlay\"", StringComparison.Ordinal);
+        Assert.True(overlayAt >= 0, "找不到 VideoPreviewOverlay");
+        int topStart = xaml.IndexOf("x:Name=\"PreviewTopBarScroll\"", overlayAt, StringComparison.Ordinal);
+        Assert.True(topStart > overlayAt, "顶栏应使用 PreviewTopBarScroll 做窄窗横向兜底");
+        int topEnd = xaml.IndexOf("</ScrollViewer>", topStart, StringComparison.Ordinal);
+        Assert.True(topEnd > topStart, "PreviewTopBarScroll 未闭合");
+        var top = xaml.Substring(topStart, topEnd - topStart);
 
-        // 视图四选一:第二行、横跨两列(窄窗口时它自己换行,不挤别人)
-        var radios = xaml.Split('\n').FirstOrDefault(l => l.Contains("x:Name=\"PreviewViewRadios\""));
-        Assert.NotNull(radios);
-        var block = string.Join('\n', xaml.Split('\n').SkipWhile(l => !l.Contains("x:Name=\"PreviewViewRadios\"")).Take(3));
-        Assert.Contains("Grid.Row=\"1\"", block);
-        Assert.Contains("Grid.ColumnSpan=\"2\"", block);
+        // 单行:顶栏里所有内容都不写 Grid.Row；旧的“退出第一行 / 四段第二行”结构不许回来。
+        Assert.DoesNotContain("Grid.Row=", top);
+        Assert.DoesNotContain("Grid.ColumnSpan", top);
+
+        // 三段式列: * | Auto | *。
+        int defStart = top.IndexOf("<Grid.ColumnDefinitions>", StringComparison.Ordinal);
+        Assert.True(defStart >= 0, "顶栏缺少列定义");
+        int defEnd = top.IndexOf("</Grid.ColumnDefinitions>", defStart, StringComparison.Ordinal);
+        Assert.True(defEnd > defStart, "顶栏列定义未闭合");
+        var widths = Regex.Matches(top.Substring(defStart, defEnd - defStart),
+                "<ColumnDefinition\\s+Width=\"([^\"]+)\"")
+            .Select(m => m.Groups[1].Value)
+            .ToArray();
+        Assert.Equal(new[] { "*", "Auto", "*" }, widths);
+
+        // 三段顺序:左素材(0) -> 中四段(1) -> 右退出(2)。
+        int left = top.IndexOf("<Grid Grid.Column=\"0\"", StringComparison.Ordinal);
+        int seg = top.IndexOf("x:Name=\"PreviewSegHost\"", StringComparison.Ordinal);
+        int right = top.IndexOf("<Grid Grid.Column=\"2\"", StringComparison.Ordinal);
+        Assert.True(left >= 0 && seg > left && right > seg,
+            "顶栏顺序应为 左素材 | 中四段胶囊 | 右退出");
+
+        var leftBlock = top.Substring(left, seg - left);
+        Assert.Contains("EffectVideoCombo", leftBlock);
+        Assert.Contains("PreviewName", leftBlock);
+        Assert.Contains("PreviewMeta", leftBlock);
+
+        var middle = top.Substring(seg, right - seg);
+        Assert.Contains("Grid.Column=\"1\"", middle);
+        foreach (var name in new[]
+                 {
+                     "SegViewOriginalBtn", "SegViewEffectBtn", "SegViewBothBtn", "SegViewSplitBtn",
+                 })
+        {
+            Assert.Contains($"x:Name=\"{name}\"", middle);
+        }
+        Assert.Equal(4, Regex.Matches(middle, "Click=\"SegViewBtn_Click\"").Count);
+
+        // 旧 RadioButtons 保留说明，不参与视图切换，也不单独占一行。
+        Assert.Contains("x:Name=\"PreviewViewRadios\"", middle);
+        Assert.Contains("Visibility=\"Collapsed\"", middle);
+        Assert.DoesNotContain("PreviewViewRadios_SelectionChanged", middle);
+        Assert.DoesNotContain("Grid.Row=", middle);
+        var code = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
+        Assert.Matches(@"_previewViewMode = idx;\s+ApplyPreviewView\(\);", code);
+
+        var rightBlock = top.Substring(right);
+        Assert.Contains("PreviewLoadWarn", rightBlock);
+        Assert.Contains("Content=\"退出\"", rightBlock);
+        Assert.Contains("PreviewClose_Click", rightBlock);
+        Assert.DoesNotContain("Grid.Row=", rightBlock);
     }
 
-    /// <summary>时间码离开倍速那一行(挪到进度条右端),底行只留播放键与倍速。</summary>
+    /// <summary>新版「2 层控制舱 (PreviewDeck) + 极简悬浮播控胶囊 (CompareBar)」：
+    /// 倍速按钮组迁到 PreviewDeck 第 2 层右侧（同一横向 StackPanel，与缩放/循环同栏），
+    /// 悬浮胶囊 CompareBar 只保留逐帧播控 + 进度条 + 等宽时间码（CmpTime 在进度条右侧第 3 列），
+    /// 不再出现旧的 CmpBarScroll / 2×2 倍速。所有按钮事件保持原样。</summary>
     [Fact]
-    public void The_time_code_no_longer_shares_the_row_with_the_speed_buttons()
+    public void The_four_speeds_share_one_row_and_the_time_code_stays_out_of_the_speed_group()
     {
         var xaml = Xaml();
+        Assert.DoesNotContain("CmpBarScroll", xaml);
 
-        var timeLine = xaml.Split('\n').FirstOrDefault(l => l.Contains("x:Name=\"CmpTime\""));
+        // ---- 极简悬浮播控胶囊：CompareBar ----
+        int capStart = xaml.IndexOf("x:Name=\"CompareBar\"", StringComparison.Ordinal);
+        Assert.True(capStart > 0, "找不到悬浮播控胶囊 CompareBar");
+        int capClose = xaml.IndexOf("x:Name=\"TrimTimeline\"", capStart, StringComparison.Ordinal);
+        Assert.True(capClose > capStart, "CompareBar 未闭合");
+        var capsule = xaml.Substring(capStart, capClose - capStart);
+
+        Assert.DoesNotContain("CmpRate1Btn", capsule);
+        Assert.DoesNotContain("CmpRate2Btn", capsule);
+        Assert.DoesNotContain("CmpRate4Btn", capsule);
+        Assert.DoesNotContain("CmpRate8Btn", capsule);
+        var timeLine = capsule.Split('\n').FirstOrDefault(l => l.Contains("x:Name=\"CmpTime\""));
         Assert.NotNull(timeLine);
-        // 它在进度条那一行的容器里(第 0 行),不再挂在底行最后一列(第 3 列)
-        Assert.Contains("Grid.Column=\"1\"", timeLine);
-        Assert.DoesNotContain("Grid.Column=\"3\"", timeLine);
+        Assert.Contains("Grid.Column=\"2\"", timeLine);
+        Assert.DoesNotContain("Grid.Column=\"1\"", timeLine);
+        int seek = capsule.IndexOf("x:Name=\"CmpSeek\"", StringComparison.Ordinal);
+        int time = capsule.IndexOf("x:Name=\"CmpTime\"", StringComparison.Ordinal);
+        Assert.True(seek > 0 && seek < time, "时间码应排在进度条右侧");
+        foreach (var handler in new[]
+                 {
+                     "CmpStepBackBtn_Click", "CmpPlayBtn_Click", "CmpStepFwdBtn_Click",
+                     "CmpSeek_ValueChanged", "CmpMute_Click",
+                 })
+        {
+            Assert.Contains(handler, capsule);
+        }
 
-        // 四个倍速按钮排成 2×2:每一对各自一个横向 StackPanel
-        var rate1 = xaml.IndexOf("x:Name=\"CmpRate1Btn\"", StringComparison.Ordinal);
-        var rate2 = xaml.IndexOf("x:Name=\"CmpRate2Btn\"", StringComparison.Ordinal);
-        var rate4 = xaml.IndexOf("x:Name=\"CmpRate4Btn\"", StringComparison.Ordinal);
-        var rate8 = xaml.IndexOf("x:Name=\"CmpRate8Btn\"", StringComparison.Ordinal);
-        Assert.True(rate1 > 0 && rate2 > rate1 && rate4 > rate2 && rate8 > rate4);
+        // ---- 第 2 层控制舱：PreviewDeck（含 PreviewDeckScroll 窄窗横向兜底）----
+        int deckStart = xaml.IndexOf("x:Name=\"PreviewDeck\"", StringComparison.Ordinal);
+        Assert.True(deckStart > 0, "找不到 2 层控制舱 PreviewDeck");
+        int deckEnd = xaml.IndexOf("<!-- ④", deckStart, StringComparison.Ordinal);
+        Assert.True(deckEnd > deckStart, "PreviewDeck 未闭合");
+        var deck = xaml.Substring(deckStart, deckEnd - deckStart);
+        Assert.Contains("x:Name=\"PrevTimeline\"", deck);
+        Assert.Contains("x:Name=\"PrevThumbs\"", deck);
+        Assert.Contains("x:Name=\"PreviewDeckScroll\"", deck);
 
-        // 2×2 的判据:前两个与后两个之间隔着一个尚未闭合的 StackPanel 段
-        var between = xaml.Substring(rate2, rate4 - rate2);
-        Assert.Contains("</StackPanel>", between);
-        Assert.Contains("<StackPanel Orientation=\"Horizontal\"", between);
+        int rate1 = deck.IndexOf("x:Name=\"CmpRate1Btn\"", StringComparison.Ordinal);
+        int rate2 = deck.IndexOf("x:Name=\"CmpRate2Btn\"", StringComparison.Ordinal);
+        int rate4 = deck.IndexOf("x:Name=\"CmpRate4Btn\"", StringComparison.Ordinal);
+        int rate8 = deck.IndexOf("x:Name=\"CmpRate8Btn\"", StringComparison.Ordinal);
+        Assert.True(rate1 > 0 && rate2 > rate1 && rate4 > rate2 && rate8 > rate4,
+            "四档倍速缺失或顺序变了");
+
+        // 2×2 的判据消失:2× 与 4× 之间不再隔着“闭合 StackPanel + 新开 StackPanel”。
+        var between = deck.Substring(rate2, rate4 - rate2);
+        Assert.DoesNotContain("</StackPanel>", between);
+        Assert.DoesNotContain("<StackPanel", between);
+
+        // 四档倍速共用一个横向 StackPanel，且时间码不在这个组里。
+        int speedOpen = deck.LastIndexOf("<StackPanel", rate1, StringComparison.Ordinal);
+        int speedClose = deck.IndexOf("</StackPanel>", rate8, StringComparison.Ordinal);
+        Assert.True(speedOpen >= 0 && speedClose > rate8, "找不到倍速按钮组");
+        var speedGroup = deck.Substring(speedOpen, speedClose - speedOpen);
+        foreach (var name in new[] { "CmpRate1Btn", "CmpRate2Btn", "CmpRate4Btn", "CmpRate8Btn" })
+        {
+            Assert.Contains($"x:Name=\"{name}\"", speedGroup);
+        }
+        Assert.DoesNotContain("CmpTime", speedGroup);
+
+        // 倍速组位于第 2 层右侧检视栏（Grid.Column="2"），与 ZoomSlider/LoopSegBtn 同栏。
+        var rightColumn = deck.Substring(deck.IndexOf("<!-- 右：", StringComparison.Ordinal));
+        Assert.Contains("CmpRate1Btn", rightColumn);
+        Assert.Contains("ZoomSlider", rightColumn);
+        Assert.Contains("ZoomResetBtn", rightColumn);
+        Assert.Contains("LoopSegBtn", rightColumn);
+        Assert.Contains("CmpStepBackBtn_Click", capsule);
+        Assert.Equal(4, Regex.Matches(deck, "Click=\"CmpRate_Click\"").Count);
+        foreach (var tag in new[] { "Tag=\"1\"", "Tag=\"0.5\"", "Tag=\"0.25\"", "Tag=\"0.125\"" })
+        {
+            Assert.Contains(tag, speedGroup);
+        }
+        foreach (var name in new[] { "CmpRate1Btn", "CmpRate2Btn", "CmpRate4Btn", "CmpRate8Btn" })
+        {
+            Assert.DoesNotContain(name, capsule);
+        }
     }
 
     // ---------- 小工具 ----------

@@ -8,21 +8,23 @@
     mc:Ignorable="d"
     Background="{StaticResource AppBgBrush}">
 
-    <!-- 整体留边 + 圆角卡片布局(用系统标题栏:窗口秒显,无黑屏;左上角图片在左导航顶部) -->
+    <!-- 通顶通底扁平工作台布局(用系统标题栏:窗口秒显,无黑屏;左上角图片在左导航顶部)
+         2026-12-16 视觉对齐专业版 Max:去外边距与圆角卡片,左导航通栏仅右侧 1px 轻分割线。 -->
     <!-- 【2026-11-12】整个窗口都收拖放:拖到侧栏、空白、任意页面位置都算"往当前页面添加文件"。
          以前只有视频页那块列表接拖放,拖到别处(尤其是图片页)完全没反应,用户以为软件坏了。 -->
-    <Grid x:Name="RootGrid" Margin="10" AllowDrop="True" DragOver="Root_DragOver" DragLeave="Root_DragLeave" Drop="Root_Drop">
+    <Grid x:Name="RootGrid" Margin="0" AllowDrop="True" DragOver="Root_DragOver" DragLeave="Root_DragLeave" Drop="Root_Drop"
+          AutomationProperties.HelpText="可直接把图片、音频或视频文件拖进窗口,软件会按文件类型进入对应功能页">
         <Grid.ColumnDefinitions>
             <!-- 左侧导航 -->
-            <ColumnDefinition Width="170"/>
+            <ColumnDefinition Width="180"/>
             <!-- 主工作区 -->
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- ============ 左侧导航栏(圆角卡片) ============ -->
-        <Border Grid.Column="0" Background="{StaticResource AppPanelBrush}"
-                BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                CornerRadius="12">
+        <!-- ============ 左侧导航栏(通顶通底，仅右侧 1px 轻分割线) ============ -->
+        <Border Grid.Column="0" Background="{StaticResource AppBgBrush}"
+                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,1,0"
+                CornerRadius="0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -33,35 +35,49 @@
                 <!-- 左上角:图标 + 软件名(图片用打包资源 ms-appx 加载,稳定)
                      整块可点 → 打开官方网站 alhpro.cn(用户 2026-09-16 要求)。
                      Background="Transparent" 是必需的:Panel 没背景时只有子元素本身能命中鼠标,
-                     「图标」与「软件名」之间那段 10px 间距会点不动 ⇒ 整块可点必须给透明背景。 -->
-                <StackPanel x:Name="NavLogo" Grid.Row="0" Orientation="Horizontal" Spacing="10"
-                            Margin="16,14,0,12" VerticalAlignment="Center"
+                     「图标」与「软件名」之间那段 12px 间距会点不动 ⇒ 整块可点必须给透明背景。
+                     【2026-12-08 用户反馈「左上角标识太小、看着奇怪」】图标 24→32、文字 20→26、
+                     间距 10→12;左栏 170→180,给放大后的标识留出右侧呼吸位(170 时右边缘只剩约 10px,会贴边)。 -->
+                <StackPanel x:Name="NavLogo" Grid.Row="0" Orientation="Horizontal" Spacing="12"
+                            Margin="18,16,0,14" VerticalAlignment="Center"
+                            MinHeight="44"
                             Background="Transparent"
                             Tapped="NavLogo_Tapped"
                             PointerEntered="NavLogo_PointerEntered"
                             PointerExited="NavLogo_PointerExited"
                             AutomationProperties.Name="ALH Pro 官网"
                             ToolTipService.ToolTip="点击访问 ALH Pro 官网(alhpro.cn)">
-                    <Image x:Name="NavLogoIcon" Width="24" Height="24" Stretch="Uniform"
+                    <Image x:Name="NavLogoIcon" Width="32" Height="32" Stretch="Uniform"
                            VerticalAlignment="Center" Source="ms-appx:///Assets/ALHPro_icon.png"/>
-                    <TextBlock Text="ALH Pro" FontSize="20" FontWeight="SemiBold"
-                               Foreground="#E8ECF2" VerticalAlignment="Center"/>
+                    <!-- 2026-12-08 深查：品牌名是固定标识，不跟随系统文本缩放放大；否则 125% 起
+                         32 图标 + 26px 文字会超出 180 栏。正文、按钮等仍正常跟随系统文本缩放。 -->
+                    <TextBlock Text="ALH Pro" FontSize="26" FontWeight="SemiBold"
+                               IsTextScaleFactorEnabled="False"
+                               Foreground="#EDF1F7" VerticalAlignment="Center"/>
                 </StackPanel>
 
                 <!-- 导航项(2026-09-23 用户要求:加图标 —— 「这样子就能很显眼的知道功能」)。
                      三条纪律,改这里之前先读:
-                      ① 图标字体一律用主题资源 `{ThemeResource SymbolThemeFontFamily}` —— 它内含
-                         "Segoe Fluent Icons, Segoe MDL2 Assets" 回退链。**绝不要写死 `Segoe Fluent Icons`**:
+                      ① 图标字体一律用主题资源 {ThemeResource SymbolThemeFontFamily} —— 它内含
+                         "Segoe Fluent Icons, Segoe MDL2 Assets" 回退链。不要写死 Segoe Fluent Icons:
                          那是 Win11 才有的字体,本软件最低支持 Win10 19041,写死会显示成方块。
                       ② 单色浅灰 #A6B1C2:不跟文字抢眼,但每个功能一眼认得出(用户选的就是单色,别再自作主张上彩色)。
-                      ③ `AutomationProperties.Name` 必须显式写:Content 从纯字符串变成 StackPanel 之后,
+                      ③ AutomationProperties.Name 必须显式写:Content 从纯字符串变成 StackPanel 之后,
                          UIA 的 Name 不再自动等于文字 ⇒ 不写就变成"无名按钮"(无障碍读屏 + 我们的 uia_drv
                          只读验证都会看不到它)。字形宽度用 Width=20 统一,保证 4 个标签左边缘对齐。
                          (2026-09-23:原来第 3 项那个已被删掉的功能页没了,只剩这 4 个功能页。) -->
                 <ListView x:Name="NavList" Grid.Row="1" SelectionChanged="NavList_SelectionChanged"
-                          Background="Transparent" BorderThickness="0">
+                          Background="Transparent" BorderThickness="0" Padding="4,0">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="CornerRadius" Value="6"/>
+                            <Setter Property="Margin" Value="4,2"/>
+                            <Setter Property="MinHeight" Value="40"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
                     <ListViewItem x:Name="NavUpscale" Tag="upscale" Padding="14,10"
-                                  AutomationProperties.Name="图片放大">
+                                  AutomationProperties.Name="图片放大"
+                                  ToolTipService.ToolTip="图片放大:把模糊、噪点多或分辨率低的图片放大并补细节">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8B9;"
                                       Width="20" FontSize="16" Foreground="#A6B1C2" VerticalAlignment="Center"/>
@@ -69,7 +85,8 @@
                         </StackPanel>
                     </ListViewItem>
                     <ListViewItem x:Name="NavCutout" Tag="cutout" Padding="14,10"
-                                  AutomationProperties.Name="图片抠图">
+                                  AutomationProperties.Name="图片抠图"
+                                  ToolTipService.ToolTip="图片抠图:自动识别主体,抠成透明背景,可批量处理">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8C6;"
                                       Width="20" FontSize="16" Foreground="#A6B1C2" VerticalAlignment="Center"/>
@@ -77,7 +94,8 @@
                         </StackPanel>
                     </ListViewItem>
                     <ListViewItem x:Name="NavVideo" Tag="video" Padding="14,10"
-                                  AutomationProperties.Name="视频处理">
+                                  AutomationProperties.Name="视频处理"
+                                  ToolTipService.ToolTip="视频处理:超分、补帧、增强与格式转换">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE714;"
                                       Width="20" FontSize="16" Foreground="#A6B1C2" VerticalAlignment="Center"/>
@@ -85,7 +103,8 @@
                         </StackPanel>
                     </ListViewItem>
                     <ListViewItem x:Name="NavAudio" Tag="audio" Padding="14,10"
-                                  AutomationProperties.Name="音频处理">
+                                  AutomationProperties.Name="音频处理"
+                                  ToolTipService.ToolTip="音频处理:升采样率、人声分离、降噪与格式转换">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8D6;"
                                       Width="20" FontSize="16" Foreground="#A6B1C2" VerticalAlignment="Center"/>
@@ -95,30 +114,36 @@
                 </ListView>
 
                 <!-- 底部署名 + 常用入口 + 关于
-                     【2026-09-23 用户明确要求:这一排**不要**图标】"我说的图标不是下面那里 删掉 是只有上面功能区"
-                     ⇒ 这 6 个入口恢复成纯文字按钮(与加图标之前逐字一致)。
-                     为什么不给它们图标:这一排是"跳转/设置类"入口,不是"功能",加图标会跟上面 5 个功能项
+                     【2026-09-23 用户明确要求:这一排不要图标】"我说的图标不是下面那里 删掉 是只有上面功能区"
+                     ⇒ 这 5 个入口恢复成纯文字按钮(与加图标之前逐字一致)。
+                     为什么不给它们图标:这一排是"跳转/设置类"入口,不是"功能",加图标会跟上面 4 个功能项
                      抢注意力、也让"哪几个才是这个软件能干的事"变模糊 —— 这是用户的取舍,别再自作主张加回来。 -->
-                <StackPanel Grid.Row="2" Padding="14,12" Spacing="6">
-                    <TextBlock Text="AlL.H" FontSize="16" FontWeight="SemiBold"
-                               Foreground="#E8ECF2"/>
+                <StackPanel Grid.Row="2" Padding="12,12" Spacing="6">
+                    <TextBlock Text="AlL.H" FontSize="15" FontWeight="SemiBold" Margin="4,0,0,2"
+                               Foreground="#9DA8B9"/>
                     <Button Content="赞助作者" Click="CoffeeCard_Click" HorizontalAlignment="Stretch"
-                            Padding="0,5" FontSize="11" Margin="0,2,0,0"
-                            ToolTipService.ToolTip="完全自愿:赞助作者"/>
+                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
+                            Background="Transparent" BorderThickness="0"
+                            ToolTipService.ToolTip="自愿赞助,支持作者持续更新;不影响软件任何功能"/>
                     <!-- 【2026-11-15 用户要求】「ALH Pro 社区」(爱发电)改成官方 Q 群入口:点开显示群二维码 + 群号;
                          「使用教程」整个板块下线(入口、教程页、教程文件、安装脚本里的引用一起删)。 -->
                     <Button Content="官方Q群" Click="Community_Click" HorizontalAlignment="Stretch"
-                            Padding="0,5" FontSize="11" Margin="0,2,0,0"
+                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
+                            Background="Transparent" BorderThickness="0"
                             ToolTipService.ToolTip="官方Q群 767832870:使用问题 / 功能建议 / 处理效果交流(点击显示二维码)"/>
                     <!-- 与左上角那块同一个目的地(都走 MainPage.xaml.cs 的 OpenWebsite → WebsiteUrl) -->
                     <Button Content="官方网站" Click="Website_Click" HorizontalAlignment="Stretch"
-                            Padding="0,5" FontSize="11" Margin="0,2,0,0"
+                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
+                            Background="Transparent" BorderThickness="0"
                             ToolTipService.ToolTip="ALH Pro 官方网站:下载最新版 / 更新公告 / 常见问题(alhpro.cn)"/>
                     <Button Content="设置" Click="Settings_Click" HorizontalAlignment="Stretch"
-                            Padding="0,5" FontSize="11" Margin="0,2,0,0"
-                            ToolTipService.ToolTip="设置:计算设备、诊断日志等"/>
+                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
+                            Background="Transparent" BorderThickness="0"
+                            ToolTipService.ToolTip="设置:默认页面、计算设备、安全渲染、诊断日志等"/>
                     <Button Content="关于" Click="About_Click" HorizontalAlignment="Stretch"
-                            Padding="0,5" FontSize="11" Margin="0,2,0,0"/>
+                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
+                            Background="Transparent" BorderThickness="0"
+                            ToolTipService.ToolTip="版本信息、更新日志、用户协议、隐私政策与开源致谢"/>
 
                     <!-- ============ 左栏底部「广告」动态区(作者 GitHub 投放,5 张卡本地 30s 轮播;可点/滑动切上下一张) ============ -->
                     <Border x:Name="AdCard" CornerRadius="10" Background="#14FFFFFF"
@@ -134,10 +159,11 @@
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <!-- 关闭按钮:独立占最顶部一行(不挤占标题/内容),靠右、半透明、极小;点后本次运行 2 小时不显示 -->
-                            <Button x:Name="AdCloseBtn" Grid.Row="0" Content="✕" FontSize="9" Padding="4,1"
+                            <Button x:Name="AdCloseBtn" Grid.Row="0" Content="✕" FontSize="10" Padding="6,2" MinHeight="22"
                                     MinWidth="0" HorizontalAlignment="Right"
                                     Background="Transparent" BorderThickness="0" Foreground="#88FFFFFF"
                                     Margin="0,0,0,1" Click="AdClose_Click"
+                                    AutomationProperties.Name="关闭广告卡片"
                                     ToolTipService.ToolTip="本次运行 2 小时内不再显示广告"/>
                             <!-- 内容:图(可选) + 标题 + 正文;文字 Wrap 强制换行显示完整 -->
                             <StackPanel Grid.Row="1" Spacing="5" Tapped="AdCardTapped">
@@ -164,13 +190,17 @@
                             <!-- 上一张/下一张:独立一行、卡片最底部、最小紧凑,不挡任何内容 -->
                             <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8"
                                         HorizontalAlignment="Center" Margin="0,6,0,0">
-                                <Button Content="◀" FontSize="9" Padding="7,1" MinWidth="0"
+                                <Button Content="◀" FontSize="10" Padding="6,2" MinHeight="22" MinWidth="0"
                                         Background="#1AFFFFFF" BorderThickness="0" Foreground="#AAFFFFFF"
-                                        CornerRadius="6" Click="AdPrev_Click" ToolTipService.ToolTip="上一张(点击或向左滑动)"/>
+                                        CornerRadius="6" Click="AdPrev_Click"
+                                        AutomationProperties.Name="上一张广告"
+                                        ToolTipService.ToolTip="上一张(点击或向左滑动)"/>
                                 <TextBlock Text="·" FontSize="9" Opacity="0.3" VerticalAlignment="Center"/>
-                                <Button Content="▶" FontSize="9" Padding="7,1" MinWidth="0"
+                                <Button Content="▶" FontSize="10" Padding="6,2" MinHeight="22" MinWidth="0"
                                         Background="#1AFFFFFF" BorderThickness="0" Foreground="#AAFFFFFF"
-                                        CornerRadius="6" Click="AdNext_Click" ToolTipService.ToolTip="下一张(点击或向左滑动)"/>
+                                        CornerRadius="6" Click="AdNext_Click"
+                                        AutomationProperties.Name="下一张广告"
+                                        ToolTipService.ToolTip="下一张(点击或向左滑动)"/>
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -179,7 +209,7 @@
         </Border>
 
         <!-- ============ 主工作区 ============ -->
-        <Grid Grid.Column="1" Margin="10,0,0,0">
+        <Grid Grid.Column="1">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
@@ -194,8 +224,8 @@
 
                 <!-- 新版本提示条:启动检查发现新版时出现(可点「去下载」或关闭) -->
                 <Border x:Name="UpdateBar" Grid.Row="0" Visibility="Collapsed"
-                        Background="#2EE8A33D" BorderBrush="#77E8A33D" BorderThickness="1"
-                        CornerRadius="8" Padding="12,8" Margin="0,0,0,10">
+                        Background="#1FF0B45A" BorderBrush="#66F0B45A" BorderThickness="1"
+                        CornerRadius="6" Padding="12,8" Margin="12,10,12,0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -221,10 +251,12 @@
                         <Button x:Name="UpdateBarGoBtn" Grid.Column="2" Content="GitHub下载" FontSize="12"
                                 Padding="14,4" Margin="0,0,8,0"
                                 Background="Transparent" BorderBrush="#55FFFFFF"
-                                Click="UpdateBarGo_Click"/>
+                                Click="UpdateBarGo_Click"
+                                ToolTipService.ToolTip="GitHub 下载:海外线路,打不开时可改用官网或网盘"/>
                         <Button x:Name="UpdateBarNetDiskBtn" Grid.Column="3" Content="网盘下载" FontSize="12"
                                 Padding="14,4" Margin="0,0,8,0" Click="UpdateBarNetDisk_Click"
-                                Background="Transparent" BorderBrush="#55FFFFFF"/>
+                                Background="Transparent" BorderBrush="#55FFFFFF"
+                                ToolTipService.ToolTip="网盘下载:国内访问更稳,适合 GitHub 打不开时"/>
                         <!-- 【2026-11-16 用户要求】更新提示条里也放入口:点开就是官方Q群二维码(与侧栏「官方Q群」同一个弹窗) -->
                         <Button x:Name="UpdateBarQqBtn" Grid.Column="4" Content="官方Q群" FontSize="12"
                                 Padding="14,4" Margin="0,0,8,0" Click="Community_Click"
@@ -232,17 +264,19 @@
                                 ToolTipService.ToolTip="官方Q群 767832870:手机 QQ 扫码加入"/>
                         <Button Grid.Column="5" Content="✕" FontSize="12" Padding="10,4"
                                 Background="Transparent" BorderThickness="0"
-                                Click="UpdateBarClose_Click"/>
+                                Click="UpdateBarClose_Click"
+                                AutomationProperties.Name="关闭更新提示"
+                                ToolTipService.ToolTip="关闭本次更新提示"/>
                     </Grid>
                 </Border>
 
                 <Grid x:Name="ContentRoot" Grid.Row="1"/>
             </Grid>
 
-            <!-- 底部状态栏:左侧常规状态,右侧休息提示 + 「跳过休息」按钮 + 最右侧作者提示(提前提示;随窗口宽度自动贴右) -->
-            <Border Grid.Row="1" Background="{StaticResource AppPanel2Brush}"
-                    BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                    CornerRadius="8" Margin="0,10,0,0" Padding="12,5">
+            <!-- 底部状态栏:贴底通栏细条，左侧常规状态，右侧休息提示 + 「跳过休息」按钮 + 最右侧作者提示 -->
+            <Border Grid.Row="1" Background="{StaticResource AppPanelBrush}"
+                    BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="0,1,0,0"
+                    CornerRadius="0" Margin="0" Padding="14,6">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
@@ -250,20 +284,21 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="StatusText" FontSize="11" Opacity="0.55" Text="就绪"
-                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="StatusText" FontSize="12" Opacity="0.78" Text="就绪"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     <TextBlock x:Name="RestHint" Grid.Column="1" FontSize="11"
                                FontWeight="SemiBold" Margin="16,0,0,0" Visibility="Collapsed"
-                               Foreground="#E8A33D" Text="休息中"
+                               Foreground="#F0B45A" Text="休息中"
                                ToolTipService.ToolTip="设备降温休息中"/>
                     <Button x:Name="SkipRestBtn" Grid.Column="2" Content="跳过休息"
                             Margin="10,0,0,0" Padding="16,4" FontSize="12"
                             Style="{StaticResource AccentButtonStyle}"
                             Visibility="Collapsed" Click="SkipRestBtn_Click"
+                            AutomationProperties.HelpText="休息倒计时中可用,立即继续处理"
                             ToolTipService.ToolTip="立即跳过本次休息,继续处理"/>
                     <!-- 作者提示:状态栏最右列(随窗口宽度贴右);从 GitHub hint/ 更新,每 30 秒换一条,可点跳转;常驻不可删除 -->
-                    <Border x:Name="TipStrip" Grid.Column="3" CornerRadius="8" Padding="10,5"
-                            Background="#2A10141C" BorderBrush="#33FFFFFF" BorderThickness="1"
+                    <Border x:Name="TipStrip" Grid.Column="3" CornerRadius="5" Padding="10,4"
+                            Background="{StaticResource AppPanel2Brush}" BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
                             Margin="10,0,0,0" VerticalAlignment="Center"
                             Visibility="Collapsed" Tapped="TipStrip_Tapped">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -279,13 +314,13 @@
 
         <!-- 启动自检遮罩:首次启动 / 版本更新后才显示;自检完成前遮挡主界面,避免用户在未完成设备适配时误操作 -->
         <Grid x:Name="SelfCheckOverlay" Grid.ColumnSpan="2"
-              Background="#CC0C1016" Visibility="Collapsed" IsHitTestVisible="True">
+              Background="#B0050608" Visibility="Collapsed" IsHitTestVisible="True">
             <Border Background="{StaticResource AppPanelBrush}" BorderBrush="{StaticResource AppBorderBrush}"
-                    BorderThickness="1" CornerRadius="14" Padding="36,28" MaxWidth="540" MaxHeight="560"
+                    BorderThickness="1" CornerRadius="8" Padding="32,26" MaxWidth="540" MaxHeight="560"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel Spacing="12" Width="470">
                     <TextBlock x:Name="SelfCheckTitle" Text="本机设备自检" FontSize="20" FontWeight="SemiBold"
-                               Foreground="#E8ECF2" HorizontalAlignment="Center"/>
+                               Foreground="#EDF1F7" HorizontalAlignment="Center"/>
                     <TextBlock x:Name="SelfCheckHint" FontSize="12" Opacity="0.7"
                                TextWrapping="Wrap" HorizontalAlignment="Center"
                                Text="正在检测本机计算环境,请稍候。"/>
@@ -301,20 +336,21 @@
                     </ScrollViewer>
                     <Button x:Name="SelfCheckOkBtn" Content="确定" Style="{StaticResource AccentButtonStyle}"
                             HorizontalAlignment="Center" MinWidth="120" Margin="0,10,0,0"
-                            Visibility="Collapsed" Click="SelfCheckOk_Click"/>
+                            Visibility="Collapsed" Click="SelfCheckOk_Click"
+                            ToolTipService.ToolTip="关闭自检报告并进入主界面"/>
                 </StackPanel>
             </Border>
         </Grid>
 
         <!-- 赞助作者 赞助提示遮罩 -->
         <Grid x:Name="SponsorOverlay" Grid.ColumnSpan="2"
-              Background="#D8000000" Visibility="Collapsed" IsHitTestVisible="True">
+              Background="#B0050608" Visibility="Collapsed" IsHitTestVisible="True">
             <Border Background="{StaticResource AppPanelBrush}" BorderBrush="{StaticResource AppBorderBrush}"
-                    BorderThickness="1" CornerRadius="14" Padding="40,32" MaxWidth="540"
+                    BorderThickness="1" CornerRadius="8" Padding="36,28" MaxWidth="540"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel Spacing="14">
                     <TextBlock Text="感谢使用 ALH Pro" FontSize="22" FontWeight="SemiBold"
-                               Foreground="#E8ECF2" TextAlignment="Center" HorizontalAlignment="Center"/>
+                               Foreground="#EDF1F7" TextAlignment="Center" HorizontalAlignment="Center"/>
                     <TextBlock Text="如果 ALH Pro 对你有帮助,欢迎赞助作者,支持作者持续更新与修复。"
                                FontSize="14" Opacity="0.92" TextWrapping="Wrap" TextAlignment="Center"
                                HorizontalAlignment="Center"/>
@@ -323,8 +359,10 @@
                                HorizontalAlignment="Center"/>
                     <StackPanel Orientation="Horizontal" Spacing="14" HorizontalAlignment="Center" Margin="0,8,0,0">
                         <Button Content="赞助作者" Style="{StaticResource AccentButtonStyle}" Padding="18,7"
-                                Click="SponsorCoffee_Click"/>
-                        <Button Content="暂时不了" Padding="18,7" Click="SponsorClose_Click"/>
+                                Click="SponsorCoffee_Click"
+                                ToolTipService.ToolTip="打开赞助方式(完全自愿,不影响任何功能)"/>
+                        <Button Content="暂时不了" Padding="18,7" Click="SponsorClose_Click"
+                                ToolTipService.ToolTip="关闭提示,稍后再提醒"/>
                     </StackPanel>
                 </StackPanel>
             </Border>

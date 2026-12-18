@@ -1098,21 +1098,22 @@ namespace ALHPro
             try
             {
                 var tb = window.AppWindow.TitleBar;
-                var bg = Windows.UI.Color.FromArgb(255, 20, 22, 27);      // #14161B
-                var btnBg = Windows.UI.Color.FromArgb(255, 20, 22, 27);
-                var fg = Windows.UI.Color.FromArgb(255, 232, 236, 242);   // #E8ECF2
+                var bg = Windows.UI.Color.FromArgb(255, 7, 8, 10);        // #07080A(与 AppBg 零色差)
+                var btnBg = Windows.UI.Color.FromArgb(255, 7, 8, 10);
+                var fg = Windows.UI.Color.FromArgb(255, 237, 241, 247);   // #EDF1F7
+                var inactiveFg = Windows.UI.Color.FromArgb(255, 157, 168, 185);   // #9DA8B9(协调深黑)
                 tb.BackgroundColor = bg;
                 tb.ForegroundColor = fg;
                 tb.InactiveBackgroundColor = bg;
-                tb.InactiveForegroundColor = fg;
+                tb.InactiveForegroundColor = inactiveFg;
                 tb.ButtonBackgroundColor = btnBg;
                 tb.ButtonForegroundColor = fg;
-                tb.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 45, 48, 58);
+                tb.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 22, 26, 35);      // #161A23
                 tb.ButtonHoverForegroundColor = fg;
-                tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 52, 55, 66);
+                tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 31, 36, 48);    // #1F2430
                 tb.ButtonPressedForegroundColor = fg;
                 tb.ButtonInactiveBackgroundColor = btnBg;
-                tb.ButtonInactiveForegroundColor = Windows.UI.Color.FromArgb(255, 180, 186, 198);
+                tb.ButtonInactiveForegroundColor = inactiveFg;
                 // 关键:强制深色主题(系统默认主题可能是浅色 → 最小化/快照动画期间系统用浅色标题栏→ 顶部变白)
                 // PreferredTheme=Dark 告诉系统"这是深色应用",最小化动画也用深色标题栏。
                 try { window.AppWindow.TitleBar.PreferredTheme = Microsoft.UI.Windowing.TitleBarTheme.Dark; } catch { }

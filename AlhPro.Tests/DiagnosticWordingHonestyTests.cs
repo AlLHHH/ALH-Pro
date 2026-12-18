@@ -210,7 +210,7 @@ public class DiagnosticWordingHonestyTests
         string cutout = CodeOnly(Block(src, "public static bool CheckCutoutModel(out string missing)",
             "public static string SummaryText(bool ok, string missing)"));
         Assert.Contains("FindCutoutModel(\"isnet-general-use.onnx\") is null", cutout);
-        Assert.Contains("rembg 抠图模型包", cutout);
+        Assert.Contains("缺失请重新运行完整版安装包覆盖安装修复", cutout);
         // 文本拼装:纯函数(无文件系统探测)+ 打印缺项
         string summary = Block(src, "public static string SummaryText(bool ok, string missing)",
             "public static (bool EnginesOk, string EnginesLine, bool CutoutOk, string CutoutLine) ReportSummary(");
@@ -255,7 +255,7 @@ public class DiagnosticWordingHonestyTests
     /// 【两侧同源】可执行的那一半在反射探针 `_t54\probe`(直接跑已编译的 ALHPro.dll):
     /// `ProfileFor(4, 7.9, 8, gpu:true)` 必须是 **Low**(不是 UltraLow)、
     /// `DeviceHintText(noGpu:false, Low, …)` 必须是**空串**(不再有任何"无 GPU/将用 CPU"的话)、
-    /// `ReportSummary(true, "", false, "rembg 抠图模型包…")` 的引擎行必须是 **"齐全"**。
+    /// `ReportSummary(true, "", false, "抠图模型(覆盖安装修复)…")` 的引擎行必须是 **"齐全"**。
     /// 这条红了 = 案例表或"两件事分开说"的口径被改掉了(那时探针也要同步复核)。</summary>
     [Fact]
     public void The_1050ti_case_is_documented_in_the_source_and_stays_consistent()

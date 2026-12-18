@@ -373,14 +373,14 @@ public class NcnnProbeSessionLedgerTests
         Assert.Contains("var skippedBySession = new System.Collections.Generic.List<string>();", mp);
         // ② 两种文案:只有"真的会探"才说正在实测;全被跳过时说清"不再重复实测"
         Assert.Contains("if (willProbe.Count > 0)", mp);
-        Assert.Contains("正在实测 ncnn 引擎({string.Join(\"/\", willProbe)},诊断包,最长约 90 秒)", mp);
+        Assert.Contains("正在检测显卡兼容性，结果会写入诊断包，最长约 90 秒", mp);
         Assert.Contains("本会话已试过这几个引擎(未测通)", mp);
         // ③ 老那句"无条件宣称在实测"必须绝迹
         Assert.DoesNotContain("StatusText.Text = \"正在实测 ncnn 引擎(诊断包,最长约 90 秒)…\";", mp);
         // ③b 【t62 L2】顺序断言:先问台账 → 再写状态栏 → 最后才真探测
         //     (t61 复核的 L2:光有"两种文案"还不够,顺序被调换就会又变成"先宣称再判断")
         int qIdx = mp.IndexOf("ALHPro.EngineService.WouldSkipProbeThisSession(eng, probeGpu)", StringComparison.Ordinal);
-        int claimIdx = mp.IndexOf("StatusText.Text = $\"正在实测", StringComparison.Ordinal);
+        int claimIdx = mp.IndexOf("StatusText.Text = \"正在检测显卡兼容性", StringComparison.Ordinal);
         int claimGuardIdx = mp.IndexOf("if (willProbe.Count == 0)", StringComparison.Ordinal);
         int probeLoopIdx = mp.IndexOf("if (willProbe.Count > 0)", StringComparison.Ordinal);
         Assert.True(qIdx > 0, "必须能找到台账查询");

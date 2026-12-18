@@ -16,6 +16,23 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
 using Windows.Storage.Pickers;
+using AlhPro.Core;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.Foundation;
+using Windows.Media;
+using Windows.Media.Playback;
+using Windows.System;
+using Windows.UI;
 
 namespace ALHPro.Views;
 
@@ -295,6 +312,333 @@ public sealed class VideoItem : System.ComponentModel.INotifyPropertyChanged
 
 public sealed partial class VideoView : UserControl
 {
+    private bool _enginesOk = true;
+    private string _enginesMissing = "";
+    private double _effStart;
+    private double _effLen = 3.0;
+    private double _effDuration;
+    private double _effRealLen;
+    private double _effTimelineSpan = 30.0;
+    private bool _effTooShort;
+    private bool _effBusy;
+    private bool _zmOn;
+    private bool _zmWant;
+    private string? _zmWantPath;
+    private Rect? _baseClipPrev;
+    private static bool _seamAppliedOnce;
+    private static bool _seamFromFileUsed;
+    private double _zmScale = 1.0;
+    private double _zmCx = 0.5;
+    private double _zmCy = 0.5;
+    private string? _zmLoadedPath;
+    private bool _zmDragging;
+    private double _zmDragX;
+    private double _zmDragY;
+    private double _zmOrigCx;
+    private double _zmOrigCy;
+    private bool _zoomUiSync;
+    private int _zoomPixW;
+    private int _zoomPixH;
+    private double _zoomZ = 1.0;
+    private bool _keepZoomOnce;
+    private bool _zoomPanning;
+    private uint _zoomPanPointerId;
+    private double _zoomPanDragX;
+    private double _zoomPanDragY;
+    private double _zoomPanStartH;
+    private double _zoomPanStartV;
+    private double _zoomScale = 1.0;
+    private double _zoomPanX;
+    private double _zoomPanY;
+    private double _splitterContentX = double.NaN;
+    private int _zoomPct;
+    private bool _panDragging;
+    private double _panStartX;
+    private double _panStartY;
+    private double _panOrigX;
+    private double _panOrigY;
+    private bool _viewSyncing;
+    private bool _effHasResult;
+    private string? _effForPath;
+    private string _muteStateKey = "";
+    private bool _loopSeg = true;
+    private long _cmpLastWrapAt;
+    private long _bothLastWrapAt;
+    private long _splitLastWrapAt;
+    private long _bothRestartAt;
+    private long _splitUiTick;
+    private long _cmpWatchdogUiTick;
+    private bool _bothWrapArmed = true;
+    private double _bothLastLRel = -1.0;
+    private double _bothLastRRel = -1.0;
+    private bool _splitWrapArmed = true;
+    private double _splitLastBRel = -1.0;
+    private bool _cmpWrapArmed = true;
+    private double _cmpLastEffRel = -1.0;
+    private double _cmpLastSrcRel = -1.0;
+    private bool _effDirty;
+    private DispatcherTimer? _autoPreviewTimer;
+    private readonly AlhPro.Core.SeekCoalescer _seeks = new AlhPro.Core.SeekCoalescer(110L, 900L);
+
+    /// <summary>预览入口统一门槛：非忙碌、素材不短于 2.5 秒、有效片段不短于 1.99 秒。</summary>
+    private bool CanRunPreview => !_effBusy && !_effTooShort && _effRealLen >= 1.99;
+
+    /// <summary>预览覆盖层是否真的可见且宿主页面已加载（避免隐藏/离页后后台自动预览、起播或出声）。</summary>
+    private bool IsPreviewOverlayActive
+    {
+        get
+        {
+            try
+            {
+                return VideoPreviewOverlay != null
+                    && VideoPreviewOverlay.Visibility == Visibility.Visible
+                    && IsLoaded
+                    && !IsHiddenByAncestor(VideoPreviewOverlay);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _seekTimer;
+    private bool _cmpSeekDrag;
+    private bool _splitHandleDrag;
+    private long _bothUiTick;
+    private bool _cmpSeekHooked;
+    private long _playReqAt;
+    private int _seekEvtCount;
+    private int _seekDoCount;
+    private bool _compareMode;
+    private double _compareSplit = 0.5;
+    private long _splitDragTick;
+    private bool _dividerDrag;
+    private bool _compareSyncOn;
+    private bool _cmpSeekSync;
+    private long _cmpUiTick;
+    private long _splitterTouchTick;
+    private RectangleGeometry? _playerClip;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmpWatchdog;
+    private long _maskAlignAt;
+    private int _maskAlignTries;
+    private bool _maskAlignBusy;
+    private CancellationTokenSource? _effCts;
+    private string? _effOutPath;
+    private string? _effStarted;
+    private string? _effLoadedPath;
+    private bool _effAutoPlay;
+    private const int ViewOriginal = 0;
+    private const int ViewEffect = 1;
+    private const int ViewBoth = 2;
+    private const int ViewSplit = 3;
+    private string? _cmpClipPath;
+    private bool _cmpClipReady;
+    private int _cmpClipW;
+    private int _cmpClipH;
+    private int _resNativeW;
+    private int _resNativeH;
+    private string _resNativeLogged = "";
+    private string? _cmpSplitPath;
+    private bool _cmpSplitReady;
+    private double _cmpSplitBaked = 0.5;
+    private string? _cmpSegPath;
+    private double _cmpSegOffset;
+    private int _cmpSplitW;
+    private int _cmpSplitH;
+    private int _cmpLoadedW;
+    private int _cmpLoadedH;
+    private bool _cmpSingle;
+    private bool _cmpClipRendering;
+    private int _cmpClipPct;
+    private long _cmpClipGen;
+    private CancellationTokenSource? _cmpCts;
+    private double _cmpPendingSeek;
+    private bool _cmpPendingPlay;
+    private bool _cmpBuildDeferred;
+    private bool _userToggledPlayAfterResult;
+    private long _effGen;
+    private readonly object _cmpBakeLock = new object();
+    private int _cmpBakePendingPct = -1;
+    private readonly Dictionary<int, string> _cmpSplitCache = new Dictionary<int, string>();
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmpSplitDebounce;
+    private double _cmpRate = 1.0;
+    private bool _previewMuted = true;
+    private long _syncLogAt;
+    private int _syncRateWrites;
+    private double _syncDriftMax;
+    private long _cmpPosEvents;
+    private bool _cmpSyncBranchEntered;
+    private string _cmpSyncAction = "未触发";
+    private double _cmpLastClipPos;
+    private bool _cmpLastClipPlaying;
+    private bool _cmpLastClipAtEnd;
+    private long _groundLogAt;
+    private long _cmpPosLastAt;
+    private long _rateWrites;
+    private long _bothSyncLogAt;
+    private long _bothAlignAt;
+    private long _splitClipLogAt;
+    private long _cmpAlignAt;
+    private double _driftBoost;
+    private int _ptlDrag;
+    private readonly List<Image> _tlThumbImgs = new List<Image>();
+    private int _tlThumbToken;
+    private DispatcherTimer? _cmpTimer;
+    private bool _cmpUserPlaying = true;
+    private long _cmpWrapAt;
+    private long _cmpStopAt;
+    private long _cmpRestartAt;
+    private int _cmpStoppedTicks;
+    private bool _cmpSegPlayedToEnd;
+    private long _rateSkip;
+    private MediaPlayer? _origMpCache;
+    private MediaPlaybackSession? _origSessionCache;
+    private MediaPlayer? _cmpPosMpCache;
+    private bool _origHalfLeft;
+    private string _cmpSrcSpec = "";
+    private string _cmpOutSpec = "";
+    private Microsoft.UI.Dispatching.DispatcherQueue? _uiQueue;
+    private int _lastViewMode;
+    private ulong _lastWheelTs;
+    private double _cmpDriftBoost;
+    private string? _effOrigClipPath;
+    private bool _instantPairActive;
+    private bool _hasPendingResume;
+    private double _pendingResumeRelSec;
+    private bool _pendingResumePlaying = true;
+    private long _bothSyncSuppressUntil;
+    private double _prevDragGrabOffsetSec;
+    private double _prevDragFixedEndSec;
+    private long _lastPrevScrubSeekAt;
+    private long _origSegLastWrapAt;
+    private bool _barOnOriginal;
+    private MediaPlaybackSession? _barSession;
+    private MediaPlayer? _barMpCache;
+    private TypedEventHandler<MediaPlaybackSession, object>? _barPosHandler;
+    private TypedEventHandler<MediaPlaybackSession, object>? _barStateHandler;
+    private TypedEventHandler<MediaPlayer, object>? _barOpenedHandler;
+    private bool _barSyncOn;
+    private TypedEventHandler<MediaPlayer, object>? _effOpenedHandler;
+    private TypedEventHandler<MediaPlaybackSession, object>? _cmpPosHandler;
+    private TypedEventHandler<MediaPlaybackSession, object>? _cmpStateHandler;
+    private MediaPlayerElement? _srcPlayer;
+    private MediaPlayerElement? _resPlayer;
+    private Grid? _srcHost;
+    private Grid? _resHost;
+    private string? _srcLoadedPath;
+    private string? _resLoadedPath;
+    private long _viewGen;
+    private long _lastRefHealAt;
+    private long _playT0;
+    private long _playT1;
+    private long _playT2;
+    private bool _playWatch;
+    private string _playTag = "";
+    private EventHandler<object>? _frameTick;
+    private readonly double[] _framePos0 = new double[4];
+    private long _frameWatchDeadline;
+    private bool _frameLogged;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmpBarTimer;
+    private bool _maskSplitActive;
+    private double _maskPad;
+    private double _maskVw;
+    private double _maskVh;
+    private string _maskGeoLogged = "";
+    private string? _previewLoadedPath;
+    private bool _maskSplitPlaying;
+    private string? _maskOnPath;
+    private MediaTimelineController? _tlCtrl;
+    private long _psHintTick;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _previewBusyTimer;
+    private double _panX;
+    private double _panY;
+    private bool _zoomApplyQueued;
+    private bool _bothMode;
+    private bool _bothSyncScroll;
+    private bool _bothPanning;
+    private uint _bothPanPointerId;
+    private double _bothPanDragX;
+    private double _bothPanDragY;
+    private double _bothPanStartH;
+    private double _bothPanStartV;
+    private DispatcherTimer? _bothTimer;
+    private bool _bothWheelHooked;
+    private bool _bothSizeHooked;
+    private string _bothSrcL = "";
+    private string _bothSrcR = "";
+    private bool _bothUserPlaying;
+    private string _bothLogOnce = "";
+    private bool _splitMode;
+    private double _splitRatio = 0.5;
+    private bool _splitDragging;
+    private DispatcherTimer? _splitTimer;
+    private bool _splitUserPlaying;
+    private string _splitSrcL = "";
+    private string _splitSrcR = "";
+    private long _spaceToggleAt;
+    private bool _twoFileBoth;
+    private bool _twoFileWant;
+    private string? _twoFileSrc;
+    private string? _twoFileProc;
+    private double _splitFramePadX;
+    private double _splitFrameVw;
+    private RectangleGeometry? _splitClipTop;
+    private RectangleGeometry? _splitClipBottom;
+    private bool _splitFrameWaitBusy;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _previewCtrlTimer;
+    private double _trimStart;
+    private double _trimEnd;
+    private double _duration;
+    private int _trimDrag;
+    private bool _dupOpen;
+    private int _previewViewMode = 2;
+
+
+    private const int TimelineThumbCount = 12;
+    private bool UseSelectedRangeBar => !_trimMode && !_effHasResult && string.IsNullOrEmpty(_effOutPath) && _effRealLen > 0.2;
+    private bool HasAlignedOrigClip => !string.IsNullOrEmpty(_effOrigClipPath) && File.Exists(_effOrigClipPath);
+    private double EffectiveOrigStart => HasAlignedOrigClip ? 0.0 : _effStart;
+    private string EffectiveOrigSourcePath => HasAlignedOrigClip ? _effOrigClipPath! : (_previewItem?.Path ?? "");
+    private Grid? SplitOverlay;
+    private Microsoft.UI.Xaml.Shapes.Rectangle? SplitLine;
+    private Border? SplitGrip;
+
+    private bool TlActive
+    {
+        get
+        {
+            if (_tlCtrl != null && !_cmpSingle)
+            {
+                if (_previewViewMode == 3 && _compareMode)
+                {
+                    if (_cmpSegPath == null)
+                    {
+                        return _maskSplitActive;
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private static void QuietWarn(string tag, Exception ex)
+    {
+        try { AppLogger.Warn(tag + ": " + (ex?.Message ?? "")); } catch { }
+    }
+
+    private static Microsoft.UI.Xaml.Media.Brush? AppBrush(string key, DependencyObject? _ = null)
+    {
+        try
+        {
+            if (Application.Current.Resources.TryGetValue(key, out object? o) && o is Microsoft.UI.Xaml.Media.Brush b) return b;
+        }
+        catch { }
+        return null;
+    }
+
+    private bool _foldReady;
+    private static readonly bool TestKeepBar = Environment.GetEnvironmentVariable("ALH_TEST_KEEP_BAR") == "1";
     private readonly ObservableCollection<VideoItem> _videos = new();
     private bool _backupEngineApproved;   // 本次任务:用户已同意走备用引擎(ONNX,慢 20~60 倍)
     private bool _dupRefreshRun;   // 进入页面自动重估(防重复:每次页面实例只跑一次)
@@ -343,6 +687,9 @@ public sealed partial class VideoView : UserControl
     private CancellationTokenSource? _cts;
     private string? _customOutDir;
     private bool _suppressEvents;
+    // 2026-12-08 深查：左栏下拉滚轮锁的“仍打开”记账（多个下拉依次打开时只有全部关闭才恢复外层滚动）。
+    private readonly System.Collections.Generic.HashSet<Microsoft.UI.Xaml.Controls.ComboBox> _scrollLockOpenCombos = new();
+    private bool _comboScrollLockHooked;
     private bool _settingsLoaded;   // LoadSettings 完成后才允许保存(防构造/加载期的 -1 值污染 video-settings.json)
     // 【启动进程退出修复 · 2026-09-14】XAML 解析是否已完成(解析期 = InitializeComponent() 还没返回)。
     //   InitializeComponent() 是**同步**加载 XBF:逐个元素创建 + 赋初值。只要元素在 XAML 里带了初值
@@ -410,6 +757,8 @@ public sealed partial class VideoView : UserControl
         // (预估只在"拖入列表"时触发,重启后旧项不重算 → 徽标空白;这里统一补上,后台串行,不卡界面)
         this.Loaded += async (_, _) =>
         {
+            // 【2026-12-08 深查】左栏内所有下拉共用一套滚轮锁(不止统一超分框)。
+            try { HookComboScrollLock(VideoLeftScroll); } catch { }
             // 【2026-09-23】到这一刻控件才真的在可视树里 ⇒ 允许写日志框,并把之前缓冲的行补齐。
             // 必须放在**最前面**(下面有 `if (_dupRefreshRun) return;` 的提前返回路径)。
             _uiLogReady = true;
@@ -435,6 +784,26 @@ public sealed partial class VideoView : UserControl
             catch { }
             await TestSeamOpenVideoAsync();   // 【测试缝】没设 ALH_TEST_VIDEO 时**立即返回、零副作用**(见方法注释)
         };
+        // 【A5 · 切页自动停播】换到其它功能页时本页会被移出可视树：预览还开着就先隐藏/关停，
+        // 释放四个播放器源并取消预览任务，避免后台继续解码、出声或留下打不开的死画面。
+        this.Unloaded += (_, _) =>
+        {
+            try
+            {
+                // 【P1-2】离页/卸载时无论预览层是否还显示，都必须先停掉自动预览定时器并取消在飞的预览任务；
+                // 原实现先判 overlay 是否可见再提前 return，导致 1.3s 后仍在后台启动完整预览编码/起播。
+                try { _autoPreviewTimer?.Stop(); } catch { }
+                try { _effCts?.Cancel(); } catch { }
+                if (VideoPreviewOverlay?.Visibility != Visibility.Visible) return;
+                VideoPreviewOverlay.Visibility = Visibility.Collapsed;   // 先藏：即使清理中途异常也不留死画面
+                PreviewClose_Click(this, new RoutedEventArgs());
+                AppLogger.Info("视频页离开:预览已关停并释放四个播放器源");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Info("视频页离开:预览清理失败(已忽略) " + ex.Message);
+            }
+        };
         // 日志区滚轮只滚日志(含 handledEventsToo:ScrollViewer 内部已处理也拦得到);
         // 滚到顶/底也吃掉滚轮,不带动外层页面滚动(用户习惯:鼠标在日志里滚动时"只滚日志")
         VideoLogScroll.AddHandler(Microsoft.UI.Xaml.UIElement.PointerWheelChangedEvent,
@@ -452,6 +821,7 @@ public sealed partial class VideoView : UserControl
                 e.Handled = true;
             }),
             handledEventsToo: true);
+        // 新版监视器：滚轮缩放由 XAML 的 ZoomScroll_PointerWheelChanged / ZoomPane_PointerWheelChanged 直接接管。
         VideoList.ItemsSource = _videos;
         // Del 快捷键:全局(框选后焦点不在 VideoGridHost 内也能删;限定 ScopeOwner 会导致
         // 框选释放后 Del 失效)。排除输入框焦点(避免删文本时误删列表项)。
@@ -462,6 +832,7 @@ public sealed partial class VideoView : UserControl
         var delAcc = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Delete };
         delAcc.Invoked += (_, e) =>
         {
+            if (VideoPreviewOverlay?.Visibility == Visibility.Visible) { e.Handled = true; return; }
             if (IsTextInputFocused()) { e.Handled = false; return; }
             if (VideoList.SelectedItems.Count > 0)
             {
@@ -518,6 +889,45 @@ public sealed partial class VideoView : UserControl
         DenoiseToggle.Unchecked += (_, _) => SetDenoiseUi(false);
         SetDenoiseUi(DenoiseToggle.IsChecked == true);
         // 档位默认值已在 LoadSettings() **之前**设过(见那里的说明与踩坑记录);这里只刷新那行说明。
+        // Item 28 Lane D：6 大模块勾选折叠 / 展开（FoldAnimator；首屏 instant 零闪烁）。
+        try
+        {
+            FoldAnimator.Attach(UpscaleOptionsPanel);
+            FoldAnimator.Attach(DenoiseOptionsPanel);
+            FoldAnimator.Attach(PostOptionsPanel);
+            FoldAnimator.Attach(InterpOptionsPanel);
+            FoldAnimator.Attach(DedupOptionsPanel);
+            FoldAnimator.Attach(SceneOptionsPanel);
+            bool anyPost = SharpenSlider.Value > 0 || ClaritySlider.Value > 0 || UsmSlider.Value > 0
+                || DetailSlider.Value > 0 || PostEdgeSlider.Value > 0;
+            _suppressEvents = true;
+            try { if (PostAdjustToggle != null) PostAdjustToggle.IsChecked = anyPost; }
+            finally { _suppressEvents = false; }
+            SyncFoldPanels(instant: true);
+            _foldReady = true;
+        }
+        catch (Exception exFold)
+        {
+            try { AppLogger.Warn("视频页折叠面板初始化失败:" + exFold.Message); } catch { }
+        }
+    }
+
+    /// <summary>Item 28 Lane D：6 大模块「勾选即折叠展开」统一同步（走公共 FoldAnimator）。</summary>
+    private void SyncFoldPanels(bool instant = false)
+    {
+        try
+        {
+            FoldAnimator.SetOpen(UpscaleOptionsPanel, UpscaleToggle?.IsChecked == true, instant);
+            FoldAnimator.SetOpen(DenoiseOptionsPanel, DenoiseToggle?.IsChecked == true, instant);
+            FoldAnimator.SetOpen(PostOptionsPanel, PostAdjustToggle?.IsChecked == true, instant);
+            FoldAnimator.SetOpen(InterpOptionsPanel, InterpToggle?.IsChecked == true, instant);
+            FoldAnimator.SetOpen(DedupOptionsPanel, DedupCheck?.IsChecked == true, instant);
+            FoldAnimator.SetOpen(SceneOptionsPanel, InterpToggle?.IsChecked == true && SceneCheck?.IsChecked == true, instant);
+        }
+        catch (Exception ex)
+        {
+            try { AppLogger.Warn("视频页折叠同步失败:" + ex.Message); } catch { }
+        }
     }
 
     /// <summary>「降噪强度」当前档位 = <see cref="AlhPro.Core.DenoiseStrengthOrder"/> 的序号
@@ -682,7 +1092,7 @@ public sealed partial class VideoView : UserControl
                 && EngineService.TryGetNcnnVerdict("realesrgan", AppSettings.GpuIndex) == false)
             {
                 // 【2026-09-25】原来这里写"建议改用 waifu2x";视频页已移除它(且另一支 Real-CUGAN 也是
-                // ncnn-Vulkan,同卡大概率同样不可用)⇒ 如实说"会自动改用 ONNX 稳定引擎"。
+                // 官方 GPU 引擎,同卡大概率同样不可用)⇒ 如实说"会自动改用 ONNX 稳定引擎"。
                 compatMsg = $"⚠ 本机实测「{EngineService.EngineLabel("realesrgan")}」无法用 GPU 加速,处理时会自动改用 ONNX 稳定引擎(兼容性更好)";
             }
             // 补帧那 4 支非 v4 老模型(动漫/高清/超高清/经典兼容)已下架 ⇒ 它们的"ncnn 不可用"提示条件恒不成立,整段已删。
@@ -851,48 +1261,32 @@ public sealed partial class VideoView : UserControl
 
     private void Combo_Changed(object sender, Microsoft.UI.Xaml.Controls.SelectionChangedEventArgs e)
     {
-        if (!_suppressEvents)
+        if (!_suppressEvents && ReferenceEquals(sender, InterpModelCombo))
         {
-            if (ReferenceEquals(sender, VideoEsrganModelCombo))
+            if (ALHPro.ProFeatureGate.IsProItem(InterpModelCombo.SelectedItem))
             {
-                if (ALHPro.ProFeatureGate.IsProItem(VideoEsrganModelCombo.SelectedItem))
+                string name = ALHPro.ProFeatureGate.ExtractProDisplayName(InterpModelCombo.SelectedItem, "专业版补帧模型");
+                _suppressEvents = true;
+                try
                 {
-                    string name = ALHPro.ProFeatureGate.ExtractProDisplayName(VideoEsrganModelCombo.SelectedItem, "专业版视频超分模型");
-                    _suppressEvents = true;
-                    try
-                    {
-                        int back = (_lastFreeVideoModelIdx >= 0 && _lastFreeVideoModelIdx < VideoEsrganModelCombo.Items.Count
-                                    && !ALHPro.ProFeatureGate.IsProItem(VideoEsrganModelCombo.Items[_lastFreeVideoModelIdx]))
-                            ? _lastFreeVideoModelIdx : 0;
-                        VideoEsrganModelCombo.SelectedIndex = back;
-                    }
-                    finally { _suppressEvents = false; }
-                    _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该视频超分模型仅在 ALH Pro 专业版中内置与调优。");
-                    return;
+                    int back = (_lastFreeInterpModelIdx >= 0 && _lastFreeInterpModelIdx <= 2
+                                && _lastFreeInterpModelIdx < InterpModelCombo.Items.Count
+                                && !ALHPro.ProFeatureGate.IsProItem(InterpModelCombo.Items[_lastFreeInterpModelIdx]))
+                        ? _lastFreeInterpModelIdx : 0;
+                    InterpModelCombo.SelectedIndex = back;
                 }
-                if (VideoEsrganModelCombo.SelectedIndex >= 0) _lastFreeVideoModelIdx = VideoEsrganModelCombo.SelectedIndex;
+                finally { _suppressEvents = false; }
+                ReleaseComboScrollLock(sender);   // 弹窗前先放锁：ContentDialog 抢焦点时 DropDownClosed 可能延后
+                ModelTooltipMirror.Apply(InterpModelCombo);
+                // 立即回滚、不触发 OnOptionChanged/不写任何设置；弹窗异常由统一包装兜底记日志。
+                _ = ShowInterpProDialogSafeAsync(name);
+                return;
             }
-            else if (ReferenceEquals(sender, InterpModelCombo))
-            {
-                if (ALHPro.ProFeatureGate.IsProItem(InterpModelCombo.SelectedItem))
-                {
-                    string name = ALHPro.ProFeatureGate.ExtractProDisplayName(InterpModelCombo.SelectedItem, "专业版补帧模型");
-                    _suppressEvents = true;
-                    try
-                    {
-                        int back = (_lastFreeInterpModelIdx >= 0 && _lastFreeInterpModelIdx < InterpModelCombo.Items.Count
-                                    && !ALHPro.ProFeatureGate.IsProItem(InterpModelCombo.Items[_lastFreeInterpModelIdx]))
-                            ? _lastFreeInterpModelIdx : 0;
-                        InterpModelCombo.SelectedIndex = back;
-                    }
-                    finally { _suppressEvents = false; }
-                    _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该补帧模型仅在 ALH Pro 专业版中内置与调优。");
-                    return;
-                }
-                if (InterpModelCombo.SelectedIndex >= 0) _lastFreeInterpModelIdx = InterpModelCombo.SelectedIndex;
-            }
+            if (InterpModelCombo.SelectedIndex >= 0) _lastFreeInterpModelIdx = InterpModelCombo.SelectedIndex;
         }
         if (!_syncingScaleModel) SyncScaleAndAnime4k(sender);
+        ModelTooltipMirror.Apply(VideoEsrganModelCombo);
+        ModelTooltipMirror.Apply(InterpModelCombo);
         // 【Rev9 · 2026-09-21 修】锁定/解锁会改模型下拉的选中项(插入临时项、恢复原选择)——
         // 那**不是**"用户换了模型",不许触发"推荐边缘增强":否则切一下 1x 就会把用户的后处理参数改掉
         // (真机验证时实测「边缘增强」被从 0 改成 86 ✗)。_syncingScaleModel 在联动期间为 true,正好当守卫。
@@ -908,10 +1302,22 @@ public sealed partial class VideoView : UserControl
         OnOptionChanged();
     }
 
+    /// <summary>点击补帧专业版占位项时的统一引导（try/catch + AppLogger.Warn，绝不写设置）。</summary>
+    private async Task ShowInterpProDialogSafeAsync(string name)
+    {
+        try
+        {
+            await ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该补帧模型仅在 ALH Pro 专业版中内置与调优。");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("打开补帧专业版模型提示失败: " + ex.Message);
+        }
+    }
+
     private bool _syncingScaleModel;
     /// <summary>【金标专业版 · 2026-12-06】用户上一次选中的**免费**视频超分模型序号。
     /// 免费版下拉末尾有专业版占位项(pro:),用户点到它们时立即还原到这里 —— 不落盘、不改状态。</summary>
-    private int _lastFreeVideoModelIdx = 0;
     /// <summary>【金标专业版 · 2026-12-06】用户上一次选中的**免费**补帧模型序号(同上)。</summary>
     private int _lastFreeInterpModelIdx = 0;
     /// <summary>用户上一次在"放大档(2x/3x/4x/自定义)"里选的模型序号 —— 从 1x 切回来时恢复它。</summary>
@@ -982,10 +1388,11 @@ public sealed partial class VideoView : UserControl
             string tag = (it.Tag as string) ?? "";
             if (ALHPro.ProFeatureGate.IsProTag(tag))
             {
-                bool showPro = !is1x;
-                it.Visibility = showPro ? Visibility.Visible : Visibility.Collapsed;
-                it.IsEnabled = showPro;
-                it.Opacity = showPro ? 1.0 : 0.35;
+                // 【金标专业版 · 2026-12-06】专业版占位项不参与 1x/放大档的可用性计算:
+                //   保持可见可点(点击由 Combo_Changed 拦下并弹窗引导),绝不当成 1x 项误隐藏。
+                it.Visibility = Visibility.Visible;
+                it.IsEnabled = true;
+                it.Opacity = 1.0;
                 continue;
             }
             bool is1xEntry = AlhPro.Core.Upscale1x.Is1xEntry(tag);
@@ -1141,6 +1548,7 @@ public sealed partial class VideoView : UserControl
         UpdateOptions();
         UpdateAnimeFpsHint();   // 动漫档位变化 → 刷新"内容帧率≈X fps"提示
         UpdateVideoModelVisibility();   // 引擎切换 → 显示/隐藏对应引擎的模型下拉
+        if (_foldReady) SyncFoldPanels();
         ScheduleSave();   // 参数记忆:变化后防抖写盘
     }
 
@@ -1208,24 +1616,49 @@ public sealed partial class VideoView : UserControl
             UnifiedVideoModelCombo.Items.Clear();
             // 分组一：通用
             UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateGroupHeader("通用"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · general-x4v3（快）", "free:0:1", "官方通用模型，速度快、显存占用低，适合长视频"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · wdn-x4v3（快）", "free:0:2", "官方通用模型，带去噪训练，细节保留略多"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · x4plus（慢）", "free:0:4", "官方高画质通用模型，细节强但速度较慢"));
-            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · Nomos8kSC", "4xNomos8kSC"));
-            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-C3", "4xLSDIRCompactC3"));
-            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-R3", "4xLSDIRCompactR3"));
-            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · BSRGAN", "4xBSRGAN"));
-            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · RealPLKSR", "4xNomosWebPhotoRealPLKSR"));
-            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · SPAN", "4xNomosUni_span_multijpg"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · general-x4v3（快）", "free:0:1",
+                "通用 · general-x4v3（快）\n效果：通用轻量模型，速度快、显存占用低，适合长视频。\n性能：1080p 约 0.46 秒/帧。\n权重 4x。"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · wdn-x4v3（快）", "free:0:2",
+                "通用 · wdn-x4v3（快）\n效果：官方通用模型，带去噪训练，细节保留略多。\n性能：与 general-x4v3 同档。\n权重 4x。"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("通用 · x4plus（慢）", "free:0:4",
+                "通用 · x4plus（慢）\n效果：官方高画质通用模型，细节强但速度较慢。\n性能：1080p 约 15.9 秒/帧。\n权重 4x。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · Nomos8kSC（慢）", "4xNomos8kSC",
+                "通用 · Nomos8kSC（慢）\n效果：通用高细节恢复，观感接近通用 · x4plus，权重体积约两倍。\n实现：RRDBNet / Nomos8k，官方 GPU 引擎。\n性能：1080p 约 13.5 秒/帧，仅适合图片或短片段。\n模型大小：66.8 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-C3（快）", "4xLSDIRCompactC3",
+                "通用 · LSDIR-C3（快）\n效果：轻量快速，明显增强纹理与细节；速度与 general-x4v3 同档。\n实现：LSDIR Compact C3，官方 GPU 引擎。\n性能：1080p 约 0.33 秒/帧。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-R3（快）", "4xLSDIRCompactR3",
+                "通用 · LSDIR-R3（快）\n效果：与 LSDIR-C3 同族，纹理取向更稳，速度同档。\n实现：LSDIR Compact R3，官方 GPU 引擎。\n性能：1080p 约 0.55 秒/帧。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-CR3（快）", "4xLSDIRCompactCR3",
+                "通用 · LSDIR-CR3（快）\n效果：C3 与 R3 的折中，额外能扛一点噪点。\n实现：LSDIR Compact CR3，官方 GPU 引擎。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-N3（快）", "4xLSDIRCompactN",
+                "通用 · LSDIR-N3（快）\n效果：给干净的高质量源用，不处理压缩块与噪点，纹理最自然；源带压缩痕迹时换 CR3。\n实现：LSDIR Compact N3，官方 GPU 引擎。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR-v2（快）", "4xLSDIRCompactv2",
+                "通用 · LSDIR-v2（快）\n效果：比初代细节稍多，取向接近 R3。\n实现：LSDIR Compact v2，官方 GPU 引擎。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · LSDIR 原版（快）", "4xLSDIRCompact",
+                "通用 · LSDIR 原版（快）\n效果：本组里最保守的一支，细节最少但最不容易出怪纹。\n实现：LSDIR Compact 原版，官方 GPU 引擎。\n性能：快速档，耗时随源分辨率变化。\n模型大小：2.49 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · BSRGAN（慢）", "4xBSRGAN",
+                "通用 · BSRGAN（慢）\n效果：与通用 · x4plus 同架构，对模糊、噪声、压缩等退化源更宽容；上游唯一带人像标签的档。\n来源：BSRGAN / KAIR 权重（Apache-2.0 / MIT）。\n性能：1080p 约 15.4 秒/帧。\n模型大小：33.4 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · RealPLKSR（慢）", "4xNomosWebPhotoRealPLKSR",
+                "通用 · RealPLKSR（慢）\n效果：实拍人像与自然照片的细节和保真在本表内 PSNR 最高，耗时比 x4plus 快约 2.5 倍。\n来源：RealPLKSR / Nomos-v2（Apache-2.0 和 CC BY 4.0）。\n性能：1080p 约 6.1 秒/帧。\n模型大小：16.6 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("通用 · SPAN（快）", "4xNomosUni_span_multijpg",
+                "通用 · SPAN（快）\n效果：通用快速档，训练覆盖 JPEG 压缩与轻度退化，适合已被压缩过的网络源。\n运行：使用稳定引擎。\n性能：1080p 约 0.54 秒/帧。\n模型大小：1.7 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
 
             // 分组二：动漫
             UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateGroupHeader("动漫"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · animevideov3（快）", "free:0:0", "官方动漫视频模型，速度快，适合动漫长视频"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · x4plus-anime（中）", "free:0:3", "官方动漫插画模型，线条与色块干净"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 保守（中）", "free:1:0", "Real-CUGAN 动漫超分保守档，线条干净并保留纹理"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 不降噪（快）", "free:1:1", "Real-CUGAN 动漫超分无降噪档，适合干净高码率片源"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 强降噪（慢）", "free:1:2", "Real-CUGAN 动漫超分强降噪档，适合老片源强去噪"));
-            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Anime4K 修复（快）", "free:0:5", "开源着色器 1x 原分辨率线条修复，不放大"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · animevideov3（快）", "free:0:0",
+                "动漫 · animevideov3（快）\n效果：官方动漫视频模型，本表最快的一档，适合动漫长视频。\n性能：1080p 约 0.26~0.30 秒/帧。\n模型大小：4.0 MB。\n权重 2x / 3x / 4x。"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · x4plus-anime（慢）", "free:0:3",
+                "动漫 · x4plus-anime（慢）\n效果：官方动漫插画模型，线条与平涂色块边缘最干净，适合静态图。\n性能：1080p 约 3.85 秒/帧。\n模型大小：9.0 MB。\n权重 4x。"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 保守（中）", "free:1:0",
+                "动漫 · Real-CUGAN 保守（中）\n效果：保留原纹理为主，线条锐利、噪点压制强，适合干净或轻压缩动漫源。\n性能：1080p 2x 约 1.65 秒/帧。\n模型大小：25.4 MB。\n权重 2x / 3x / 4x。"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 不降噪（快）", "free:1:1",
+                "动漫 · Real-CUGAN 不降噪（快）\n效果：线条锐利但不降噪，源里的噪点与压缩块会一起被放大。\n性能：与保守档同档，1080p 约 1.63~1.74 秒/帧。\n模型大小：25.4 MB。\n权重 2x / 3x / 4x。"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Real-CUGAN 强降噪（慢）", "free:1:2",
+                "动漫 · Real-CUGAN 强降噪（慢）\n效果：噪点与压缩块压制最彻底，代价是部分纹理会被一起抹掉。\n性能：1080p 2x 约 1.61~1.65 秒/帧。\n模型大小：25.4 MB。\n权重 2x / 3x / 4x。"));
+            UnifiedVideoModelCombo.Items.Add(MakeFreeUnifiedVideoItem("动漫 · Anime4K 修复（快）", "free:0:5",
+                "动漫 · Anime4K 修复（快）\n效果：开源着色器，在原分辨率上做线条修复与锐化，不放大。\n性能：全部模型中最快；需要可用 Vulkan 显卡。\n着色器（无权重）。"));
+            UnifiedVideoModelCombo.Items.Add(ALHPro.ProFeatureGate.CreateProComboItem("动漫 · HFA2k（快）", "4xHFA2k",
+                "动漫 · HFA2k（快）\n效果：动漫线条与色块边缘最锐利，平涂区域也不会被抹平；文字与界面截图会被抹花，这类素材别选。\n实现：稳定引擎专用权重，固定走稳定引擎，装载约一秒。\n模型大小：67.1 MB。\n权重 4x。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
         }
         finally { _syncingUnifiedVideo = false; }
     }
@@ -1272,6 +1705,7 @@ public sealed partial class VideoView : UserControl
             }
         }
         finally { _syncingUnifiedVideo = false; }
+        ModelTooltipMirror.Apply(UnifiedVideoModelCombo);   // 收起态悬停：直接显示当前模型的完整说明
     }
 
     private void UnifiedVideoModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1284,6 +1718,7 @@ public sealed partial class VideoView : UserControl
         {
             string name = ALHPro.ProFeatureGate.ExtractProDisplayName(it, "专业版视频超分模型");
             SyncUnifiedVideoModelSelection();
+            ReleaseComboScrollLock(sender);   // 弹窗前先放锁：ContentDialog 抢焦点时 DropDownClosed 可能延后
             _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot, name, "该视频超分模型仅在 ALH Pro 专业版中内置与调优。");
             return;
         }
@@ -1312,6 +1747,76 @@ public sealed partial class VideoView : UserControl
                 finally { _syncingUnifiedVideo = false; }
             }
         }
+        ModelTooltipMirror.Apply(UnifiedVideoModelCombo);
+    }
+
+    // 【2026-12-08 滚轮防振】下拉展开期间锁住左栏纵向滚动:弹层自己的 ScrollViewer 滚到底后,
+    // 滚轮事件会继续传给外层左栏 ScrollViewer;左栏一滚,下拉框与弹层跟着移动,视觉上就是抖动/振动。
+    // 关闭路径(选择某项、Esc、点外面)都会走 DropDownClosed;页面卸载时 Unloaded 再兜底恢复一次,
+    // 避免左栏永久不能滚。这里只动 VerticalScrollMode,不碰弹层内部滚动,也不影响选择逻辑。
+    // 【2026-12-08 深查】原来只锁 UnifiedVideoModelCombo;同栏补帧/去重/码率等下拉一样会把滚轮传给外层。
+    // 现在给左栏内所有 ComboBox 挂同一组事件,并用“仍打开的下拉集合”记账:
+    //   · 先开 A 再开 B 时,A 的关闭不会把 B 的锁提前放掉;
+    //   · 只有全部关闭/卸载后才恢复 Auto,避免第二个下拉未防护或左栏被永久锁死。
+    private void HookComboScrollLock(Microsoft.UI.Xaml.Controls.ScrollViewer? root)
+    {
+        if (root == null || _comboScrollLockHooked) return;
+        _comboScrollLockHooked = true;
+        foreach (var cb in FindVisualChildren<Microsoft.UI.Xaml.Controls.ComboBox>(root))
+        {
+            cb.DropDownOpened += ComboScrollLock_Opened;
+            cb.DropDownClosed += ComboScrollLock_Closed;
+            cb.Unloaded += ComboScrollLock_Unloaded;
+        }
+    }
+
+    private static System.Collections.Generic.IEnumerable<T> FindVisualChildren<T>(
+        Microsoft.UI.Xaml.DependencyObject root) where T : Microsoft.UI.Xaml.DependencyObject
+    {
+        int n = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T hit) yield return hit;
+            foreach (var sub in FindVisualChildren<T>(child)) yield return sub;
+        }
+    }
+
+    private void ComboScrollLock_Opened(object? sender, object e)
+    {
+        if (sender is Microsoft.UI.Xaml.Controls.ComboBox cb) _scrollLockOpenCombos.Add(cb);
+        if (VideoLeftScroll != null) VideoLeftScroll.VerticalScrollMode = ScrollMode.Disabled;
+    }
+
+    private void ComboScrollLock_Closed(object? sender, object e)
+    {
+        if (sender is Microsoft.UI.Xaml.Controls.ComboBox cb) _scrollLockOpenCombos.Remove(cb);
+        if (_scrollLockOpenCombos.Count == 0) RestoreVideoLeftScroll();
+    }
+
+    private void ComboScrollLock_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Microsoft.UI.Xaml.Controls.ComboBox cb) _scrollLockOpenCombos.Remove(cb);
+        if (_scrollLockOpenCombos.Count == 0) RestoreVideoLeftScroll();
+    }
+
+    /// <summary>金色专业版项会弹 ContentDialog;弹窗抢焦点时 DropDownClosed 可能延后/漏发。弹窗前主动释放该下拉的锁。</summary>
+    private void ReleaseComboScrollLock(object? combo)
+    {
+        if (combo is Microsoft.UI.Xaml.Controls.ComboBox cb) _scrollLockOpenCombos.Remove(cb);
+        if (_scrollLockOpenCombos.Count == 0) RestoreVideoLeftScroll();
+    }
+
+    private void UnifiedVideoModelCombo_DropDownOpened(object sender, object e) => ComboScrollLock_Opened(sender, e);
+
+    private void UnifiedVideoModelCombo_DropDownClosed(object sender, object e) => ComboScrollLock_Closed(sender, e);
+
+    private void UnifiedVideoModelCombo_Unloaded(object sender, RoutedEventArgs e) => ComboScrollLock_Unloaded(sender, e);
+
+    private void RestoreVideoLeftScroll()
+    {
+        if (VideoLeftScroll == null) return;
+        VideoLeftScroll.VerticalScrollMode = ScrollMode.Auto;
     }
 
     /// <summary>动漫去重档位 → 内容帧率提示:内容帧率 = 输入帧率 ÷ 拍N(31:0→2, 3, 2.5, 1.6, 4)。</summary>
@@ -1532,7 +2037,12 @@ public sealed partial class VideoView : UserControl
         // 连带 Core 登记、XAML 三项与这段接线一并删除。历史见 VideoModelOrder Rev12 与 git 历史。
         if (EsrganModelHint != null)
         {
-            if (scaleIdx == 0)
+            if (!up)
+            {
+                // 关闭超分后不再显示“1x/4x 正在生效”的口吻；相关控件已置灰，这里明确说明不生效。
+                EsrganModelHint.Text = "超分已关闭：模型与倍率设置暂不生效。";
+            }
+            else if (scaleIdx == 0)
             {
                 // 【一行 · 用户:"提示太长了 导致界面被下移"】这段在切倍率时会实时替换,写得越长下面被顶得越多
                 //   ⇒ 只留一句;完整说明在那一项自己的悬停提示里(见 XAML)。
@@ -1554,7 +2064,15 @@ public sealed partial class VideoView : UserControl
                 EsrganModelHint.Text = "该模型只有 4x 权重:选 2x/3x 会按 4x 超分后再缩回(画面不变形,耗时与 4x 相同)";
                 // (提示行始终可见,只换文字,见 XAML)
             }
-            else EsrganModelHint.Text = "";   // 行永远占位(见 XAML 注释):藏起来会让下面的控件上下跳
+            else EsrganModelHint.Text = "悬停可查看模型说明；金色项需专业版";   // 普通模型也有内容:正文单行,完整文案见悬停
+            // 【2026-12-08 补验收】三种文案都可能超过栏宽 ⇒ 正文 NoWrap + 字符省略只占一行;
+            //   悬停挂当前完整文案,窄栏或系统字号放大时也能看到 1x 回退 / 4x 权重耗时这些关键说明。
+            ToolTipService.SetToolTip(EsrganModelHint, new TextBlock
+            {
+                Text = EsrganModelHint.Text,
+                TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+                MaxWidth = 440,
+            });
         }
         if (x4plusModel)
         {
@@ -1580,14 +2098,14 @@ public sealed partial class VideoView : UserControl
         if (!v4Model && (AlhPro.Core.InterpScaleMap.NeedsV4Model(InterpScaleRadios.SelectedIndex)
                          || InterpScaleRadios.SelectedIndex == TargetFpsScaleIndex))
             InterpScaleRadios.SelectedIndex = 0;
-        // 补帧模型提示:随所选模型更新,说明推荐 / 其它模型的问题(选 v4.13 提示推荐,选其它提示局限)
+        // 根据当前补帧模型显示选择建议（金色项=专业版）。
         {
             string hint = InterpModelCombo.SelectedIndex switch
             {
-                0 => "推荐:通用画质 v4.13(最新,支持任意帧数精确补齐,最稳).",
-                1 => "通用画质 v4.6:与 v4.13 同架构、功能一样,效果/稳定性略逊;留作 v4.13 出问题时的备用.",
-                2 => "通用画质再新 v4.26:实测三支里最快(1080p 79~92 ms/输出帧),功能同 v4.13.",
-                _ => "请选择补帧模型(下拉现在是 v4.13 / v4.6 / v4.26 三支).",
+                0 => "推荐 v4.13，支持指定帧率；金色项需专业版。",
+                1 => "v4.13 运行异常时，可改用同架构的 v4.6；金色项需专业版。",
+                2 => "v4.26 支持指定帧率，速度与 v4.13 接近；金色项需专业版。",
+                _ => "请选择补帧模型；金色项需专业版。",
             };
             InterpModelHint.Text = hint;
         }
@@ -1715,8 +2233,8 @@ public sealed partial class VideoView : UserControl
         // 整块按用户要求删除 —— 连提示一起清掉,免得界面上还留着"果冻修复"字样。
         var fast = FastModeCheck.IsChecked == true;
         FastModeHint.Text = fast
-            ? "已启用:GPU 硬解拆帧、tile 减半、单批、帧批减半+批后释放内存、硬编合帧;去重/转场/后处理/码率/格式均不受影响"
-            : "给配置差的电脑用的:GPU 硬解拆帧、tile 减半(显存约降 4 倍)、单批处理防爆显存、帧批减半+批后释放内存、硬编合帧;去重/转场/后处理/码率/格式均不受影响";
+            ? "已启用：降低显存占用，防止爆显存；画质与功能基本不受影响"
+            : "降低显存占用，防止爆显存；画质与功能基本不受影响";
 
         // 选择去重模式时自动把内置预设同步到手滑条(方便切到手动后继续微调);只在模式切换时生效
         if (dedup && dedupModel != _lastDedupModel)
@@ -1751,7 +2269,9 @@ public sealed partial class VideoView : UserControl
             && double.TryParse(InputFpsBox.Text, NumberStyles.Float, inv, out var f) && f > 0 ? f : 0;
         var m = AlhPro.Core.InterpScaleMap.Multiplier(CurrentScaleIndex());
         var extras = new System.Collections.Generic.List<string>();
-        if (dedup) extras.Add($"去重({DedupModelCombo.SelectedItem})");
+        if (dedup)
+            extras.Add(DedupModelCombo.SelectedItem is ComboBoxItem selectedDedupMode
+                ? $"去重（{selectedDedupMode.Content}）" : "去重");
         if (scene) extras.Add("转场识别");
         var extra = extras.Count > 0 ? " · " + string.Join(" · ", extras) : "";
         if (interp && inFps > 0)
@@ -2803,17 +3323,22 @@ public sealed partial class VideoView : UserControl
         if (d.VideoDenoiseStrong is >= 0 and <= 3) SetDenoiseStrengthIndex(d.VideoDenoiseStrong);
         if (d.DenoiseKind is >= 0 and <= 2 && DenoiseKindCombo != null) DenoiseKindCombo.SelectedIndex = d.DenoiseKind;
         InterpToggle.IsChecked = d.Interp;
-        if (d.Model is >= 0 && d.Model < InterpModelCombo.Items.Count) InterpModelCombo.SelectedIndex = d.Model;
+        // 0~2=免费 RIFE 模型；3 起为专业版占位项，老设置/旧预设即使写了 3+ 也绝不真正选中。
+        if (d.Model is >= 0 and <= 2 && d.Model < InterpModelCombo.Items.Count) InterpModelCombo.SelectedIndex = d.Model;
         // 恢复超分模型(Real-ESRGAN 的模型下拉,越界回退 0)。
         // 【2026-09-25】waifu2x 的模型下拉已随引擎项删除 ⇒ 它的 `UpWaifu2xModel` 字段不再被读取
         // (字段留在设置模型里只为兼容旧 JSON,程序内不再用它)。
         if (VideoEsrganModelCombo.Items.Count > 0 && d.UpEsrganModel is >= 0 && d.UpEsrganModel < VideoEsrganModelCombo.Items.Count)
             VideoEsrganModelCombo.SelectedIndex = d.UpEsrganModel;
-        // 【2026-09-24】Real-CUGAN 的模型下拉同样按序号恢复;越界(或老文件没这个字段)落到 0 = 保守档。
-        if (VideoRealcuganModelCombo != null && VideoRealcuganModelCombo.Items.Count > 0
-            && d.RealCuganModel is >= 0 && d.RealCuganModel < VideoRealcuganModelCombo.Items.Count)
-            VideoRealcuganModelCombo.SelectedIndex = d.RealCuganModel;
         else VideoEsrganModelCombo.SelectedIndex = 0;
+        // 【2026-09-24】Real-CUGAN 的模型下拉同样按序号恢复;越界(或老文件没这个字段)落到 0 = 保守档。
+        if (VideoRealcuganModelCombo is { } cuganCombo)
+            cuganCombo.SelectedIndex = d.RealCuganModel >= 0 && d.RealCuganModel < cuganCombo.Items.Count
+                ? d.RealCuganModel : 0;
+        // 旧设置的补帧序号若指向专业版占位项，回到免费默认模型。
+        if (ALHPro.ProFeatureGate.IsProItem(InterpModelCombo.SelectedItem)) InterpModelCombo.SelectedIndex = 0;
+        // 恢复期抑制事件，手动记录最后选中的免费补帧模型。
+        if (InterpModelCombo.SelectedIndex >= 0) _lastFreeInterpModelIdx = InterpModelCombo.SelectedIndex;
         // 【顺序有讲究:必须先落 `_lastScaleIndex`,再动下拉选中项】
         // 若这里直接 `InterpScaleRadios.SelectedIndex = d.InterpScale`,紧接着 `SetTargetFpsSelection` 把选中项
         // 切到「指定帧率」(6),而 `UpdateOptions()` 里那句"记下用户选的真实倍率(选中 6 时不覆盖)"就变成
@@ -2889,6 +3414,7 @@ public sealed partial class VideoView : UserControl
             OutFileBox.Text = d.OutDir;
             _customOutDir = d.OutDir;
         }
+        if (_foldReady) SyncFoldPanels(instant: true);
     }
 
     // ---------- 参数预设 UI 逻辑 ----------
@@ -3734,6 +4260,8 @@ public sealed partial class VideoView : UserControl
     /// 观感上无差别:滚到底只是"下一帧"完成,人眼看不出。</summary>
     private void ScrollLogToBottomDeferred()
     {
+        // 【P2-3】日志面板折叠时根本不入队 ChangeView，避免隐藏控件的布局/滚动开销。
+        if (LogPanelHidden(VideoLogPanel)) return;
         try
         {
             App.UiBreadcrumb = "日志滚动到底(延迟执行)";
@@ -3754,6 +4282,11 @@ public sealed partial class VideoView : UserControl
     {
         try
         {
+            if (LogPanelHidden(VideoLogPanel))
+            {
+                lock (_pendingLogLines) { _pendingLogLines.Clear(); }
+                return;
+            }
             List<string> pending;
             lock (_pendingLogLines)
             {
@@ -3792,6 +4325,8 @@ public sealed partial class VideoView : UserControl
         // 之后,崩完界面不再更新、用户只看到"停住"。日志文件已经落了盘(上面那行),界面刷不动就少刷一次,
         // 绝不能让它把正在跑的任务拖死。
         if (SuppressUiLogUpdates) return;   // 布局循环已检出:界面日志停刷(文件日志上面已落盘)
+        // 【P2-3】日志面板恒为 Collapsed：直接短路隐藏 TextBlock 的拼接/赋值/滚动入队，只保留上面的文件日志。
+        if (LogPanelHidden(VideoLogPanel)) return;
         try
         {
             App.UiBreadcrumb = "日志行追加(界面文本框)";
@@ -4375,7 +4910,7 @@ public sealed partial class VideoView : UserControl
         if (e.Key == Windows.System.VirtualKey.Delete)
         {
             e.Handled = true;
-            if (VideoList.SelectedItems.Count > 0)
+            if (VideoPreviewOverlay?.Visibility != Visibility.Visible && VideoList.SelectedItems.Count > 0)
                 RemoveVideo_Click(sender, e);   // 删除规则统一由 RemoveVideo_Click 判定(灰项随时可删,其余处理中需暂停)
         }
     }
@@ -4603,13 +5138,14 @@ private async Task RemoveVideo_ClickImpl(object sender, RoutedEventArgs e)
     /// <summary>【2026-11-16】ncnn 探测连试 3 次仍不可用时问用户:取消,还是用备用引擎(ONNX)继续。
     /// 为什么要问:备用引擎实测慢 20~60 倍(同卡 ncnn 0.1~0.3 秒/帧 vs ONNX 3~11 秒/帧),
     /// 静默切过去等于让用户白等几小时才发现。默认按钮放在「取消」上,回车不会误切慢路。</summary>
-    private Task<bool> AskBackupEngineAsync(string what, string reason)
+    private Task<bool> AskBackupEngineAsync(string what, string reason, CancellationToken previewToken)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!DispatcherQueue.TryEnqueue(async () =>
         {
             try
             {
+                previewToken.ThrowIfCancellationRequested();
                 var dialog = new ContentDialog
                 {
                     Title = what,
@@ -4622,10 +5158,22 @@ private async Task RemoveVideo_ClickImpl(object sender, RoutedEventArgs e)
                     DefaultButton = ContentDialogButton.Close,
                     XamlRoot = XamlRoot,
                 };
-                var (shown, result) = await ALHPro.SafeDialog.TryShowAsync(dialog, "备用引擎");
+                using var cancellation = previewToken.Register(() =>
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (ALHPro.SafeDialog.IsOpen && dialog.IsLoaded)
+                            dialog.Hide();
+                    }));
+                var (shown, result) = await ALHPro.SafeDialog.TryShowAsync(dialog, "备用引擎",
+                    cancellationToken: previewToken);
+                previewToken.ThrowIfCancellationRequested();
                 // 没弹出来不算"用户点了取消"(见 DialogSafetyTests 的口径):按「用备用引擎继续」处理,
                 // 不因为界面问题把整批任务静默中止;真实选择有 shown 记录进日志。
                 tcs.TrySetResult(!shown || result == ContentDialogResult.Primary);
+            }
+            catch (OperationCanceledException) when (previewToken.IsCancellationRequested)
+            {
+                tcs.TrySetCanceled(previewToken);
             }
             catch (Exception ex)
             {
@@ -5095,6201 +5643,11840 @@ private async Task VideoList_ItemClickImpl(object sender, ItemClickEventArgs e)
     };
 
     /// <summary>两页共用的外壳:素材名/信息、装载原片、复位版式与视图。</summary>
-    private void ShowOverlayShell(VideoItem item)
-    {
-        _previewItem = item;
-        PreviewName.Text = item.Name;
-        if (PreviewMeta != null) PreviewMeta.Text = string.IsNullOrWhiteSpace(item.BaseInfo) ? "" : item.BaseInfo;
-        // 【倒装】进哪个页面,就把源文件装进**那个页面用的那条播放器**:
-        //   · 裁剪页 → PreviewPlayer(旧元素,一刀不改);
-        //   · 预览页 → CmpPlayerTop(单视图专用;替换原来的 PreviewPlayer,于是切视角不必再重装)
-        if (_trimMode)
-        {
-            PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(item.Path));
-            _previewLoadedPath = item.Path;
-            RecacheMediaRefs("裁剪页装原片后");   // 【2026-09-23】装片会创建/替换 MediaPlayer ⇒ 缓存引用必须重抓
-        }
-        else
-        {
-            CmpPlayerTop.Source = MediaSource.CreateFromUri(new Uri(item.Path));
-            _srcLoadedPath = item.Path;
-        }
-        // 四个画面主机先按"看原片"摆好(随后 ApplyPreviewView 会按真实视图再定一次稿)
-        try
-        {
-            if (PreviewPlayerHost != null) PreviewPlayerHost.Visibility = _trimMode ? Visibility.Visible : Visibility.Collapsed;
-            if (CmpPlayerHostTop != null) CmpPlayerHostTop.Visibility = _trimMode ? Visibility.Collapsed : Visibility.Visible;
-            if (CmpPlayerHostBottom != null) CmpPlayerHostBottom.Visibility = Visibility.Collapsed;
-            if (EffectPlayerHost != null) EffectPlayerHost.Visibility = Visibility.Collapsed;
-        }
-        catch { }
-        ResetZoom();                       // 重新进页面:画面从 100% 起(滚轮放大过才需要「还原」)
-        _compareMode = false;
-        _cmpSingle = false;   // 重新进页面:先按"没有对比片"处理(真要对比会在合好后再切过去)
-        _twoFileWant = false;   // 【2026-09-27】两文件形态(左右对比)的"要不要"也一起复位:这条壳不经过 ApplyPreviewView,
-                                // 留着旧值会把裁剪页/单视图也摆成左右两半(几何泄漏,用户要求 5)✗→✔
-        _dividerDrag = false;
-        VideoPreviewOverlay.Visibility = Visibility.Visible;   // 先显示,再算裁切(否则 ActualWidth=0 算不出来)
-        try { if (VideoLogScroll != null) VideoLogScroll.Visibility = Visibility.Visible; } catch { }   // 【2026-09-19 用户要求恢复】预览页也显示左下角日志(原来按旧要求隐藏)
-        ApplyPlayerClip();   // 显式整幅裁切(不能置 null:视频面上不生效,会留下上次对比的半幅裁切)
-        if (CompareSplitter != null) CompareSplitter.Visibility = Visibility.Collapsed;
-        SetCompareSync(false);
-        if (PreviewViewRadios != null) PreviewViewRadios.SelectedIndex = 0;
-        _lastViewMode = ViewOriginal;   // 重新进页面:时间线从"看原片"起算
-        HookSeekSliderPointer();        // 进度条的"拖动中/松手"探测(不逐像素发 seek 的关键)
-        try { PreviewPlayer.AreTransportControlsEnabled = false; } catch { }   // 预览/裁剪页统一用自绘播放条(自带条见 HideBuiltInTransportControls)
-        try { PreviewPlayer.TransportControls.Visibility = Visibility.Collapsed; } catch { }
-        try { EffectPlayer.AreTransportControlsEnabled = false; } catch { }
-        try { EffectPlayer.TransportControls.Visibility = Visibility.Collapsed; } catch { }
-        _previewCtrlTimer?.Stop();
-        // 重复帧预览:显示已有的(预估/分析)结果,未分析则提示
-        DupSummaryText.Text = string.IsNullOrEmpty(item.DupSummary) ? "(点「分析重复帧」看精细分布)" : item.DupSummary;
-        RenderDupStrip(item);
-        // 【2026-10-15 · "预览页会启动即退出/无响应退出"反馈】进页面时留一行现场(分辨率/显存/已装载播放器数)。
-        // 目的只有一个:万一真出问题,日志里能说清"当时是什么负载",不必再靠猜。不改任何行为。
-        try
-        {
-            JankWatchStop(false);   // 进页面即复位"卡顿计量"(上一页残留的观察作废)
-            Crumb((_trimMode ? "裁剪页" : "视频预览页") + " · 进入:" + item.Name);
-            int loaded = 0;
-            foreach (var el in new[] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom })
-            {
-                try { if (el?.Source != null) loaded++; } catch { }
-            }
-            AppLogger.Info($"[预览] 进入{(_trimMode ? "裁剪" : "预览")}页:{item.Name} · {item.BaseInfo} · " +
-                $"显存 {SafeRender.TotalVramGB:0.#}GB(空闲 {SafeRender.FreeVramText}) · 已装载播放器 {loaded}/4 · 视图=看原片");
-            // 【2026-10-15 · "预览卡"定位的第一事实】源素材是什么编码 —— 预览**播放**走 Media Foundation
-            // (系统解码器),与处理路径那套自带 ffmpeg 的 d3d11va 硬解**完全是两条路**;HEVC/AV1/VP9 这类
-            // 编码没装系统扩展时会静默软解(4K 软解必卡)。探测在后台线程跑(ffprobe ≈50ms,按路径缓存),
-            // 只写日志、不动界面、不改任何播放行为。
-            string srcPath = item.Path;
-            _jankSrcPath = srcPath;   // 万一这次播放真的卡了,解码吞吐自检要用它
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    string codec = await VideoService.ProbeSourceCodecAsync(srcPath, CancellationToken.None);
-                    string cn = codec.ToLowerInvariant() switch
-                    {
-                        "hevc" or "h265" => "H.265(HEVC)",
-                        "h264" or "avc" => "H.264(AVC)",
-                        "av1" => "AV1",
-                        "vp9" => "VP9",
-                        "mpeg4" => "MPEG-4",
-                        "" => "未知(ffprobe 没探到)",
-                        _ => codec.ToUpperInvariant(),
-                    };
-                    bool needsExt = codec.ToLowerInvariant() is "hevc" or "h265" or "av1" or "vp9";
-                    AppLogger.Info($"[预览解码] 素材 {item.Name} 源编码={cn} · 预览播放走 Media Foundation(系统解码器)"
-                        + (needsExt ? " —— 该编码要有系统扩展才有硬解,没装就是软解(4K 软解必卡)" : ""));
-                }
-                catch { }
-            });
-        }
-        catch { }
-    }
-
-    /// <summary>双击视频 → 裁剪页:只有裁剪(时间线首尾两把手 + 拖动时画面跟着跳)。</summary>
-    private void OpenTrimPage(VideoItem item)
-    {
-        _trimMode = true;
-        ShowOverlayShell(item);
-        // 裁剪页:清掉对比留下的裁切/分割线/自绘播放条,避免"画面只剩一半"(用户真机反馈)
-        _compareMode = false;
-        _dividerDrag = false;
-        SetCompareSync(false);
-        ApplyPlayerClip();
-        if (CompareSplitter != null) CompareSplitter.Visibility = Visibility.Collapsed;
-        // 【C1 · 2026-09-23】这里原先还有一句把 CompareSplitGhost(橙色虚影线)设为 Collapsed ——
-        // 那个元素自从分割线改成实时裁切后就没有任何路径会让它可见(XAML 里已连同元素一起删除)。
-        // 【用户反馈"老播放器为什么还在"】裁剪页原来还在用播放器**自带**的传输条;现在两个页面统一用自绘那套:
-        // 自带控件全关,自绘播放条(播放/进度/倍速)接上原片 —— 也不再多出一条风格不同的控制条。
-        HideBuiltInTransportControls();
-        _barOnOriginal = true;
-        BindViewPlayers(ViewOriginal);   // 【倒装】裁剪页的角色播放器 = PreviewPlayer(旧行为不变)
-        _barSession = _srcPlayer?.MediaPlayer?.PlaybackSession;
-        CacheBarPlayer(_srcPlayer?.MediaPlayer);
-        _origMpCache = PreviewPlayer.MediaPlayer;
-        _origSessionCache = _origMpCache?.PlaybackSession;
-        EnsureBarSync();
-        if (CompareBar != null) ShowCompareBarTemporarily();
-        RefreshCompareBar();
-        _dupOpen = false;
-        ApplyDeckVisibility();
-        // 只看原片(对比/结果都收起来)
-        try { EffectPlayer.MediaPlayer?.Pause(); } catch { }
-        EffectPlayerHost.Visibility = Visibility.Collapsed;
-        if (EffectPlayerHint != null) EffectPlayerHint.Visibility = Visibility.Collapsed;
-        // 裁剪范围:优先用已经应用过的
-        _trimStart = item.TrimStart;
-        _trimEnd = item.TrimEnd > 0 ? item.TrimEnd : item.Duration;
-        _duration = item.Duration;
-        if (_duration <= 0)
-        {
-            TrimInfo.Text = "加载时长...";
-            _ = LoadDurationAsync(item);
-        }
-        else
-        {
-            BuildTrimTicks();
-            UpdateTrimUI();
-            SeekSourceTo(_trimStart, true);
-        }
-    }
-
-    /// <summary>「预览效果」→ 预览页:只有预览(视图三选一 + 时间线 + 一行动作)。</summary>
-    private async Task OpenPreviewPageAsync(VideoItem item)
-    {
-        _trimMode = false;
-        // 【测试缝 · 不设环境变量时完全无副作用】ALH_TEST_SPLIT=0.2 → 进预览页时把分割比例设成 0.2 ✔
-        // 用途:自动化测试要验证"线在非 0.5 比例(含两端)是否与画面分界对齐" ✓ —— 拖鼠标不可用(不碰用户游戏)✗
-        // 它是"测试缝"而非用户功能:默认不读、不显示、不影响任何行为 ✓(已记入交接文档 §测试)
-        try
-        {
-            // 优先环境变量;其次读 %TEMP%\alh_test_split.txt(便于"一次启动测多个比例"的自动化测试 ✓)
-            // 【2026-09-19 事故配套】临时文件**读到就删 + 每次运行只允许注入一次** ——
-            // 用户报「左右对比那个线为什么会自己重置」就是它造成的:残留文件让每次布局刷新都把线按回 0.5 ✗
-            string? ts = Environment.GetEnvironmentVariable("ALH_TEST_SPLIT");
-            if (string.IsNullOrWhiteSpace(ts))
-            {
-                try
-                {
-                    var f = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "alh_test_split.txt");
-                    if (File.Exists(f))
-                    {
-                        ts = File.ReadAllText(f).Trim();
-                        try { File.Delete(f); } catch { }   // 一次性:读完即删,绝不再干扰用户 ✔
-                        _seamFromFileUsed = true;
-                    }
-                }
-                catch { }
-            }
-            if (!string.IsNullOrWhiteSpace(ts)
-                && !(_seamFromFileUsed && _seamAppliedOnce)
-                && double.TryParse(ts, System.Globalization.NumberStyles.Float,
-                                   System.Globalization.CultureInfo.InvariantCulture, out var tv))
-            {
-                _seamAppliedOnce = true;
-                _compareSplit = Math.Clamp(tv, 0.05, 0.95);
-                AppLogger.Info($"[测试缝] 分割比例设为 {_compareSplit:0.###}(仅测试用)");
-            }
-        }
-        catch { }
-        ShowOverlayShell(item);
-        // 【退出再重进:把上次的结果与视图留住】只有"还是同一条素材且结果文件还在"才保留 ✓;
-        // 换了素材 → 旧结果作废并清掉(否则会把别的素材的成片当成本次结果显示出来 ✗)。
-        bool keepResult = _effHasResult && !string.IsNullOrEmpty(_effOutPath) && File.Exists(_effOutPath)
-                       && _previewItem != null
-                       && string.Equals(_previewItem.Path, item.Path, StringComparison.OrdinalIgnoreCase);
-        if (keepResult)
-        {
-            if (PreviewViewRadios != null)
-                PreviewViewRadios.SelectedIndex = Math.Clamp(_lastViewMode, ViewOriginal, ViewSplit);
-            WarmResultPlayer(_effOutPath);   // 【倒装】结果还在:顺手预装"看处理效果"那条(切过去零装载)
-        }
-        else
-        {
-            CleanupEffectResult();   // 旧结果不属于这条素材(或文件已不在)→ 清掉,重进就是干净状态
-        }
-        _dupOpen = false;
-        ApplyDeckVisibility();
-        if (!keepResult)
-        {
-            EffectPlayerHost.Visibility = Visibility.Collapsed;
-            if (EffectPlayerHint != null) EffectPlayerHint.Visibility = Visibility.Visible;
-        }
-        await InitEffectForAsync(item);
-        ApplyPreviewView();   // 进来就把版式/标签/播放条按当前视图摆好(四个视图共用一套播放控件)
-    }
-
-    private async Task LoadDurationAsync(VideoItem item)
-    {
-        var dur = await VideoService.ProbeDurationSeconds(item.Path);
-        if (dur <= 0) return;
-        item.Duration = dur;
-        _duration = dur;
-        if (_trimEnd <= 0.1 || _trimEnd > dur) _trimEnd = dur;
-        BuildTrimTicks();
-        UpdateTrimUI();
-    }
-
-    private void PreviewClose_Click(object sender, RoutedEventArgs e)
-    {
-        Crumb((_trimMode ? "裁剪页" : "视频预览页") + " · 点「退出」关闭页面");
-        // 【倒装】四个播放器全部停播并释放源(否则退出预览后仍可能后台解码/出声);
-        // 记账一起清空 ⇒ 下次进预览页会重新装(不会误判成"还是那条片")
-        foreach (var el in new[] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom })
-        {
-            try { el?.MediaPlayer?.Pause(); } catch { }
-            try { if (el != null) el.Source = null; } catch { }
-        }
-        _srcLoadedPath = null;
-        _resLoadedPath = null;
-        _previewLoadedPath = null;
-        _effLoadedPath = null;
-        ApplyPlayerClip();
-        VideoPreviewOverlay.Visibility = Visibility.Collapsed;
-        try { if (VideoLogScroll != null) VideoLogScroll.Visibility = Visibility.Visible; } catch { }   // 退出预览页:日志恢复显示 ✔
-        _previewCtrlTimer?.Stop();
-        DupStrip.Children.Clear();
-        DupSummaryText.Text = "";
-        // 预览任务:关掉整个页面时一起收走(正在跑就先取消,别留个看不见的任务在后台)
-        if (_effBusy) { try { _effCts?.Cancel(); } catch { } }
-        ResetZoom();
-        _dupOpen = false;
-        _compareMode = false;
-        _dividerDrag = false;
-        SetCompareSync(false);
-        ReleaseBarSync();   // 播放条的两条回调也摘掉(下次进预览页会重新挂)
-        if (CompareSplitter != null) CompareSplitter.Visibility = Visibility.Collapsed;
-        // 【2026-09-18 用户问"退出预览再重进还会是这个界面吗"】原来这里会把预览成片**删掉**、并把
-        // _previewItem 清空 ✗ → 重进只能是"看原片、什么都没有",想再看一次就得重跑(几十秒~几分钟)✗。
-        // 现在:**保留结果、保留 _previewItem**(重进时 OpenPreviewPageAsync 会判断"还是同一条素材"
-        // 并回到上次的视图);临时片由 _qa 里那套"保留最新若干个"的清理兜住,不会堆积 ✓。
-        // 真正的替换发生在:①点「开始预览」重跑(内部先 CleanupEffectResult ✓)②换素材进预览页(见下)✓。
-        PreviewDeckStatus("");
-    }
-
-    // ---------- 处理效果预览:用左侧当前参数真跑一小段,结果就在同一个画面里播 ----------
-    // 为什么是"真跑":预览走的就是 RunBatchAsync(= 「开始处理」那条流水线、那份参数快照),
-    // 只有区间/输出位置/收尾不同。所以预览里看到的清晰度、补帧、去重、后处理,就是全片会得到的结果。
-    private const double EffLenMin = 2.0;      // 预览长度下限(秒)
-    private const double EffLenMax = 15.0;     // 预览长度上限(秒)
-    private const double EffLenDefault = 3.0;  // 默认长度(秒,1080p+2x超分+补帧约 1~3 分钟)
-    private const double EffTimelinePad = 6;  // 时间线两端留白(给把手,裁剪/预览两条时间线同一手感)
-    private double _effStart;                  // 预览起点(秒,整片任意位置)
-    private double _effLen = EffLenDefault;    // 预览长度(秒,2~15)
-    private double _effDuration;               // 当前素材时长(0=未知)
-    private double _effRealLen;                // 实际会截取的长度(受素材剩余时长限制)
-    private double _effTimelineSpan = 30;      // 时间线代表的秒数(时长未知时先按 30 秒铺)
-    private bool _effTooShort;                 // 素材太短,连最短的一段都截不出来
-    private bool _effBusy;                     // 正在生成预览
-    // 【2026-09-19 用户要求】原「放大画面」按钮(只是收起控制区,不是真缩放)已删除,改成真正的画面缩放:
-    //   · 鼠标滚轮在画面上滚 = 以光标为中心放大/缩小(1~8 倍)
-    //   · 顶栏「还原」= 回到 100%(按钮只在放大过之后才出现)
-    //   缩放作用在 PreviewZoomLayer 上(两层画面 + 左右对比的分割线一起缩),因为它必须保持"线压在真实分界上":
-    //   裁切点会随缩放移动,线若不跟着缩放就不再对齐 ✗。标签/提示/播放条留在层外,不跟着放大 ✔
-    //   换算只有一处:screen = local × scale + pan(原点 0,0)⇒ local = (screen − pan) / scale
-    //   —— 自己算,不依赖 WinUI 是否替我们反解变换(拖线在缩放状态下照样跟手)✔
-    // ==================== 「两者同时」两侧同区域缩放(2026-09-19 用户要求) ====================
-    // 【用户口径 · 拍板】两侧显示**同样大的画面范围**(原片放大到与处理后同尺寸),锁**同一块区域**,中间是**边界**;
-    //   缩放其中一个,另一个跟着到同一处 —— 这样就能盯着某个部位比"普通放大 vs AI 超分" ✔
-    // 【结构为什么这样最稳】**两个播放器播同一条合成片**(左半=整幅原片、右半=整幅处理后)——
-    //   一条文件、一个时钟 ⇒ 结构上不可能不同帧漂移 ✔(2026-09-18 放弃的"两个文件"方案才会漂,这里不重蹈)
-    // 【变换】每个播放器**各自** Scale+Translate(共享倍率与内容中心),不是整层一起缩:
-    //   · 播放器局部坐标里,第 i 幅(左半 i=0 / 右半 i=1)的"内容点 (cx,cy)"锚点 = (半幅宽×(cx+i), 全高×cy)
-    //   · 目标 = 该侧格子中心(左格 paneW/4、右格 3·paneW/4)
-    //   · 变换 = 先按 m 缩放,再平移 (目标 − 锚点×m) ✔
-    //   · 裁切 = 反算出来的局部矩形 ((格子 − 平移) ÷ m) —— Clip 在变换之前生效,所以必须反算 ✔
-    private bool _zmOn;
-    private bool _zmWant;                    // ApplyPreviewView 登记:这个视图要不要进入该形态
-    private string? _zmWantPath;
-    // 【问题 记录 · 2026-09-19 用户:"缩放完回去 视频直接就只有一小部分了"】
-    // 根因:ApplyHostClips 拿"**当前**"裁切矩形去和画面框取交集,而那个"当前"就是它上一次写进去的结果
-    // ⇒ 交集只会越缩越小、回不去 ✗。修法:把"遮罩/分割算出来的**基准裁切**"单独记账(下面这个字段),
-    // 每次都用【基准 ∩ 画面框】重新算 —— 缩放回适应时交集自然又是整幅 ✔
-    private Windows.Foundation.Rect? _baseClipPrev;
-    // 【测试缝的一次性闩锁 · 2026-09-19 事故配套】见 ApplyPreviewView 里的说明:
-    // 临时文件只允许注入一次(读到就删),避免"每次刷新视图都把用户的线按回去"✗→✔
-    private static bool _seamAppliedOnce;
-    private static bool _seamFromFileUsed;
-    private double _zmScale = 1.0, _zmCx = 0.5, _zmCy = 0.5;
-    private string? _zmLoadedPath;
-    private bool _zmDragging; private double _zmDragX, _zmDragY, _zmOrigCx, _zmOrigCy;
-
-    /// <summary>进入/退出「两者同时」的两侧同区域缩放形态。</summary>
-    private void EnableBothZoom(bool on)
-    {
-        try
-        {
-            if (!on)
-            {
-                if (!_zmOn) return;
-                _zmOn = false;
-                // (实时缩放已撤销:缩放条已从界面移除)
-                try { PreviewPlayerHost.RenderTransform = null; EffectPlayerHost.RenderTransform = null; } catch { }
-                try { if (CompareSplitter != null) CompareSplitter.Visibility = Visibility.Collapsed; } catch { }
-                _zmLoadedPath = null;
-                ApplyPlayerClip();       // 交回原有裁切/布局逻辑
-                return;
-            }
-            string? clip = _cmpClipPath;
-            if (string.IsNullOrEmpty(clip) || !File.Exists(clip)) return;
-            if (PlayerArea == null || PlayerArea.ActualWidth < 80) return;
-            if (string.IsNullOrEmpty(_effOutPath)) return;          // 没结果:不进入
-            // 两个播放器都装同一条合成片(与遮罩左右对比同一个套路:只在"源真的不同"时装,避免闪)
-            if (!string.Equals(_zmLoadedPath, clip, StringComparison.OrdinalIgnoreCase))
-            {
-                ApplyTimelineController(false);
-                LoadEffectSource(clip, 0, false);
-                _effLoadedPath = clip;
-                PreviewPlayer.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(clip));
-                _previewLoadedPath = clip;
-                _zmLoadedPath = clip;
-                RecacheMediaRefs("对比片装进上层后");   // 【2026-09-23】装片会创建/替换 MediaPlayer ⇒ 缓存引用必须重抓
-                try { ApplyCmpRateToAll(false); } catch { }        // 换源会把倍率打回 1.0 ⇒ 立刻补回 ✔
-                Log($"[两者同时] 两侧同源装载(同一条合成片,各自缩放):{Path.GetFileName(clip)}");
-            }
-            // 布局:两个主机都"铺满画面区"(不再像遮罩那样偏移一格);裁切与变换由 ApplyBothZoom 算 ✔
-            try
-            {
-                PreviewPlayerHost.Visibility = Visibility.Visible;
-                EffectPlayerHost.Visibility = Visibility.Visible;
-                foreach (var h in new[] { PreviewPlayerHost, EffectPlayerHost })
-                {
-                    h.Width = double.NaN; h.Height = double.NaN;
-                    h.HorizontalAlignment = HorizontalAlignment.Stretch;
-                    h.VerticalAlignment = VerticalAlignment.Stretch;
-                    h.Margin = new Thickness(0);
-                }
-                foreach (var pl in new[] { PreviewPlayer, EffectPlayer })
-                {
-                    pl.Width = double.NaN; pl.Height = double.NaN;
-                    pl.Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform;
-                }
-                if (CompareSplitter != null) CompareSplitter.Visibility = Visibility.Visible;   // 中间那条边界
-            }
-            catch { }
-            _zmOn = true;
-            _zmScale = 1.0; _zmCx = 0.5; _zmCy = 0.5;
-            // (实时缩放已撤销:缩放条已从界面移除)
-            ApplyBothZoom("进入");
-        }
-        catch (Exception ex) { Log($"两者同时-同区域缩放启用失败:{ex.Message}"); }
-    }
-
-    /// <summary>把"共享倍率 + 内容中心"落到两个播放器各自的变换与裁切上。</summary>
-    private void ApplyBothZoom(string why)
-    {
-        if (!_zmOn) return;
-        try
-        {
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            if (aw < 40 || ah < 40) return;
-            double half = aw / 2.0;                                  // 合成片每半幅在画面区里的宽度
-            double fh = ah;                                          // 每半幅的高度(Uniform 后按画面区高)
-            _zmScale = Math.Clamp(_zmScale, 1.0, 16.0);
-            _zmCx = Math.Clamp(_zmCx, 0, 1);
-            _zmCy = Math.Clamp(_zmCy, 0, 1);
-            var hosts = new[] { PreviewPlayerHost, EffectPlayerHost };
-            for (int i = 0; i < hosts.Length; i++)
-            {
-                var h = hosts[i];
-                if (h == null) continue;
-                double anchorX = half * (_zmCx + i), anchorY = fh * _zmCy;
-                double targetX = aw * (0.25 + 0.5 * i), targetY = ah / 2.0;
-                double tx = targetX - anchorX * _zmScale, ty = targetY - anchorY * _zmScale;
-                var tg = new Microsoft.UI.Xaml.Media.TransformGroup();
-                tg.Children.Add(new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = _zmScale, ScaleY = _zmScale });
-                tg.Children.Add(new Microsoft.UI.Xaml.Media.TranslateTransform { X = tx, Y = ty });
-                h.RenderTransform = tg;
-                // 裁切:只露出自己那格(Clip 在变换之前生效 ⇒ 用反算矩形)
-                double cellX = i == 0 ? 0 : half, cellW = half;
-                double lx = (cellX - tx) / _zmScale, ly = (0 - ty) / _zmScale;
-                double lw = cellW / _zmScale, lh = ah / _zmScale;
-                h.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
-                {
-                    Rect = new Windows.Foundation.Rect(lx, ly, Math.Max(1, lw), Math.Max(1, lh)),
-                };
-            }
-            // 中间那条线 = 两侧视图的边界(固定在中缝,不参与缩放)✔
-            if (CompareSplitter != null)
-            {
-                CompareSplitter.Visibility = Visibility.Visible;
-                CompareSplitter.Margin = new Thickness(Math.Round(half) - (CompareSplitter.Width / 2), 0, 0, 0);
-            }
-            // 【C1 · 2026-09-23】这里原先还有一句 try/catch 把 CompareSplitGhost(橙色虚影线)设为 Collapsed;
-            // 该元素从来没有可见路径,已连同 XAML 一起删除,这里不再留空 try。
-            if (why != "") Log($"[两者同时] 同区域缩放:{_zmScale:0.##}× 中心({_zmCx:0.###},{_zmCy:0.###}) · 画面区 {aw:0}x{ah:0}");
-        }
-        catch { }
-    }
-
-    /// <summary>滚轮:以光标所在那一侧的内容点为中心改倍率(两侧锁同一区域 ⇒ 另一侧跟着到同一处)✔</summary>
-    private void BothZoom_Wheel(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        try
-        {
-            var pt = e.GetCurrentPoint(PlayerArea);
-            double delta = pt.Properties.MouseWheelDelta;
-            if (Math.Abs(delta) < 0.1) return;
-            double aw = PlayerArea.ActualWidth, ah = PlayerArea.ActualHeight;
-            if (aw < 40 || ah < 40) return;
-            double half = aw / 2.0;
-            int i = pt.Position.X < half ? 0 : 1;                       // 光标在哪一侧
-            // 光标处的内容点(该侧自己的坐标 → 归一化内容点)
-            double cx = (_zmCx + i) + (pt.Position.X - aw * (0.25 + 0.5 * i)) / (_zmScale * half) ;
-            double cy = _zmCy + (pt.Position.Y - ah / 2.0) / (_zmScale * ah);
-            double oldScale = _zmScale;
-            double next = Math.Clamp(delta > 0 ? _zmScale * 1.25 : _zmScale / 1.25, 1.0, 16.0);
-            if (Math.Abs(next - oldScale) < 0.001) { e.Handled = true; return; }
-            // 让光标下的那个内容点缩放后仍在同一屏幕位置:中心按缩放比例回推
-            double k = next / oldScale;
-            _zmCx = cx - (cx - _zmCx) / k - i * (1 - 1 / k) * 0;        // 见下方注释:两侧同锚点,直接线性回推
-            _zmCy = cy - (cy - _zmCy) / k;
-            _zmCx = Math.Clamp(_zmCx, 0, 1);
-            _zmScale = next;
-            ApplyBothZoom("");
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private void BothZoomFit_Click(object sender, RoutedEventArgs e)
-    {
-        _zmScale = 1.0; _zmCx = 0.5; _zmCy = 0.5;
-        ApplyBothZoom("适应");
-        Log("两者同时-同区域缩放:已回到适应(两侧锁定画面中心)");
-    }
-
-    /// <summary>单画面视图的「适应」:回到整幅(缩放档位归零,平移清零)。</summary>
-    private void ZoomFit_Click(object sender, RoutedEventArgs e)
-    {
-        ResetZoom();
-        Log("画面缩放:已回到适应(整幅)");
-    }
-
-    private void BothZoom_PointerPressed(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (!_zmOn || _zmScale <= 1.001) return;
-        try
-        {
-            var pt = e.GetCurrentPoint(PlayerArea);
-            _zmDragging = true;
-            _zmDragX = pt.Position.X; _zmDragY = pt.Position.Y;
-            _zmOrigCx = _zmCx; _zmOrigCy = _zmCy;
-            // (无缩放层可捕获)
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private void BothZoom_PointerMoved(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (!_zmDragging) return;
-        try
-        {
-            var pt = e.GetCurrentPoint(PlayerArea);
-            double aw = PlayerArea.ActualWidth, ah = PlayerArea.ActualHeight;
-            if (aw < 40 || ah < 40) return;
-            _zmCx = Math.Clamp(_zmOrigCx - (pt.Position.X - _zmDragX) / (_zmScale * aw / 2.0), 0, 1);
-            _zmCy = Math.Clamp(_zmOrigCy - (pt.Position.Y - _zmDragY) / (_zmScale * ah), 0, 1);
-            ApplyBothZoom("");
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private void BothZoom_PointerReleased(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (!_zmDragging) return;
-        _zmDragging = false;
-        // (无缩放层可释放)
-    }
-    // 用户明确否定:"这特么是什么 回退 我要的是边界分明 在同时两者的时候我缩放其中一个 另一个也是那个地方缩放
-    // 并且中间是边界 这样子就可以更好的看某一个部位的缩放对比"
-    // ⇒ 那个需求要的是**两侧各自独立缩放、锁同一块区域、中间是边界**(见 _qa 会话交接 §46 的计划),
-    //    与"整层一起缩"是两回事 ✗。所以整层缩放**全部关掉**(入口置空),预览页行为回到改动前 ✔
-    private const bool ZoomUiEnabled = false;   // ← 整层缩放:已废弃(保留结构,恒为恒等变换)
-    private double _zoomScale = 1.0;           // 恒等
-    private double _zoomPanX, _zoomPanY;
-    private int _zoomPct;
-    private static readonly int[] ZoomLadder = { 0, 50, 100, 200, 400, 800 };
-    private bool _panDragging;
-    private double _panStartX, _panStartY, _panOrigX, _panOrigY;
-    private bool _viewSyncing;                 // 视图单选 ↔ ApplyPreviewView 防重入
-    private bool _effHasResult;                // 已经跑出过成片(按钮文案变「重新预览」)
-    private bool _effDirty;                    // 左侧参数改过 → 现有结果已过期,提示重新预览
-    private int _ptlDrag;                      // 预览时间线正在拖谁:0=没拖 1=起点游标 2=右端把手
-    private long _lastScrubTick;               // 定位节流(MediaPlayer 定位较贵)
-    // ---- 统一"合并式定位"(2026-09-18:用户反馈"播放不跟手/偶发")--------------------------------
-    // 病因:进度条拖动/时间线擦洗时**每个 ValueChanged / PointerMoved 都发一次 seek**。
-    //   MediaPlayer 的一次定位在 4K/8K 上要几十~几百毫秒(要回关键帧重解码),当事件以每秒几十次涌来时,
-    //   请求会排成一串 → 界面看着"不跟手",偶尔还把管线堵住(表现为"停住/偶发")。
-    // 做法:拖动期间只记下**最新目标**,由一个 ~110ms 的小定时器把最新那一次落地(合并掉中间的);
-    //   松手/单击则立即落地。拖动时画面依旧跟着走(≈8 次/秒),但不再制造 seek 风暴。
-    // ===== 【2026-09-23 修 · 用户:"左右预览不协调"—— 这套定位原来是**全局唯一一个槽位**】=====
-    // 旧字段是 `_seekWantMp / _seekWantSec / _seekInFlight`(三个全局量),四条播放器**共用一个槽**。
-    // 而遮罩左右对比每次定位**必须打两条**(上层原片半幅 + 下层处理后半幅,装的是同一条合成片)⇒
-    //   ① 第二条请求把第一条寄存的目标**覆盖**掉;
-    //   ② 被寄存的目标**只在位置回调里**才补发,而**暂停态不产生位置回调**(日志实证:`位置回调 0 次/5s`
-    //      能持续几分钟)⇒ 目标永久丢失;
-    //   ③ `ApplySeekNow` 的"寄存"分支**忘了起那个小定时器**(只有 `RequestSeek` 起)⇒ 连超时兜底都没有。
-    // 三条合起来的现象就是日志里那一行:`片段[停 0/3.003s] · 原片[停 2.834/3.003s] · 漂移 2834ms`
-    // —— 用户把时间线拖到开头,只有一条跳了过去,另一条还在片尾附近(中间那条线两边不是同一帧)。
-    // 现在:槽位按播放器分开(`AlhPro.Core.SeekCoalescer`,纯逻辑可单测),各自"在飞/寄存",谁也不覆盖谁;
-    // 而且**任何一次寄存都会起小定时器**(见 RequestSeek/ApplySeekNow 末尾)⇒ 没回调也不会丢。
-    private readonly AlhPro.Core.SeekCoalescer _seeks = new();
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _seekTimer;
-    private bool _cmpSeekDrag;                                 // 进度条正在被拖(拖动期间不回灌位置、不逐次发 seek)
-    private bool _cmpSeekHooked;                               // 进度条的 Pointer 事件是否已挂(只需一次)
-    private long _playReqAt;                                   // 播放/暂停请求时刻(耗时埋点)
-    private int _seekEvtCount;                                 // 诊断:本次拖动收到的滑块事件数
-    private int _seekDoCount;                                  // 诊断:本次拖动实际落地的定位次数
-    // 左右对比:分割线位置(0~1)+ 两边同步播放
-    private bool _compareMode;
-    private double _compareSplit = 0.5;
-    // 【2026-09-18 · 用户:"分割线也跟手"】迟到合成不许把线拽回去 —— 见 _splitDragTick 的用法:
-    // 用户每次拖动都盖一个时间戳;合成完成时若"用户在那次请求之后又拖过",就**不再**把线挪回烘焙位置 ✗→✓
-    private long _splitDragTick;
-    private long _splitBakeReqTick;
-    private bool _dividerDrag;
-    private bool _compareSyncOn;
-    private bool _cmpSeekSync;                 // 自绘进度条 ↔ 播放位置 防重入
-    private long _cmpUiTick;                   // 对比条刷新节流
-    private long _splitterTouchTick;           // 刚拖过分割线的时刻(点画面播停要避开这一下)
-    private Microsoft.UI.Xaml.Media.RectangleGeometry? _playerClip;   // 复用同一个裁切对象(避免每次 new 引起重采样抖动)
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmpWatchdog;   // 对比模式:UI 线程看门狗(约束原片)
-    /// <summary>上次"遮罩两条对齐"的时刻(2026-09-23)。看门狗用它避免"刚对齐完又判定不同步再来一次"
-    /// —— 暂停态的 Position 读数要等 seek 落地才会更新,不设冷却就会来回触发 ✗。</summary>
-    private long _maskAlignAt;
-    /// <summary>连续多少次"停住态对齐"都没把两条纠到 120ms 以内(退避用,见 RealignMaskIfIdle)。</summary>
-    private int _maskAlignTries;
-    /// <summary>一次对齐正在进行中(防重入:看门狗每 150ms 一跳,而一次对齐要 await 两次带校验的定位)。</summary>
-    private bool _maskAlignBusy;
-    /// <summary>【2026-09-23】遮罩模式两条之间的对齐容差:30ms ≈ 30fps 的**一帧**。
-    /// 【为什么不能沿用 0.5 秒】单视图切换那个 0.5 秒是有理由的(只影响"切过去那一瞬间的起始帧"),
-    /// 但左右对比是**两半并排比着看**:偏差直接表现为"中间那条线两侧不是同一帧"。
-    /// 实测(无头尺子 `_qa/playerbench`):暂停态/播放态一次定位落地只要 15~16ms(720p)⇒ 按一帧对齐
-    /// 的代价极小,不值得为省这一次定位而放过几百毫秒的错位。</summary>
-    private const double MaskPairToleranceSec = 0.03;
-    private CancellationTokenSource? _effCts;  // 预览取消(与主界面「强制结束」等效)
-    private string? _effOutPath;               // 上次预览的临时成片(换预览/离开预览页时删除)
-    private string? _effStarted;               // 已经起播过的成片路径(防重复起播)
-    private string? _effLoadedPath;            // 结果播放器当前装的是哪条片(0=没装;换片才重装,装的时候续上同一时刻)
-    private bool _effAutoPlay;                 // 下一次装片后自动起播(新预览结果)
-    // ---- 对比模式的「单播放器」路径(2026-09-18):左原片+右处理后后台合成一条对比片,一个播放器播 ----
-    // 根因:两个 MediaPlayerElement = 两个解码器 + 两条时钟 → 卡 / 长时间无响应 / 单边卡 / 时间漂移 / 拖动不协调(五条同源)。
-    // 2026-09-18 晚:拆成两个视图 —— 两种合成布局都还是**一条片一个播放器**:
-    //   · 两者同时 = 整幅并排(每半边整幅缩一半,合成片 W×H/2)
-    //   · 左右对比 = 分割线(线左右各取一版画面的同一处、各 1:1,合成片 W×H)—— 线随手即时滑动,
-    //     松手后按新位置**后台重合成一次**(全尺度 4K 实测 4.6 秒/480 帧),期间画面仍是上一张、并显示进度。
-    private const int ViewOriginal = 0, ViewEffect = 1, ViewBoth = 2, ViewSplit = 3;
-    private string? _cmpClipPath;              // 「两者同时」对比片(临时文件,换预览/离开预览页时删除)
-    private bool _cmpClipReady;                // 「两者同时」片就绪
-    private int _cmpClipW, _cmpClipH;          // 「两者同时」片尺寸
-    // ===== 【清晰度自证 · 2026-09-24 用户硬规矩】=====
-    // 「预览只要是有关处理后的都不要降采样,不然不好看」(用户原话)。
-    // 这条规矩在实现上分两半:
-    //   ① 「看处理效果」= 直接把**原生预览成片**(3840×2160)装进 CmpPlayerBottom,中间**不发生任何降采样**;
-    //   ② 「两者同时/左右对比」= 放并排合成片,而合成片里"处理后"那一半必须在
-    //      **原生像素**上进合成(VideoService.BuildCompareClipAsync / MaxCompareCompositeWidth)。
-    // 下面两个字段只服务于一件事:把①的**真实事实**打成一行日志(自然尺寸 + 画面区尺寸 + 显示倍率),
-    // 这样"看处理效果到底有没有被降采样"不用靠猜、诊断包里一眼可判 ✔(只在数字变化时记一行,不刷屏)
-    private int _resNativeW, _resNativeH;      // 「看处理效果」那条装的原生成片尺寸
-    private string _resNativeLogged = "";      // 去重键:同一组数字只记一次
-    private string? _cmpSplitPath;             // 「左右对比」分割片(按 _cmpSplitBaked 位置烘焙)
-    private bool _cmpSplitReady;               // 分割片就绪
-    private double _cmpSplitBaked = 0.5;       // _cmpSplitPath 是按哪个分割位置烘焙的(0~1)
-    // 【左右对比 · 用户方案 2026-09-18】处理后那条的"绝对时间偏移副本"(纯 remux,零重编码):
-    // 有了它,右边那条和用户的源文件落在**同一条绝对时间轴**上 → 一个 MediaTimelineController 就能同控两条 ✔
-    private string? _cmpSegPath;               // 偏移副本路径(null=没做出来,退回合成片方案)
-    private double _cmpSegOffset;              // 偏移量(= 预览起点秒)
-    private int _cmpSplitW, _cmpSplitH;        // 分割片尺寸
-    private int _cmpLoadedW, _cmpLoadedH;      // 结果播放器当前那条片的尺寸(算分割线画在哪用)
-    private bool _cmpSingle;                   // 本次对比走"单播放器"路径(否则是双播放器回退)
-    private bool _cmpClipRendering;            // 正在后台合成(任一布局)
-    private int _cmpClipPct;                   // 合成进度(0~100,数字来自真实帧号)
-    private long _cmpClipGen;                  // 合成代数:换预览/离开页面后旧任务作废(不被迟到的结果覆盖)
-    private CancellationTokenSource? _cmpCts;  // 对比片合成的取消源(与预览的 _effCts 各管一条)
-    private double _cmpPendingSeek;            // 装片后要定位到的秒数(装的同时 seek 会被播放器吞掉)
-    private bool _cmpPendingPlay;              // 装片后是否起播
-    private long _effGen;                      // 装片代数:连点视图切换时,只让最后一次装片真正落地
-    private readonly object _cmpBakeLock = new();
-    private int _cmpBakePendingPct = -1;       // 待重烘焙的分割位置(百分比;-1=没有)
-    private int _cmpSplitWantPct = 50;         // 当前"要"的分割位置(百分比):迟到的那条合成片不许把线拽回去
-    private readonly Dictionary<int, string> _cmpSplitCache = new();   // 已烘焙过的分割位置 → 文件(拖回去秒出)
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmpSplitDebounce;   // 拖完线等 350ms 再重合成
-    private double _cmpRate = 1.0;             // 播放速率(慢放:0.5 / 0.25 / 0.125)
-    private bool _previewMuted = true;         // 预览静音开关:**默认静音**(用户 2026-09-18:"我要默认关")。按钮说了算,点了就生效
-    // 左右对比的同步质量埋点(速率调整次数 / 最大漂移 / 上次写入时刻)
-    private long _syncRateAt;                  // 上次写 PlaybackRate 的时刻(冷却用:1.2 秒内不再写)
-    private long _syncLogAt;                   // 上次记同步质量日志的时刻(每 5 秒一行)
-    private int _syncRateWrites;               // 本次统计窗口内写了几次速率
-    private double _syncDriftMax;              // 本次统计窗口内最大漂移(秒)
-    private long _syncHardAt;                  // 上次"漂移过大→硬对齐"的时刻(冷却 1.5s,避免反复 seek)
-    // ===== 【2026-09-21 加:预览播放的"地面数据"】=====
-    // 【为什么必须有】用户报"预览播放有延迟还会卡",而当时的日志**给不出任何可判定的数据**:
-    //   ① 起播那条 `③状态变→画面开始走` 挂在 PositionChanged 上,而该事件的节拍本身就是 ~250ms
-    //      ⇒ 四次实测全是 234/250ms = **量到的是事件节拍,不是延迟**(量程地板);而且它在第一次回调
-    //      就把观察标志关掉了 ⇒ 后面真的停住也不会再报。
-    //   ② 位置回调里那条"近 5 秒速率调整…"只在**进了同步分支**时才打 ⇒ 没进就一片空白,
-    //      "回调没触发"与"走了另一条路"分不清(用户 2026-09-21 那次左右对比播放 13 秒,日志里
-    //      一条同步行都没有 —— 到底哪一层没跑,谁也不知道 ✗)。
-    // 所以这里补一套**无条件**的地面数据:每个位置回调只做几次字段写入(零成本),由 150ms 看门狗每 5 秒
-    // 打一行"回调频率 + 两个播放器的状态/位置 + 漂移 + 走了哪条分支"。下次复现一次就能直接定位。
-    private long _cmpPosEvents;                // 位置回调触发次数(统计窗口内)
-    private bool _cmpSyncBranchEntered;        // 位置回调里那段"原片同步"**真的动手了**(不是"只是没走单播放器")
-    // 【2026-09-23 修 · 这个字段以前是骗人的】旧写法是 `_cmpSyncBranchEntered = !_cmpSingle;` ——
-    // 它报的是"这次不是单播放器",而**同步那一段真正干活要有前提**(片段在播且没到片尾);停住态下
-    // 那段代码只做一件事:`origMp.Pause()`,位置**一个像素都不纠**。于是日志里 `进同步分支=True` 与
-    // `漂移 -1416ms` 能同时出现,读日志的人会以为"纠偏在跑但没纠住"(其实压根没跑)✗。
-    // 现在:① `进同步分支` 只在**真的进了干活的那一支**时置 true;② 另加一条 `同步动作=…`,把
-    // "为什么没动手"直接写出来(停住态/片尾/没有原片引用/单播放器都是不同的原因,排查时不必再猜)。
-    private string _cmpSyncAction = "未触发";    // 本次窗口里同步逻辑到底做了什么(如实上报)
-    private double _cmpLastClipPos;            // 片段侧最近位置
-    private bool _cmpLastClipPlaying;          // 片段侧最近是否在播
-    private bool _cmpLastClipAtEnd;            // 片段侧最近是否在片尾
-    private long _groundLogAt;                 // 上次打地面数据的时刻
-    private long _cmpPosLastAt;                // 位置回调最后一次触发的时刻
-    // 【2026-09-21】倍率写入/跳过计数(地面数据里一起报):它回答"起播路上到底有没有写速率"
-    private long _rateWrites;                  // 写了几次(write 会让管线重定时 ⇒ 卡的那一下)
-    private long _rateSkip;                    // 跳过了几次(已经是目标值 ⇒ 零代价)
-    // 【线程】媒体回调(媒体线程)里要用的原片播放器引用 —— 必须在 UI 线程抓好存这里,
-    // 后台回调**绝不能**读 PreviewPlayer.MediaPlayer(控件属性):会抛 0x8001010E 并被 catch 吞掉
-    // (2026-09-18 实测:整个同步块因此从未生效,而且每个位置回调都抛一次异常 = 播放"一点点卡")。
-    private Windows.Media.Playback.MediaPlayer? _origMpCache;
-    private Windows.Media.Playback.MediaPlaybackSession? _origSessionCache;
-    /// <summary>【2026-09-23】`_cmpPosHandler` 挂在**哪条播放器**上(UI 线程抓好,回调里只读字段)。
-    /// 有了它,位置回调里那句"上一次定位落地了没"才能问对**这条**播放器的槽位 —— 定位合并器已经按播放器分槽,
-    /// 不带 key 就无从判断(旧实现只有一个全局槽,所以旧签名只需要一个 `pos`)。</summary>
-    private Windows.Media.Playback.MediaPlayer? _cmpPosMpCache;
-    private bool _origHalfLeft;                // 没结果时的「两者同时」:原片缩 50% 摆左半格(见 ApplyOriginalHalfScale)
-    private string _cmpSrcSpec = "";           // 原片规格(3840×2160 · 120fps)
-    private string _cmpOutSpec = "";           // 处理后规格
-    private Microsoft.UI.Dispatching.DispatcherQueue? _uiQueue;   // 在 UI 线程抓下来:后台合成线程要用它回 UI(别在后台线程读控件属性)
-    private int _lastViewMode = ViewOriginal;  // 上一个视图:切视图时用它判断"刚才在看哪条时间线"(用户要求两条时间线统一)
-    private bool _barOnOriginal;               // 自绘播放条当前跟的是不是原片(看原片=true;其余视图=false)
-    // 【线程】播放条要读的那个会话必须先存在这里(UI 线程写、后台回调只读)。
-    // 真机踩坑:媒体回调里直接读 ActiveBarSession() → 那是在后台线程上碰 MediaPlayer(控件属性)
-    // → 抛"应用程序调用一个已为另一线程整理的接口",被 catch 吞掉 → 播放时播放条一直停在旧值。
-    private Windows.Media.Playback.MediaPlaybackSession? _barSession;
-    private Windows.Media.Playback.MediaPlayer? _barMpCache;      // 【倒装】刚那个会话属于哪条播放器(UI 线程写,媒体回调只读;不许在回调里读控件属性)
-    private Windows.Foundation.TypedEventHandler<Windows.Media.Playback.MediaPlaybackSession, object>? _barPosHandler;    // 播放条位置(单播放器视图)
-    private Windows.Foundation.TypedEventHandler<Windows.Media.Playback.MediaPlaybackSession, object>? _barStateHandler;  // 播放条状态(单播放器视图)
-    private Windows.Foundation.TypedEventHandler<Windows.Media.Playback.MediaPlayer, object>? _barOpenedHandler;          // 播放条:媒资打开时补读一次
-    private bool _barSyncOn;                   // 上面几个回调是否已挂上
-    private Windows.Foundation.TypedEventHandler<Windows.Media.Playback.MediaPlayer, object>? _effOpenedHandler;
-    private Windows.Foundation.TypedEventHandler<Windows.Media.Playback.MediaPlaybackSession, object>? _cmpPosHandler;
-    private Windows.Foundation.TypedEventHandler<Windows.Media.Playback.MediaPlaybackSession, object>? _cmpStateHandler;
-
-    // ==================== 【① 倒装(2026-09-19 定稿)】四个视图各配"角色播放器" ====================
-    // 病根:四个视角共用 PreviewPlayer/EffectPlayer ⇒ 换到"需要另一个文件的视角"就必须**重装媒体**
-    // (4K 成片开一次 ≈3.5 秒:黑屏 + 停住 + 倍率复位;铁证日志 `[性能] 切视图装片耗时 3559/4665 ms`)。
-    // 为什么是"倒装"而不是"给对比再加一对播放器":
-    //   · 对比子系统(TryMaskSplit / SetCompareSync / 看门狗 / 裁切 / CmpSeek 映射)是本文件最脆的一层,
-    //     它已经绑死在 PreviewPlayer(上半=原片半幅)/EffectPlayer(下半=处理后半幅)上 ⇒ **一字不改**才最安全;
-    //   · 于是把**单视图**挪到那对"本来就在 XAML 里、一直 Collapsed、未接线"的元素上:
-    //       看原片     → CmpPlayerTop   (常驻源文件)
-    //       看处理效果  → CmpPlayerBottom(常驻预览成片)
-    //       两者同时 / 左右对比 → PreviewPlayer / EffectPlayer(常驻合成片,原样不动)
-    //   · 结果:换视角只改"可见性 + 一次时间线对齐",**零装载** ⇒ 黑屏/卡顿从结构上消失。
-    // 纪律:**只用字段**,且只在 ApplyPreviewView 里**一次定稿** —— 绝不用"用的时候再解析"的属性
-    //   (第一次翻车的根因就是 `_compareMode`/`_cmpSingle` 会在同一方法内被改写,
-    //    导致同一个方法里不同行解析到不同的播放器)。
-    private Microsoft.UI.Xaml.Controls.MediaPlayerElement? _srcPlayer;   // 当前视图里"源文件"那条
-    private Microsoft.UI.Xaml.Controls.MediaPlayerElement? _resPlayer;   // 当前视图里"成片"那条
-    private Microsoft.UI.Xaml.Controls.Grid? _srcHost;                   // 与上面对应的画面主机(裁切/几何用)
-    private Microsoft.UI.Xaml.Controls.Grid? _resHost;
-    private string? _srcLoadedPath;      // CmpPlayerTop 当前装的是哪条片
-    private string? _resLoadedPath;      // CmpPlayerBottom 当前装的是哪条片
-    private long _viewGen;               // 切视图代数:迟到的"对齐/装片"回调一律作废(连点切换时不打架)
-
-    /// <summary>某个视图里"源文件那条 / 成片那条"分别是哪个元素 —— **纯函数**(只看入参,不读任何会被改写的状态)。
-    /// 对比视图里它们就是 PreviewPlayer/EffectPlayer(对比子系统那对);单视图里是新的一对 CmpPlayer*。</summary>
-    private void ViewPlayersOf(int mode,
-        out Microsoft.UI.Xaml.Controls.MediaPlayerElement? src,
-        out Microsoft.UI.Xaml.Controls.MediaPlayerElement? res)
-    {
-        if (_trimMode) { src = PreviewPlayer; res = EffectPlayer; return; }   // 裁剪页:只有原片,沿用旧元素(零改动)
-        bool cmp = mode == ViewBoth || mode == ViewSplit;
-        src = cmp ? PreviewPlayer : CmpPlayerTop;
-        res = cmp ? EffectPlayer : CmpPlayerBottom;
-    }
-
-    /// <summary>把"当前视图的角色播放器"一次定稿到字段(切视图路径里只调一次,之后本方法只读字段)。</summary>
-    private void BindViewPlayers(int mode)
-    {
-        ViewPlayersOf(mode, out var sp, out var rp);
-        _srcPlayer = sp;
-        _resPlayer = rp;
-        _srcHost = ReferenceEquals(sp, PreviewPlayer) ? PreviewPlayerHost : CmpPlayerHostTop;
-        _resHost = ReferenceEquals(rp, EffectPlayer) ? EffectPlayerHost : CmpPlayerHostBottom;
-    }
-
-    /// <summary>【媒体线程安全】UI 线程上抓好"自绘播放条跟的那条"的引用(回调里只读字段,不碰控件属性)。</summary>
-    private void CacheBarPlayer(Windows.Media.Playback.MediaPlayer? mp)
-    {
-        _barMpCache = mp;
-    }
-
-    // ===== 【2026-09-23 · 修"左右预览不协调"的**真根因**】把"媒体线程要用的缓存引用"与活体对齐 =====
-    //
-    // 【机制】给 `MediaPlayerElement.Source` 赋值时,元素会**创建/替换**它的 MediaPlayer;
-    // 而媒体回调(位置/状态同步、地面数据、硬对齐)不能读控件属性(媒体线程上读会抛 0x8001010E,
-    // 本文件多处记过这个坑),只能读 UI 线程存下来的那几个字段:
-    //   `_origMpCache/_origSessionCache`(原片那条)、`_cmpPosMpCache`(位置回调挂的那条)、`_barSession/_barMpCache`。
-    // ⇒ **装片之后没有重新抓引用 = 这些回调从此对着一个孤儿会话说话**:
-    //   ① 位置回调里那段"原片同步"整段失效(它先读 `op.PlaybackState`,孤儿会话恒为 Paused ⇒ 什么都不做,
-    //      连 `_cmpSyncBranchEntered` 都不会置 true);② 地面数据的 `原片[…]` 与 `漂移` 变成假数
-    //      (读的是 0/0s 的孤儿);③ 自绘播放条读数停在 `00:00.0 / 00:00.0`。
-    //
-    // 【实证 · 2026-09-23 用测试缝 ALH_TEST_VIDEO 跑到的一手现场】切进「左右对比」后:
-    //   画面两侧都在正常渲染(截图已确认)、片段条在播(`片段[播 2.193/3s]`),而同一行日志写着
-    //   `原片[停 0/0s] · 漂移 -2193ms · 进同步分支=False`,并且**整段播放一次硬对齐都没触发**
-    //   (门槛 0.25 秒,−2193ms 早该触发) ⇒ 同步那段根本没在工作。
-    //
-    // 【为什么只有上层中招】下层的装片入口 `LoadEffectSource` 里跟着一句 `SetCompareSync(...)`
-    //   (它会顺手重抓引用);而上层 `TryMaskSplit` 里那句 `PreviewPlayer.Source = …` 后面什么都没跟。
-    //   更要命的是"仅原片"那条路(下层已经是同一条片、只重装上层)**恰恰不会**走到 `LoadEffectSource`
-    //   ⇒ 引用永久停在旧值/`null`,而且此后没有任何地方会去修它。
-    //
-    // 【做法】① 每个 `PreviewPlayer.Source = …` / `EffectPlayer.Source = …` 之后显式调一次
-    //   `RecacheMediaRefs`;② 看门狗每 150ms **对一次账**(`RefsLookStale`)——
-    //   一旦再出现"装片没重抓"的路径,150ms 内自愈并写日志,而不是让同步静默失效几个月。
-    /// <summary>【2026-09-23】上次"看门狗自愈重抓引用"的时刻(限流用:同症状 2 秒最多修一次)。</summary>
-    private long _lastRefHealAt;
-
-    /// <summary>重新抓取"媒体回调要用的"全部引用,并在引用真的变了时重新挂回调(UI 线程调用)。</summary>
-    private void RecacheMediaRefs(string why)
-    {
-        try
-        {
-            var newOrig = (_compareMode ? PreviewPlayer : _srcPlayer)?.MediaPlayer;
-            var newEff = EffectPlayer.MediaPlayer;
-            var newBar = _trimMode
-                ? PreviewPlayer.MediaPlayer
-                : (_compareMode ? EffectPlayer.MediaPlayer : (_barOnOriginal ? _srcPlayer?.MediaPlayer : _resPlayer?.MediaPlayer));
-            // 判"变了"要把"活体有片子、缓存却读回 0/0s"也算上 —— 会话包装对象不保证 ReferenceEquals
-            // (本文件记过:同一个播放器两次取到的 session 对象可能是不同包装)⇒ 只比引用会漏判。
-            double cachedDur = 0;
-            try { cachedDur = _origSessionCache?.NaturalDuration.TotalSeconds ?? 0; } catch { }
-            double liveDur = 0;
-            try { liveDur = newOrig?.PlaybackSession.NaturalDuration.TotalSeconds ?? 0; } catch { }
-            bool changed = !ReferenceEquals(_origMpCache, newOrig)
-                           || !ReferenceEquals(_cmpPosMpCache, newEff)
-                           || !ReferenceEquals(_barMpCache, newBar)
-                           || _origSessionCache == null
-                           || (liveDur > 0.05 && cachedDur <= 0.05);
-            _origMpCache = newOrig;
-            _origSessionCache = newOrig?.PlaybackSession;
-            _cmpPosMpCache = newEff;
-            CacheBarPlayer(newBar);
-            _barSession = newBar?.PlaybackSession;
-            if (!changed) return;
-            AppLogger.Info($"[播放器引用] 重新抓取({why}):原片={MpName(newOrig)}(活体时长 {liveDur:0.###}s,此前缓存读回 {cachedDur:0.###}s)"
-                + $" 成片={MpName(newEff)} 播放条={MpName(newBar)}");
-            // 位置/状态回调是**按会话**订阅的 ⇒ 引用了新会话就必须重挂一次
-            // (`SetCompareSync(on)` 在"已订阅"时会提前返回,所以必须先 false 再 true 才真的重挂)
-            SetCompareSync(false);
-            if (_compareMode) SetCompareSync(true);
-            EnsureBarSync();
-        }
-        catch (Exception ex) { AppLogger.Warn("重新抓取播放器引用失败:" + ex.Message); }
-    }
-
-    /// <summary>"媒体回调要用的缓存引用"有没有变成孤儿 —— **只看症状,不做引用比较**。
-    /// 【为什么不做 ReferenceEquals】本文件记过:`PlaybackSession` 两次取到的包装对象不保证同一实例;
-    /// 拿引用相等当判据,一旦包装偶发就会**每 150ms 判一次"不一致"** ⇒ 日志刷屏 + 反复重挂回调 ✗。
-    /// 症状判据(与用户可见现象一一对应):
-    ///   ① 缓存是 null 而活体是有的(元素是**懒创建** MediaPlayer 的:装片那一刻它才出现);
-    ///   ② 活体有片子(时长 >0.05s)而缓存读回 0/0s —— 后者正是"地面数据写着 `原片[停 0/0s]` 而画面其实在正常播"那种现场。
-    /// 【2026-09-23 补齐】一开始只查"原片"那条,后来发现**成片条与播放条同样会踩**(日志里出现过
-    /// `成片=null 播放条=null` 的瞬间)—— 而成片条正是左右对比的"主时钟",它哑了等于整条同步链全哑。
-    /// UI 线程调用。</summary>
-    private bool RefsLookStale(Windows.Media.Playback.MediaPlayer? liveOrig,
-        Windows.Media.Playback.MediaPlaybackSession? liveOrigSession,
-        Windows.Media.Playback.MediaPlayer? liveEff,
-        Windows.Media.Playback.MediaPlaybackSession? liveEffSession,
-        double liveBarDur)
-    {
-        try
-        {
-            if (_origSessionCache == null && liveOrig != null) return true;
-            if (_cmpPosMpCache == null && liveEff != null) return true;
-            if (_barMpCache == null && liveBarDur > 0.05) return true;
-            double liveOrigDur = 0, cachedOrigDur = 0;
-            try { liveOrigDur = liveOrigSession?.NaturalDuration.TotalSeconds ?? 0; } catch { }
-            try { cachedOrigDur = _origSessionCache?.NaturalDuration.TotalSeconds ?? 0; } catch { }
-            if (liveOrigDur > 0.05 && cachedOrigDur <= 0.05) return true;
-            double liveEffDur = 0, cachedEffDur = 0;
-            try { liveEffDur = liveEffSession?.NaturalDuration.TotalSeconds ?? 0; } catch { }
-            try { cachedEffDur = _cmpPosMpCache?.PlaybackSession.NaturalDuration.TotalSeconds ?? 0; } catch { }
-            return liveEffDur > 0.05 && cachedEffDur <= 0.05;
-        }
-        catch { return false; }
-    }
-
-    /// <summary>【倒装 · 2026-09-19 用户实测"看原片里画面被那条线的遮罩切成一条"】
-    /// 把一对**在当前视图里不显示**的画面主机几何彻底归零(宽度/高度/Margin/裁切/变换/对齐/Stretch)。
-    /// 为什么必须幂等兜死:「左右对比」里这对主机会被摆成"2 倍宽 + 偏移 + 裁切"的遮罩版式
-    /// (PreviewPlayerHost.Width = vw*2、Margin=(leftPad,topPad)、Clip=(0,0,vw*ratio,vh));
-    /// 只要有任何一条路径没把它复位,切到「看原片/看处理效果」就会看到"画面被切成一条、像还带着遮罩" ✗。
-    /// 只作用于**当前不显示的那一对** ⇒ 对比视图自己的版式一个像素都不碰 ✔;ClearValue 而不是赋 NaN ⇒ 回归布局默认 ✔</summary>
-    private void NormalizeHostGeometry(Microsoft.UI.Xaml.Controls.Grid? h)
-    {
-        if (h == null) return;
-        try
-        {
-            h.ClearValue(Microsoft.UI.Xaml.FrameworkElement.WidthProperty);
-            h.ClearValue(Microsoft.UI.Xaml.FrameworkElement.HeightProperty);
-            h.HorizontalAlignment = HorizontalAlignment.Stretch;
-            h.VerticalAlignment = VerticalAlignment.Stretch;
-            h.Margin = new Thickness(0);
-            h.Clip = null;
-            h.RenderTransform = null;
-        }
-        catch { }
-    }
-
-    /// <summary>把某个播放器元素自身的尺寸/对齐也归零(遮罩逻辑曾给它们写过显式宽高/拉伸)。</summary>
-    private void NormalizePlayerElement(Microsoft.UI.Xaml.Controls.MediaPlayerElement? el)
-    {
-        if (el == null) return;
-        try
-        {
-            el.ClearValue(Microsoft.UI.Xaml.FrameworkElement.WidthProperty);
-            el.ClearValue(Microsoft.UI.Xaml.FrameworkElement.HeightProperty);
-            el.HorizontalAlignment = HorizontalAlignment.Stretch;
-            el.VerticalAlignment = VerticalAlignment.Stretch;
-            el.Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform;
-        }
-        catch { }
-    }
-
-    private static string ElName(Microsoft.UI.Xaml.Controls.MediaPlayerElement? el)
-    {
-        try { return el?.Name ?? "(无)"; } catch { return "(无)"; }
-    }
-
-    /// <summary>【清晰度自证 · 2026-09-24】「看处理效果」这一条到底放的是什么像素,如实上报一行。
-    ///
-    /// 【为什么要这行日志】用户 2026-09-24 反馈"左右对比右边很清晰,看处理效果变糊了",
-    /// 而"有没有被降采样"以前**只能靠推理**:现在把它变成一行可核对的数字 ——
-    ///   自然尺寸(播放器回报的成片原生宽高)· 画面区尺寸 · 显示倍率(画面区宽 ÷ 自然宽)。
-    /// 判据很简单:**显示倍率 ≥ 1 ⇒ 1:1 或放大,零降采样;倍率 < 1 ⇒ 只能缩(窗口小于成片),
-    /// 这是窗口尺寸的物理限制,不是软件又偷偷降了采样** —— 想按原生像素看就最大化窗口。
-    ///
-    /// 【实现纪律】只在数字**变化**时记一行(切视图是热路径,不能刷屏);四项属性全在 try 里读,
-    /// 任何一项读不到就照实写缺失,不编数字。</summary>
-    private void LogResultNativeResolution()
-    {
-        try
-        {
-            double nw = 0, nh = 0;
-            try
-            {
-                var se = CmpPlayerBottom?.MediaPlayer?.PlaybackSession;
-                if (se != null) { nw = se.NaturalVideoWidth; nh = se.NaturalVideoHeight; }
-            }
-            catch { }
-            if (nw <= 16 || nh <= 16) { nw = _resNativeW; nh = _resNativeH; }
-            if (nw > 16 && nh > 16) { _resNativeW = (int)nw; _resNativeH = (int)nh; }
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            double ar = nh > 0 ? nw / nh : 0;
-            double dispW = (ar > 0 && aw > 0 && ah > 0) ? (aw / ah > ar ? ah * ar : aw) : 0;
-            double k = nw > 0 && dispW > 0 ? dispW / nw : 0;
-            string key = $"{nw:0}x{nh:0}|{aw:0}x{ah:0}";
-            if (key == _resNativeLogged) return;
-            _resNativeLogged = key;
-            string verdict = k <= 0 ? "画面区尺寸未知"
-                : k >= 0.999 ? "1:1 或放大 · 全程零降采样 ✔"
-                : $"窗口小于成片 ⇒ 只能缩 {1 / k:0.##}× (窗口物理限制,不是软件二次降采样);最大化窗口或全屏即可按原生像素看";
-            Log($"[清晰度] 看处理效果:成片原生 {(nw > 16 ? $"{nw:0}×{nh:0}" : "未知")} · 画面区 {aw:0}×{ah:0} · "
-                + $"显示 {(dispW > 0 ? $"{dispW:0}×{dispW / Math.Max(0.001, ar):0}" : "未知")} · 显示倍率 {(k > 0 ? $"{k:0.###}" : "未知")} ⇒ {verdict}");
-        }
-        catch { }
-    }
-
-    /// <summary>四个面板的可见性只在这里决定:裁剪页=裁剪区(+重复帧可选)、预览页=预览区。</summary>
-    private void ApplyDeckVisibility()
-    {
-        try
-        {
-            if (TrimDeck != null) TrimDeck.Visibility = _trimMode ? Visibility.Visible : Visibility.Collapsed;
-            if (PreviewDeck != null) PreviewDeck.Visibility = !_trimMode ? Visibility.Visible : Visibility.Collapsed;
-            if (DupToolsPanel != null) DupToolsPanel.Visibility = (_trimMode && _dupOpen) ? Visibility.Visible : Visibility.Collapsed;
-            if (DupToggleBtn != null)
-            {
-                DupToggleBtn.Visibility = _trimMode ? Visibility.Visible : Visibility.Collapsed;
-                DupToggleBtn.Content = _dupOpen ? "重复帧 ▴" : "重复帧 ▾";
-            }
-            if (PreviewViewRadios != null)
-                PreviewViewRadios.Visibility = Visibility.Collapsed;
-            if (PreviewSegHost != null)
-                PreviewSegHost.Visibility = !_trimMode ? Visibility.Visible : Visibility.Collapsed;
-            if (!_trimMode) SyncSegViewVisual(PreviewViewRadios?.SelectedIndex ?? 0);
-            SyncEffectPendingCard();
-        }
-        catch { }
-    }
-
-    /// <summary>「预览效果」按钮:打开预览页(默认把视频设成右侧选中的那个)。</summary>
-    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
-// 真正的实现挪到 RunPreviewBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
-private async void RunPreviewBtn_Click(object sender, RoutedEventArgs e)
-{
-    try
-    {
-        await RunPreviewBtn_ClickImpl(sender, e);
-    }
-    catch (Exception ex)
-    {
-        AppLogger.Error("界面操作失败(VideoView.xaml.cs::RunPreviewBtn_Click)", ex);
-    }
-}
-
-private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
-    {
-        Crumb("主页面 · 点「预览效果」");   // 【2026-10-15】这一路历史上崩过(对话框并发),面包屑留痕
-        if (_running || _runItems != null || _effBusy)
-        {
-            await ShowPauseHintAsync("正在处理/预览中 —— 请等这一段跑完再试。");
-            return;
-        }
-        if (_videos.Count == 0)
-        {
-            await ShowPauseHintAsync("右侧还没有视频 —— 请先把要处理的视频拖进来。");
-            return;
-        }
-        // 优先用右侧列表里选中的那个;一个都没选就取第一个还没处理的(页面里还能随时换)
-        var pick = VideoList.SelectedItems.OfType<VideoItem>().FirstOrDefault()
-                   ?? _videos.FirstOrDefault(v => !v.IsDone) ?? _videos[0];
-        PruneStalePreviewFiles();   // 清掉上次异常退出(强杀/断电)留下的预览临时文件
-        if (!ReferenceEquals(EffectVideoCombo.ItemsSource, _videos))
-            EffectVideoCombo.ItemsSource = _videos;
-        // 赋值会触发 EffectVideoCombo_SelectionChanged(读时长 + 重排时间线),不用在这里重复初始化
-        if (!ReferenceEquals(EffectVideoCombo.SelectedItem, pick)) EffectVideoCombo.SelectedItem = pick;
-        await OpenPreviewPageAsync(pick);
-        Log($"已打开预览页:{pick.Name} —— 拖时间线选位置(2~15 秒一段),再点「开始预览」");
-    }
-
-    private async void EffectVideoCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (EffectVideoCombo.SelectedItem is VideoItem it && !_trimMode)
-        {
-            await InitEffectForAsync(it);
-            // 【用户实测】在这个下拉里换素材后上面的播放器**不刷新** ⇒ 这里真的换片。
-            // 开页时给 ItemsSource/SelectedItem 也会触发一次,所以用 _previewLoadedPath 去重(只装"源真的不同")
-            if (_previewItem == null
-                || !string.Equals(_srcLoadedPath, it.Path, StringComparison.OrdinalIgnoreCase))
-            {
-                ShowOverlayShell(it);   // 换源 + 复位版式/视图(与"从列表进预览页"同一条路)
-                _effLoadedPath = null;  // 结果那条作废,免得还挂着上一条素材的成片
-                _resLoadedPath = null;  // 【倒装】同一条理由:「看处理效果」那条也要重新装(素材换了)
-                try { CmpPlayerBottom?.MediaPlayer?.Pause(); } catch { }
-                ApplyPreviewView();
-            }
-        }
-    }
-
-    /// <summary>切换素材:读时长(未知时探测)→ 重排时间线、区间夹回可用范围。</summary>
-    private async Task InitEffectForAsync(VideoItem item)
-    {
-        _effDuration = item.Duration;
-        if (_effDuration <= 0.1)
-        {
-            PreviewDeckStatus("正在读取素材时长…");
-            try
-            {
-                var d = await VideoService.ProbeDurationSeconds(item.Path);
-                if (d > 0.1) { _effDuration = d; if (item.Duration <= 0.1) item.Duration = d; }
-            }
-            catch { }
-        }
-        _effStart = 0;
-        _effLen = EffLenDefault;
-        ClampEffRange();
-        BuildPrevTicks();
-        UpdatePreviewDeck();
-        if (PreviewMeta != null) PreviewMeta.Text = string.IsNullOrWhiteSpace(item.BaseInfo) ? "" : item.BaseInfo;
-        PreviewDeckStatus(_effTooShort
-            ? $"这段素材太短(不到 {EffLenMin + 0.5:0.#} 秒),截不出预览片段 —— 直接「开始处理」整段即可。"
-            : "拖时间线选位置(蓝线=起点,白把手=这一段多长),然后点「开始预览」:用左侧当前参数真跑这一段。");
-    }
-
-    /// <summary>把起点/长度夹进可用范围:起点 0 ~ (时长-2);长度 2~15 且不超出剩余时长。</summary>
-    private void ClampEffRange()
-    {
-        double dur = _effDuration;
-        _effTimelineSpan = dur > 0.1 ? dur : 30;
-        _effTooShort = dur > 0.1 && dur < EffLenMin + 0.5;
-        if (dur > 0.1) _effStart = Math.Clamp(_effStart, 0, Math.Max(0, dur - EffLenMin));
-        else _effStart = Math.Max(0, _effStart);
-        double avail = dur > 0.1 ? Math.Max(0, dur - _effStart) : double.MaxValue;
-        _effLen = Math.Clamp(_effLen, EffLenMin, EffLenMax);
-        if (avail < double.MaxValue) _effLen = Math.Min(_effLen, Math.Max(EffLenMin, avail));
-        _effRealLen = Math.Min(_effLen, avail);
-    }
-
-    /// <summary>设置起点(秒)。seek=true 时让原片跟着跳到那一帧(拖动时间线的手感)。</summary>
-    private void SetEffStart(double seconds, bool seek, bool scrubBoth = false)
-    {
-        double old = _effStart;
-        _effStart = seconds;
-        ClampEffRange();
-        if (_effHasResult && !_effBusy && Math.Abs(_effStart - old) > 0.001) _effDirty = true;   // 区间改过 → 结果已过期
-        UpdatePreviewDeck();
-        if (seek && Math.Abs(_effStart - old) > 0.001) SeekSourceTo(_effStart, false, alsoResult: scrubBoth);
-    }
-
-    private void SetEffLen(double seconds)
-    {
-        _effLen = seconds;
-        ClampEffRange();
-        if (_effHasResult && !_effBusy) _effDirty = true;   // 区间改过 → 现有结果已过期
-        UpdatePreviewDeck();
-    }
-
-    /// <summary>让原片跳到指定秒。force=true 立即定位(松手/点击时用),否则按 200ms 节流(拖动中画面按这个节奏刷新)。
-    /// 【2026-09-18 用户:"拖动下面时间线的时候只有左边动,应该两个都配合,不然就会导致不协调"】
-    /// 实测根因就在本方法:它**只驱动 PreviewPlayer(原片)** ✗ —— 处理后那条完全没被通知 ✗,
-    /// 于是擦洗时左边动、右边不动 → 两边看到的不是同一瞬间 ✓(用户描述完全正确)。
-    /// 现在:擦洗(alsoResult=true)时**两条一起到同一时刻** ✔;
-    /// 结果播放器的目标 = 原片轴时刻 − _effStart,再夹进 [0, _effRealLen](落在片段外就贴最近边界,不越界)✔。
-    /// 注意:**拖动区间把手**时 deliberately 不驱动结果 ✗ —— 那时区间本身在变,现有结果对不上新区间,
-    /// 界面已经用"结果已过期,请重新预览"提示了 ✔(驱动它反而会给出一个"看着对齐其实错位"的假象 ✗)。</summary>
-    private void SeekSourceTo(double seconds, bool force, bool alsoResult = false)
-    {
-        try
-        {
-            // 【倒装】"原片那条" = 这个视图的角色播放器(看原片 → CmpPlayerTop;裁剪页 → PreviewPlayer)。
-            // 对比视图里画面由合成片那对负责 ⇒ 这里不动 PreviewPlayer(旧代码会把它 seek 到 _effStart,
-            // 而它装的其实是对比片 ⇒ 凭空造出"左右不协调";修它顺带治了用户报的那条)✔
-            var mp = (_compareMode ? null : _srcPlayer)?.MediaPlayer;
-            if (mp != null)
-            {
-                mp.Pause();   // 拖动时暂停,像剪辑软件一样"擦洗"
-                if (force) ApplySeekNow(mp, seconds, verify: true);
-                else RequestSeek(mp, seconds, verify: true);
-            }
-            // 处理后那条一起走(没有结果/没装片就跳过)
-            if (alsoResult && _effHasResult && !string.IsNullOrEmpty(_effOutPath))
-            {
-                var rmp = (_compareMode ? EffectPlayer : _resPlayer)?.MediaPlayer;
-                var rse = rmp?.PlaybackSession;
-                if (rmp != null && rse != null && !_cmpSingle)
-                {
-                    rmp.Pause();
-                    double want = Math.Clamp(seconds - _effStart, 0, Math.Max(0, _effRealLen));
-                    if (force) ApplySeekNow(rmp, want, verify: false);
-                    else RequestSeek(rmp, want, verify: false);
-                    // 【遮罩模式】上层那条装的也是**同一条片**(同轴)⇒ 必须一起对,否则左右两半停在不同的帧 ✗
-                    if (_maskSplitActive)
-                    {
-                        var up = PreviewPlayer?.MediaPlayer;
-                        if (up != null && !ReferenceEquals(up, rmp))
-                        {
-                            up.Pause();
-                            if (force) ApplySeekNow(up, want, verify: false);
-                            else RequestSeek(up, want, verify: false);
-                        }
-                    }
-                }
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>请求定位(合并式):拖动期间高频调用也只把**最新目标**落地,不制造 seek 风暴。
-    /// 【2026-09-23】槽位按**这条播放器**分开(见字段说明)⇒ 左右两条各自的请求不再互相覆盖。</summary>
-    private void RequestSeek(Windows.Media.Playback.MediaPlayer? mp, double seconds, bool verify)
-    {
-        if (mp == null || seconds < 0) return;
-        SubmitSeek(mp, seconds, verify, immediate: false);
-    }
-
-    /// <summary>真正"提交"一次定位请求:交给分槽合并器判"现在发"还是"寄存"。
-    /// 【纪律】两条路径(拖动合并 / 立刻落地)**都要**在"寄存"之后起那个小定时器 ——
-    /// 旧代码只在拖动那条起,而 `ApplySeekNow` 的寄存分支不起 ⇒ 暂停态(没有位置回调)目标就永久丢了 ✗。</summary>
-    private void SubmitSeek(Windows.Media.Playback.MediaPlayer mp, double seconds, bool verify, bool immediate)
-    {
-        double before = -1;
-        try { before = mp.PlaybackSession.Position.TotalSeconds; } catch { }
-        var d = _seeks.Request(mp, seconds, verify, Environment.TickCount64, before, immediate);
-        if (d == AlhPro.Core.SeekCoalescer.Decision.ApplyNow) DoApplySeek(mp, seconds, verify);
-        else StartSeekTimer();
-    }
-
-    /// <summary>真的下发一次定位(合并器已经同意"就是现在")。</summary>
-    private void DoApplySeek(Windows.Media.Playback.MediaPlayer mp, double seconds, bool verify)
-    {
-        try
-        {
-            _seekDoCount++;                     // 诊断:本次拖动真正落地了几次定位
-            var se = mp.PlaybackSession;
-            se.Position = TimeSpan.FromSeconds(Math.Max(0, seconds));
-            // 【真机实测】暂停态连续定位会被播放器吞掉 → 只补一次(原来的 8 次循环在 4K 上会把管线拖住)
-            if (verify) _ = VerifySeekOnceAsync(mp, seconds);
-            OnUiThread(RefreshCompareBar);   // 暂停时没有位置回调,主动刷一次(否则读数不动)
-        }
-        catch { }
-    }
-
-    /// <summary>把合并器里**所有**播放器寄存的目标都补发掉(小定时器 + 落地回调都走这条)。
-    /// 【为什么先全部取走再发】取走会清掉寄存标记;若就地"取一条→发一条",而那条恰好还在飞
-    /// (会被重新寄存)⇒ `while (TakeAnyWant() != null)` 就变成死循环。所以先整批取走,再依次发。</summary>
-    private void FlushPendingSeeks()
-    {
-        try
-        {
-            var batch = new List<AlhPro.Core.SeekCoalescer.Want>(8);
-            AlhPro.Core.SeekCoalescer.Want? w;
-            while ((w = _seeks.TakeAnyWant()) != null)
-            {
-                batch.Add(w.Value);
-                if (batch.Count >= 8) break;   // 上限:四条播放器 ×2,防意外风暴
-            }
-            foreach (var one in batch)
-            {
-                if (one.Key is not Windows.Media.Playback.MediaPlayer mp) continue;
-                SubmitSeek(mp, one.Seconds, one.Verify, immediate: true);
-            }
-        }
-        catch { }
-    }
-
-    private void StartSeekTimer()
-    {
-        try
-        {
-            _seekTimer ??= DispatcherQueue.CreateTimer();
-            _seekTimer.Interval = TimeSpan.FromMilliseconds(110);
-            _seekTimer.IsRepeating = false;
-            _seekTimer.Tick -= SeekTimer_Tick;
-            _seekTimer.Tick += SeekTimer_Tick;
-            _seekTimer.Stop();
-            _seekTimer.Start();
-        }
-        catch { }
-    }
-
-    /// <summary>位置回调里判断"这条播放器上一次定位落地了":落地后若还有更新的目标,立刻接着发。
-    /// 【2026-09-23 改签名:必须带上"这是哪条播放器"】旧签名只有一个 `pos`,因为当时只有**一个全局槽位**;
-    /// 现在按播放器分槽 ⇒ 拿不到 key 就无从判断。落地容差等判据全部在 `SeekCoalescer` 里(与旧实现逐字一致)。</summary>
-    private void NoteSeekMaybeLanded(Windows.Media.Playback.MediaPlayer? mp, double pos)
-    {
-        if (mp == null) return;
-        var r = _seeks.NotePosition(mp, pos, Environment.TickCount64);
-        if (r.Landed && r.FirstReport) LogPerf($"定位到 {r.Target:0.##}s", r.ElapsedMs);
-        if (r.HasPending) FlushPendingSeeks();   // 拖动期间攒下的最新目标,接着落地
-    }
-
-    private void SeekTimer_Tick(object? sender, object e)
-    {
-        try { _seekTimer?.Stop(); } catch { }
-        FlushPendingSeeks();
-    }
-
-    /// <summary>【诊断·点播放/暂停"不跟手"】分层记时,看时间花在哪一层:
-    ///   ① 点下去 → 调完 Play()/Pause() 这个 API(同步返回;大 = 界面/COM 调用慢)
-    ///   ② API 返回 → 播放器状态真的变 Paused↔Playing(媒体管线在响应;大 = 管线在忙)
-    ///   ③ 状态变了 → 位置真的开始往前走(画面真的在动;大 = 解码/预滚慢,这条最能反映"不跟手")
-    /// 用户点一次,日志里最多三行,一眼看出是哪一层。</summary>
-    private long _playT0, _playT1, _playT2;
-    private bool _playWatch;   // 正在观察这一次起播
-    private string _playTag = "";
-
-    // ===== 【2026-10-15 · 把"卡"变成数字】播放期间每 500ms 采一次"正在播的那条"的位置,
-    // 与"墙钟 × 实际倍率"比对;位置推进明显落后 ⇒ 这一次是真的卡(而不是感觉卡)。
-    // 【为什么必须在 UI 线程】读 MediaPlayerElement/MediaPlayer 的属性只能在 UI 线程,后台读会抛
-    // 0x8001010E 并直接崩进程(本文件多处注释记着这条真机教训)⇒ 用 DispatcherQueueTimer。
-    // 【为什么挂在 PlayWatchBegin 上】那是"用户按下播放"的唯一入口(预览·播放/暂停、对比·起播),
-    // 不播就不采;没有人在播时自己收表 ⇒ 不需要额外的暂停钩子,也不会有常驻定时器。
-    // 【为什么要有这条】以前只有"点下去→画面开始动"的起播延迟(①②③),以及对比模式每 5 秒的
-    // [地面] 行;**"播着播着一直卡"从来没有计量**。用户说"卡"时,这一行给出次数与最差值。
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _jankTimer;
-    private long _jankT0, _jankLastAt;
-    private double _jankLastPos;
-    private string _jankWho = "";
-    private int _jankSamples, _jankStalls;
-    private double _jankWorstAdvance, _jankWorstWindow, _jankWorstExpect;
-
-    private void JankWatchBegin()
-    {
-        try
-        {
-            _jankT0 = Environment.TickCount64;
-            _jankLastAt = _jankT0;
-            _jankLastPos = double.NaN;
-            _jankWho = "";
-            _jankSamples = 0; _jankStalls = 0;
-            _jankWorstAdvance = double.MaxValue; _jankWorstWindow = 0; _jankWorstExpect = 0;
-            _jankTimer ??= DispatcherQueue.CreateTimer();
-            _jankTimer.Interval = TimeSpan.FromMilliseconds(500);
-            _jankTimer.IsRepeating = true;
-            _jankTimer.Tick -= JankWatch_Tick;
-            _jankTimer.Tick += JankWatch_Tick;
-            _jankTimer.Start();
-        }
-        catch { }
-    }
-
-    /// <summary>找出"此刻真的在播"的那条播放器(UI 线程调用,只读)。优先用当前视图的源/成片专用条。</summary>
-    private (Microsoft.UI.Xaml.Controls.MediaPlayerElement? el, string who) FindPlayingPlayer()
-    {
-        try
-        {
-            var cand = new (Microsoft.UI.Xaml.Controls.MediaPlayerElement? el, string who)[]
-            {
-                (_resPlayer, "成片条"), (_srcPlayer, "源文件条"),
-                (PreviewPlayer, "预览片条"), (EffectPlayer, "处理效果条"),
-                (CmpPlayerTop, "对比·上条"), (CmpPlayerBottom, "对比·下条"),
-            };
-            foreach (var (el, who) in cand)
-            {
-                var mp = el?.MediaPlayer;
-                if (mp?.PlaybackSession == null) continue;
-                if (mp.PlaybackSession.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing)
-                    return (el, who);
-            }
-        }
-        catch { }
-        return (null, "");
-    }
-
-    private void JankWatch_Tick(object? sender, object e)
-    {
-        try
-        {
-            var (el, who) = FindPlayingPlayer();
-            if (el == null) { JankWatchStop(true); return; }   // 都停了:收表并给一条结论
-            long now = Environment.TickCount64;
-            double pos, rate;
-            try
-            {
-                var se = el.MediaPlayer.PlaybackSession;
-                pos = se.Position.TotalSeconds;
-                rate = se.PlaybackRate > 0 ? se.PlaybackRate : 1.0;   // 用播放器报的实际倍率(慢放预览时≠1)
-            }
-            catch { return; }
-            if (_jankWho != who || double.IsNaN(_jankLastPos))
-            {
-                _jankWho = who; _jankLastPos = pos; _jankLastAt = now; return;   // 换了播放器/第一条采样:只记基线
-            }
-            double window = now - _jankLastAt;
-            double advance = (pos - _jankLastPos) * 1000;
-            double expect = window * rate;
-            _jankLastPos = pos; _jankLastAt = now;
-            if (window < 300) return;
-            _jankSamples++;
-            if (advance >= expect * 0.5) return;   // 走了一半以上:算跟得上(位置回调本身有节拍误差)
-            _jankStalls++;
-            if (advance < _jankWorstAdvance) { _jankWorstAdvance = advance; _jankWorstWindow = window; _jankWorstExpect = expect; }
-            if (window >= 900 && advance < expect * 0.35)
-                AppLogger.Warn($"[预览卡顿] {who} 在 {window:0} ms 里位置只前进 {advance:0} ms(期望 {expect:0} ms,倍率 {rate:0.###})—— 这一刻画面是真的停住了");
-        }
-        catch { }
-    }
-
-    private void JankWatchStop(bool log)
-    {
-        try { _jankTimer?.Stop(); } catch { }
-        try
-        {
-            if (log && _jankSamples >= 2)
-            {
-                double sec = (Environment.TickCount64 - _jankT0) / 1000.0;
-                if (_jankStalls == 0)
-                    AppLogger.Info($"[预览卡顿] 本次播放观察 {sec:0.#} 秒 · 采样 {_jankSamples} 次 · 一次卡顿都没有(播放顺畅)");
-                else
-                    AppLogger.Warn($"[预览卡顿] 本次播放观察 {sec:0.#} 秒 · 采样 {_jankSamples} 次 · 卡顿 {_jankStalls} 次 · " +
-                        $"最差一次 {_jankWorstWindow:0} ms 窗口只前进 {_jankWorstAdvance:0} ms(期望 {_jankWorstExpect:0} ms)" +
-                        $"—— 位置推进跟不上墙钟 = 卡在解码/呈现侧(不是界面线程在忙别的)");
-            }
-        }
-        catch { }
-        if (log && _jankStalls > 0) KickDecodeThroughputProbe(_jankSrcPath);
-        _jankSamples = 0; _jankStalls = 0;
-    }
-
-    // ===== 【2026-10-15 · "卡"之后的因果自检】上面只证明"位置跟不上墙钟"(症状)。真要知道是不是
-    // **解码本身**跟不上,得量一次吞吐:用自带 ffmpeg + d3d11va(与处理路径同一套硬解)解这个素材
-    // 48 帧,和素材自身帧率比。只在"确实卡过"之后触发,每个会话只做一次(平时零开销)。
-    // 【诚实边界】这是 ffmpeg+d3d11va 的吞吐,**不是** Media Foundation 的实测(预览播放走 MF);
-    // 两者都是 GPU 解码,量级可参考,但不当作同一件事 —— 日志里照实这么写。
-    private bool _decodeProbeDone;
-    private string _jankSrcPath = "";
-
-    private void KickDecodeThroughputProbe(string srcPath)
-    {
-        if (_decodeProbeDone || string.IsNullOrWhiteSpace(srcPath)) return;
-        _decodeProbeDone = true;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                string ff = VideoService.FfmpegPath ?? "";
-                if (ff.Length == 0) return;
-                string? fpsStr = VideoService.ProbeFps(srcPath);
-                const int frames = 48;
-                double need = 30;
-                if (double.TryParse(fpsStr, System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out double needParsed) && needParsed > 0)
-                    need = needParsed;
-                var psi = new System.Diagnostics.ProcessStartInfo(ff)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                };
-                foreach (var a in new[] { "-hide_banner", "-nostdin", "-hwaccel", "d3d11va", "-i", srcPath,
-                                          "-an", "-sn", "-frames:v", frames.ToString(), "-f", "null", "-" })
-                    psi.ArgumentList.Add(a);
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                using var p = System.Diagnostics.Process.Start(psi);
-                if (p == null) return;
-                _ = p.StandardError.ReadToEndAsync();
-                _ = p.StandardOutput.ReadToEndAsync();
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                try { await p.WaitForExitAsync(cts.Token); } catch { try { p.Kill(true); } catch { } }
-                sw.Stop();
-                double sec = sw.Elapsed.TotalSeconds;
-                if (sec <= 0.05) return;
-                double fps = frames / sec;
-                AppLogger.Info($"[预览解码自检] 自带 ffmpeg+d3d11va 解该素材 {frames} 帧用 {sec:0.##} 秒 ≈ {fps:0.#} fps" +
-                    $" · 素材 {need:0.##} fps ⇒ " +
-                    (fps >= need * 1.5
-                        ? "解码吞吐有余量,卡不在解码本身(更像是合成/呈现与播放抢资源)"
-                        : "解码吞吐本来就吃紧 ⇒ 换更低分辨率或代理预览才有解(这也解释了别的软件为什么不卡:它们默认降采样)"));
-            }
-            catch { }
-        });
-    }
-
-    private void PlayWatchBegin(string tag)
-    {
-        _playTag = tag;
-        _playT0 = Environment.TickCount64;
-        _playT1 = 0; _playT2 = 0;
-        _playWatch = true;
-        PlayWatchArmFirstFrame();
-        JankWatchBegin();
-    }
-
-    /// <summary>【2026-09-21 加:真正的"跟手"指标】点下去 → **播放器的位置真的开始往前走**。
-    ///
-    /// 【为什么原来的 ③ 不够用(实测证据)】③ 挂在 `PlaybackSession.PositionChanged` 上,而该事件本身的
-    /// 节拍约 200~250ms(2026-09-22 自测实测:`位置回调 25 次/5s` = 200ms 一次)⇒ ③ 的读数恒在
-    /// 234/250/250/250 之间 = **量到的是事件节拍、不是延迟**;而且它第一次回调就把观察关掉 ⇒ 之后画面
-    /// 真冻住也不会再报 ✗。
-    /// 【第一版踩的坑,照实记】一开始挂的是 `MediaPlayer.VideoFrameAvailable` —— **它不触发**:
-    ///   2026-09-22 自测跑完整场(四个视角 + 播放/暂停 + 慢放)日志里一条 ④ 都没有 ⇒ 该事件需要
-    ///   `IsVideoFrameServerEnabled = true`(帧服务器模式),而本工程的播放器走的是普通视频面
-    ///   (`MediaPlayerElement` + SwapChainPanel),这个置位会换掉整条渲染路径 —— 不值得为一个埋点动它 ✗。
-    /// 【现在用的是什么】`CompositionTarget.Rendering`(每个渲染帧一次,≈16ms 分辨率)轮询四条播放器的
-    /// 位置:谁先比"按下那一刻"往前走了 >1ms,那一下就是"画面开始动"的近似(位置推进 = 时钟在跑 =
-    /// 解码器已经交得出帧)。只挂到第一帧推进或 5 秒超时为止,之后立刻摘掉(零长期开销)。
-    /// 【诚实的边界】"位置推进"不等于"像素已经点亮";但 ③ 只能给 200ms 的量程地板,④ 能给 16ms 的,
-    /// 两者对照着看才判断得出"延迟到底在管线里还是在渲染上"。</summary>
-    private void PlayWatchArmFirstFrame()
-    {
-        PlayWatchDisarmFirstFrame();
-        _frameLogged = false;
-        _frameWatchDeadline = _playT0 + 5000;
-        // 快照四条播放器"按下那一刻"的位置:谁先越过它,谁就是这次起播的那条
-        for (int i = 0; i < 4; i++)
-        {
-            _framePos0[i] = -1;
-            try { _framePos0[i] = FrameWatchSession(i)?.Position.TotalSeconds ?? -1; } catch { }
-        }
-        try
-        {
-            _frameTick = (_, _) =>
-            {
-                try
-                {
-                    long now = Environment.TickCount64;
-                    if (now > _frameWatchDeadline || _frameLogged) { PlayWatchDisarmFirstFrame(); return; }
-                    for (int i = 0; i < 4; i++)
-                    {
-                        double p;
-                        try { p = FrameWatchSession(i)?.Position.TotalSeconds ?? -1; } catch { continue; }
-                        if (p < 0 || _framePos0[i] < 0) continue;
-                        if (p > _framePos0[i] + 0.001)
-                        {
-                            _frameLogged = true;
-                            AppLogger.Info($"[性能] {_playTag}:④点下去→位置开始前进 {now - _playT0} ms(第 {i + 1} 条播放器;"
-                                + "这个分辨率是 ~16ms —— ③ 那条受 PositionChanged 200~250ms 节拍限制,只能当地板看)");
-                            PlayWatchDisarmFirstFrame();
-                            return;
-                        }
-                    }
-                }
-                catch { }
-            };
-            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += _frameTick;
-        }
-        catch { }
-    }
-
-    /// <summary>按序号取四条播放器的回放会话(只有"跟手"埋点用;UI 线程上调用)。</summary>
-    private Windows.Media.Playback.MediaPlaybackSession? FrameWatchSession(int i)
-    {
-        var mp = i switch
-        {
-            0 => EffectPlayer?.MediaPlayer,
-            1 => PreviewPlayer?.MediaPlayer,
-            2 => CmpPlayerTop?.MediaPlayer,
-            _ => CmpPlayerBottom?.MediaPlayer,
-        };
-        return mp?.PlaybackSession;
-    }
-
-    private void PlayWatchDisarmFirstFrame()
-    {
-        if (_frameTick != null)
-        { try { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= _frameTick; } catch { } _frameTick = null; }
-    }
-
-    private System.EventHandler<object>? _frameTick;
-    private readonly double[] _framePos0 = new double[4];
-    private long _frameWatchDeadline;
-    private bool _frameLogged;
-
-    private void PlayWatchAfterApiCall()
-    {
-        if (!_playWatch) return;
-        _playT1 = Environment.TickCount64;
-        long d = _playT1 - _playT0;
-        if (d > 30) AppLogger.Info($"[性能] {_playTag}:①点下去→API 返回 {d} ms(素材 {_cmpLoadedW}×{_cmpLoadedH})");
-    }
-
-    /// <summary>【2026-09-21 加:起播路上的"分步计时"】用户 2026-09-21 反馈的**精确定位**是
-    /// 「按下播放/暂停后要等一下画面才动」,而且**四个视图都有** ⇒ 病根必然在四条分支**共有**的那几步上。
-    /// 现有埋点只给了三个粗粒度台阶(①API ②状态变 ③画面走),②与③之间到底花了多久、花在哪一步,
-    /// 一条证据都没有 ⇒ 只能靠猜(本仓库为这个症状已经猜过 4 轮,见 `_qa\会话交接_20260917.md` §31)。
-    /// 所以这里补"分步":每一步都按**距按下那一刻的累计毫秒**记一行,谁吃掉了时间一眼可见。
-    /// 【为什么用累计而不是步内耗时】用户感知的是"按下去到画面动"的总时长,累计值直接对上那个感受;
-    /// 步内差值可自行相减。只在 >30ms 时记(正常步骤不该刷屏),所以一次播放最多几行。</summary>
-    private void PlayWatchStep(string what)
-    {
-        if (!_playWatch) return;
-        long d = Environment.TickCount64 - _playT0;
-        if (d > 30) AppLogger.Info($"[性能] {_playTag}:· 起播分步[{what}] 累计 {d} ms");
-    }
-
-    /// <summary>把 MediaPlayer 认成名(日志用)。四个播放器按元素认,认不出就返回 ?(不抛)。</summary>
-    private string MpName(Windows.Media.Playback.MediaPlayer? mp)
-    {
-        try
-        {
-            if (mp == null) return "null";
-            if (ReferenceEquals(mp, EffectPlayer?.MediaPlayer)) return "EffectPlayer";
-            if (ReferenceEquals(mp, PreviewPlayer?.MediaPlayer)) return "PreviewPlayer";
-            if (ReferenceEquals(mp, CmpPlayerTop?.MediaPlayer)) return "CmpPlayerTop";
-            if (ReferenceEquals(mp, CmpPlayerBottom?.MediaPlayer)) return "CmpPlayerBottom";
-        }
-        catch { }
-        return "?";
-    }
-
-    private void PlayWatchStateChanged()
-    {
-        if (!_playWatch || _playT1 == 0) return;
-        _playT2 = Environment.TickCount64;
-        long d = _playT2 - _playT1;
-        if (d > 30) AppLogger.Info($"[性能] {_playTag}:②API 返回→状态变 {d} ms(共 {_playT2 - _playT0} ms,素材 {_cmpLoadedW}×{_cmpLoadedH})");
-    }
-
-    private void PlayWatchPositionMoved()
-    {
-        if (!_playWatch || _playT2 == 0) return;
-        _playWatch = false;
-        long d = Environment.TickCount64 - _playT2;
-        if (d > 30) AppLogger.Info($"[性能] {_playTag}:③状态变→画面开始走 {d} ms(点下去到出画面共 {Environment.TickCount64 - _playT0} ms)");
-    }
-
-    /// <summary>真正落地一次定位(单击/松手/对齐这类"别再等了"的场合)。
-    /// 【2026-09-23】改走**分槽**合并器:已有定位在飞时同样只能寄存,但**寄存之后一定起小定时器**
-    /// (旧实现这里不起 ⇒ 暂停态没有位置回调 = 目标永久丢失,这正是"一条跳了另一条没跳"的一条来源)。</summary>
-    private void ApplySeekNow(Windows.Media.Playback.MediaPlayer mp, double seconds, bool verify)
-    {
-        if (mp == null || seconds < 0) return;
-        SubmitSeek(mp, seconds, verify, immediate: true);
-    }
-
-    /// <summary>定位/播放落地的耗时统计(诊断用)。默认只在**超过 400ms** 时记一条 ——
-    /// 平时不吵,下次真机再遇到"卡/不跟手"时,日志里能直接看到是哪次定位慢、慢到多少。
-    /// 调优时把 <see cref="LogAllSeekStats"/> 打开可把每一次都打出来。</summary>
-    private const bool LogAllSeekStats = false;
-    private static void LogPerf(string what, long ms)
-    {
-        if (LogAllSeekStats || ms > 400) AppLogger.Info($"[性能] {what} 落地耗时 {ms} ms");
-    }
-
-    private static async Task VerifySeekOnceAsync(Windows.Media.Playback.MediaPlayer mp, double target)
-    {
-        try
-        {
-            await Task.Delay(180).ConfigureAwait(false);
-            var se = mp.PlaybackSession;
-            if (Math.Abs(se.Position.TotalSeconds - Math.Max(0, target)) > 0.15)
-            {
-                se.Position = TimeSpan.FromSeconds(Math.Max(0, target));   // 被吞掉 → 再补一次(到此为止)
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>刷新控制区的数字/高亮/按钮文案,并重排时间线。</summary>
-    private void UpdatePreviewDeck()
-    {
-        if (EffectRunBtn == null || PrevTimeline == null) return;
-        if (EffectStartValueText != null) EffectStartValueText.Text = EffTime(_effStart);
-        string avail = _effDuration > 0.1
-            ? $"预览 {EffTime(_effStart)} ~ {EffTime(_effStart + _effRealLen)} · 共 {_effRealLen:0.#} 秒"
-            : $"预览 {EffTime(_effStart)} 起 {_effRealLen:0.#} 秒";
-        string note = _effDuration > 0.1 && _effDuration < EffLenMax + 0.5
-            ? $" · 素材只有 {_effDuration:0.#} 秒,这一段就是整段"
-            : (_effRealLen < _effLen - 0.05 ? $" · 素材只剩 {_effRealLen:0.#} 秒" : "");
-        if (EffectRangeText != null) EffectRangeText.Text = avail + note;
-        EffectRunBtn.Content = _effHasResult ? "重新预览" : "开始预览";
-        EffectRunBtn.IsEnabled = !_effBusy && !_effTooShort && _effRealLen >= EffLenMin - 0.01;
-        if (SavePreviewBtn != null) SavePreviewBtn.IsEnabled = _effHasResult && !_effBusy && !string.IsNullOrEmpty(_effOutPath);
-        if (EffectDirtyHint != null)
-            EffectDirtyHint.Visibility = (_effDirty && _effHasResult && !_effBusy) ? Visibility.Visible : Visibility.Collapsed;
-        UpdateLenChipVisual();
-        LayoutPrevTimeline();
-    }
-
-    /// <summary>长度快选按钮的高亮(当前长度所在的那个用强调色)。</summary>
-    private void UpdateLenChipVisual()
-    {
-        var accent = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var s) && s is Style st ? st : null;
-        foreach (var b in new[] { EffectLenChip2, EffectLenChip3, EffectLenChip5, EffectLenChip10, EffectLenChip15 })
-        {
-            if (b == null) continue;
-            bool on = double.TryParse(b.Tag as string, NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
-                      && Math.Abs(v - _effLen) < 0.05;
-            b.Style = on ? accent : null;
-        }
-    }
-
-    /// <summary>把「起点/长度」画到预览时间线上:亮区=这一段,蓝线=起点,白把手=右端。</summary>
-    private void LayoutPrevTimeline()
-    {
-        try
-        {
-            if (PrevTimeline == null || PrevRangeBar == null || PrevHeadGrip == null || PrevEndGrip == null) return;
-            double w = PrevTimeline.ActualWidth - EffTimelinePad * 2;
-            if (w <= 4) return;
-            double span = Math.Max(0.5, _effTimelineSpan);
-            double pps = w / span;
-            double X(double t) => EffTimelinePad + Math.Clamp(t, 0, span) * pps;
-            PrevRangeBar.Margin = new Thickness(X(_effStart), 20, 0, 0);
-            PrevRangeBar.Width = Math.Max(3, _effRealLen * pps);
-            PrevHeadGrip.Margin = new Thickness(X(_effStart) - 10, 0, 0, 0);
-            PrevEndGrip.Margin = new Thickness(X(_effStart + _effRealLen) - 7, 16, 0, 0);
-        }
-        catch { }
-    }
-
-    /// <summary>时间线刻度:按宽度铺 6~10 个标签(时长越长,间隔越大)。裁剪/预览两条线共用。</summary>
-    private static void BuildTicksInto(Canvas canvas, double width, double span)
-    {
-        try
-        {
-            if (canvas == null) return;
-            canvas.Children.Clear();
-            double w = width - EffTimelinePad * 2;
-            if (w <= 40) return;
-            span = Math.Max(0.5, span);
-            double[] steps = { 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600 };
-            double step = steps.FirstOrDefault(s => span / s <= 8, 3600);
-            for (double t = 0; t <= span + 0.001; t += step)
-            {
-                var tb = new TextBlock { Text = EffTime(t), FontSize = 10, Opacity = 0.5 };
-                Canvas.SetLeft(tb, EffTimelinePad + t / span * w - 14);
-                Canvas.SetTop(tb, 0);
-                canvas.Children.Add(tb);
-            }
-        }
-        catch { }
-    }
-
-    private void BuildPrevTicks()
-    {
-        if (PrevTimeline == null || PrevTicks == null) return;
-        BuildTicksInto(PrevTicks, PrevTimeline.ActualWidth, _effTimelineSpan);
-    }
-
-    private void PrevTimeline_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        BuildPrevTicks();
-        LayoutPrevTimeline();
-    }
-
-    private void PrevTimeline_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (PrevTimeline == null || _effTooShort) return;
-        try
-        {
-            double x = e.GetCurrentPoint(PrevTimeline).Position.X;
-            double span = Math.Max(0.5, _effTimelineSpan);
-            double w = PrevTimeline.ActualWidth - EffTimelinePad * 2;
-            if (w <= 4) return;
-            double pps = w / span;
-            double headX = EffTimelinePad + _effStart * pps;
-            double endX = EffTimelinePad + (_effStart + _effRealLen) * pps;
-            // 命中判定:先看是不是抓把手/游标,否则"点哪跳哪"(剪辑软件的常规手感)
-            if (Math.Abs(x - endX) <= 16) _ptlDrag = 2;
-            else if (Math.Abs(x - headX) <= 16) _ptlDrag = 1;
-            else
-            {
-                _ptlDrag = 1;
-                // 【2026-09-18】"点哪跳哪"属于**擦洗**:两条播放器一起到同一时刻 ✔(用户:两个都配合才对)
-                SetEffStart((x - EffTimelinePad) / pps, true, scrubBoth: true);
-            }
-            PrevTimeline.CapturePointer(e.Pointer);
-            PrevTimeline.Focus(FocusState.Pointer);
-        }
-        catch { }
-    }
-
-    private void PrevTimeline_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_ptlDrag == 0) return;
-        try
-        {
-            double x = e.GetCurrentPoint(PrevTimeline).Position.X;
-            double span = Math.Max(0.5, _effTimelineSpan);
-            double w = PrevTimeline.ActualWidth - EffTimelinePad * 2;
-            if (w <= 4) return;
-            double t = Math.Clamp((x - EffTimelinePad) / (w / span), 0, span);
-            if (_ptlDrag == 1) SetEffStart(t, true, scrubBoth: true);   // 【2026-09-18】拖动时两条一起走 ✔(用户:两个都配合才对)
-            else SetEffLen(Math.Round(Math.Max(EffLenMin, t - _effStart) * 10) / 10);   // 长度 0.1 秒步进
-        }
-        catch { }
-    }
-
-    private void PrevTimeline_PointerReleased(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_ptlDrag == 1) SeekSourceTo(_effStart, true, alsoResult: true);   // 松手落地那一次也带上处理后那条 ✔
-        _ptlDrag = 0;
-        try { PrevTimeline?.ReleasePointerCapture(e.Pointer); } catch { }
-    }
-
-    private static string EffTime(double s)
-        => TimeSpan.FromSeconds(Math.Max(0, s)).ToString(@"mm\:ss\.f");
-
-    /// <summary>时间线上的键盘微调:←/→ 一帧,PageUp/PageDown 一秒(剪辑软件的常规手感)。</summary>
-    private void PrevTimeline_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
-    {
-        double frame = 1.0 / EffFrameRate();
-        switch (e.Key)
-        {
-            case Windows.System.VirtualKey.Left: SetEffStart(_effStart - frame, true); e.Handled = true; break;
-            case Windows.System.VirtualKey.Right: SetEffStart(_effStart + frame, true); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageUp: SetEffStart(_effStart - 1.0, true); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageDown: SetEffStart(_effStart + 1.0, true); e.Handled = true; break;
-        }
-    }
-
-    /// <summary>素材帧率(用于 ←/→ 一帧步进);探不到就按 30fps 算。</summary>
-    private double EffFrameRate()
-    {
-        try
-        {
-            if (double.TryParse(_previewItem?.FpsProbe, NumberStyles.Float, CultureInfo.InvariantCulture, out var f) && f > 1)
-                return f;
-        }
-        catch { }
-        return 30.0;
-    }
-
-    /// <summary>起点 ±0.1 秒(精确微调,拖动很难拖到 0.1 秒)。</summary>
-    private void EffectStartNudge_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button b || b.Tag is not string ts) return;
-        if (!double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) return;
-        SetEffStart(Math.Round((_effStart + d) * 10) / 10, true);
-    }
-
-    /// <summary>长度快选(2/3/5/10/15 秒)。</summary>
-    private void EffectLenChip_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button b || b.Tag is not string ts) return;
-        if (!double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return;
-        SetEffLen(v);
-    }
-
-    /// <summary>视图三选一:0=看原片 1=看处理效果 2=左右对比。</summary>
-    private void PreviewViewRadios_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_viewSyncing) return;
-        SyncSegViewVisual(PreviewViewRadios?.SelectedIndex ?? 0);
-        ApplyPreviewView();
-    }
-
-    private void ApplyPreviewView()
-    {
-        try
-        {
-            if (_trimMode) return;   // 裁剪页永远只看原片
-            // 【测试缝】每次应用视图时都读一次(便于自动化测试"切视图 = 换比例"而无需退出页面 ✓);
-            // 文件/环境变量不存在时**完全无副作用** ✓(不是用户功能,已记入交接文档)
-            try
-            {
-                string? tsp = Environment.GetEnvironmentVariable("ALH_TEST_SPLIT");
-                if (string.IsNullOrWhiteSpace(tsp))
-                {
-                    var f = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "alh_test_split.txt");
-                    if (File.Exists(f))
-                    {
-                        tsp = File.ReadAllText(f).Trim();
-                        // 【2026-09-19 事故:这个测试缝文件把用户的线"自己重置"了 ✗✗】
-                        // 用户报「左右对比那个线为什么会自己重置」——根因就是它:我自动化测试时写下的
-                        // `%TEMP%\alh_test_split.txt`(内容 0.5)留在了用户机器上,而这段代码**每刷新一次视图就读一次**
-                        // ⇒ 用户把线拖到哪儿,下一次布局刷新就被强行按回 0.5(正中)✗
-                        // 修法:临时文件**读一次就删**(一次性);再加静态闩锁 —— 每次运行最多注入一次;
-                        // 只有**环境变量**才允许"重复注入"(那是测试脚本显式设的,用户机器上不会有)✔
-                        try { File.Delete(f); } catch { }
-                        _seamFromFileUsed = true;
-                    }
-                }
-                if (!string.IsNullOrWhiteSpace(tsp)
-                    && !(_seamFromFileUsed && _seamAppliedOnce)
-                    && double.TryParse(tsp, System.Globalization.NumberStyles.Float,
-                                       System.Globalization.CultureInfo.InvariantCulture, out var tv2))
-                {
-                    _compareSplit = Math.Clamp(tv2, 0.05, 0.95);
-                    _seamAppliedOnce = true;
-                    AppLogger.Info($"[测试缝] 分割比例设为 {_compareSplit:0.###}(一次性;此后用户拖动不再被覆盖)");
-                }
-            }
-            catch { }
-            int mode = PreviewViewRadios?.SelectedIndex ?? ViewOriginal;
-            // 【真机踩坑】RadioButtons 在换模板/初始化的一瞬间会报 SelectedIndex = -1(实测日志里出现过 "-1->0"),
-            // 那条"既不是原片也不是对比"的空视图会让下面的装片分支重装一遍结果播放器 → 用户刚拖到的位置被冲掉。
-            // 这种瞬时状态一律忽略:保持上一次的视图。
-            if (mode < 0) mode = _lastViewMode < 0 ? ViewOriginal : _lastViewMode;
-            int prevMode = _lastViewMode;   // 刚才在看哪个视图(切视图时用它做"时间线统一")
-            // 【倒装 · 一次定稿】这个视图里"源文件那条 / 成片那条"是谁 —— 本方法此后**只读字段**,
-            // 不再有任何"用的时候按 _compareMode/_cmpSingle 现算"的属性(那正是第一次翻车的根因)。
-            BindViewPlayers(mode);
-            _viewGen++;                     // 连点视图切换:迟到的"对齐/装片"回调一律作废
-            long viewGen = _viewGen;
-            bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
-            bool isSplit = mode == ViewSplit;
-            // 【两者同时 → 两侧同区域缩放形态】(用户 2026-09-19 要求)只登记"要不要",真正的启用/退出收口在
-            // ApplyPlayerClip 里(那里是所有布局路径的必经之处 ⇒ 不会被后面的代码把裁切冲掉)✔
-            _zmWant = false;   // 【实时缩放已撤销】不再进入该形态(2026-09-19 用户要求)
-            _zmWantPath = _cmpClipPath;
-            _compareMode = mode == ViewBoth || mode == ViewSplit;
-            UpdatePreviewLoadWarn();   // 【用户要求】高分辨率素材红字提示(解码负载)✔
-            Crumb($"视频预览页 · 切到「{ViewModeName(mode)}」");   // 【2026-10-15】退出诊断的用户操作面包屑
-            // 【两者同时 · 方案 B —— 已按用户实测撤回】用户实测:① 切换卡 ② 右边看着仍降采样(符合事先说明:
-            // 并排每侧只有 ~775px,屏幕尺寸就是上限)③ **左边卡不动** ✗✗ 第③条是硬故障(把原片装进一个同时
-            // 被对比机制驱动的播放器,装载/起播时序打架)⇒ 立即退回原合成片路径 ✔
-            // 结论:这条路收益本就很小(屏幕每侧仍 ~775px),风险却动到播放核心 ✗
-            // (2026-09-19 这里原本还推荐去用那个"原画质对比"功能,它已于 2026-09-23 按用户要求删掉)
-            //
-            // 【2026-09-27 · 用户反馈「预览左右对比那个**左边原视频**没了…左边显示的是处理后的画面(两边看起来一样)」】
-            // 结论:原来那条"同一条并排合成片 + 遮罩裁切"的路,在真机上已经给不出"左边原片"了
-            // (合成片里那一半本来就是**缩过的半幅**,而不是用户要的"源文件整幅画面")。
-            // ⇒ 「左右对比」改走**方案 B 的两文件形态**:左 = 用户的**源文件**、右 = **处理成片**,各自原生像素、各自解码;
-            //    分割线只改**两幅各自的可见宽度**(纯裁切:播放器数量不变、零重烘焙、零换片)。
-            // 边界(如实写明,不吹):这是**两个解码器、两个时钟**,靠既有同步链维持同一时刻
-            //   (_effStart 绝对轴换算 + 位置回调里的速率微调/硬对齐 + 150ms 看门狗),
-            //   与遮罩版式"同一条片、结构性零漂移"不同 —— 这条路上漂移是**可能**出现的(有兜底,但不是结构保证)。
-            // 【为什么只给「左右对比」】用户只报了左右对比,而且「两者同时」当前依赖的是那条**合成片**路径
-            //   (方案 B 早前在「两者同时」上被用户实测撤回过)⇒ 这里 `_twoFileWant` **只在 ViewSplit 为真**,
-            //   「两者同时」一字不改 ✔(硬约束 4)。
-            _twoFileWant = isSplit && hasResult
-                        && _previewItem != null && !string.IsNullOrWhiteSpace(_previewItem.Path)
-                        && !string.IsNullOrEmpty(_effOutPath);
-            _twoFileSrc = _previewItem?.Path; _twoFileProc = _effOutPath;
-            // 【2026-09-18 架构调整(用户:"要的是实时滑动 实时响应 像商业软件一样…能不能好好重构一下")】
-            // 左右对比**不再用"烘焙一条分割片"**(每个位置要重合成,4K 上要 1~9 秒 → 拖线永远不跟手),
-            // 改成**两个播放器实时裁切**:上层 = 原片(**源文件,不重编码**,裁到线的左边),
-            // 下层 = 处理后片段(线的右边露出来)。拖线时**只改两边的裁切矩形** —— 零 seek、零重合成,
-            // 手到线到、画面同时就分。原来的五条症状里,和 seek 有关的那几条本来就是被"seek 纠偏"搞出来的,
-            // 现在的同步纪律是**只做速率微调 ±2%,绝不 seek**(见 SetCompareSync 里的说明)。
-            // 「两者同时」仍然是单播放器播那条烘焙好的并排片(那条绝不会有漂移,给"要绝对稳"的场合用)。
-            // 【2026-09-18 架构定稿(用户:"为什么就是不协调 为什么就是卡卡的…联网找最优解")】
-            // 联网查到的正解:平台用 **MediaTimelineController** 去同步多个 MediaPlayer ✓ ——
-            // 而"两个各自独立的时钟 + 事后纠偏"这条路本身就是错的 ✗(我改了 4 轮都在补这个洞)。
-            // 定稿架构:
-            //   · **播放**:单播放器 + 烘焙好的分割片 → **一条时钟,不可能不协调、不可能因纠偏而卡** ✓
-            //   · **拖线那一瞬间**:两个播放器实时裁切(只改裁切矩形 = 零 seek、零重合成)✓
-            //   · 松手 → 后台按新位置重合成(带进度提示),合好无缝切回单片 ✓
-            // 于是"速率微调 / 漂移看门狗 / 硬对齐"这套补丁**只在拖线那一刻**可能用到,正常播放根本不需要 ✓。
-            // 【定稿 · 用户方案(2026-09-18)】左右对比 = 左边播**用户的源文件**(原图、零重编码)、
-            // 右边播**带绝对时间偏移的处理后副本**;两条同轴(实测 MediaPlayer 认绝对时间轴)✔
-            // → 拖线只改裁切遮罩:**零重生成** ✔;播放/定位/倍速走**同一个 MediaTimelineController**,一个时钟同控两条 ✔
-            // 偏移副本没做出来时退回"单播放器播并排合成片"(那条烘焙在 50%,至少不会飘 ✓)。
-            // 【2026-09-18 · 分段交付】偏移副本+控制器的**地基已验证**(remux 平移时间戳实测 42.5s ✓、
-            // MediaPlayer 认绝对时间轴实测 00:30/00:36 ✓),但"偏移感知"的整套联动还没接完:
-            // 播放条的范围/定位映射、双播放器的同步都要改成以 `_effStart` 为原点(否则滑条会把播放器
-            // 定位到片段之外 ✗)。**没有接完就不上线** —— 所以这一步先把新路径关掉,保持已验证的
-            // "单播放器播并排合成片"行为(那条绝不漂移,是本会话实测过的 ✓)。下一步把映射一起改掉再打开 ✓。
-            // 【2026-09-18 定稿 · 架构退回"单播放器播合成片"】
-            // 用户最终要求(明确且不容妥协):**处理完两条都在开头 ✔ 点播放立刻同时播 ✔ 结尾同时结束 ✔ 左右必须协调 ✔**。
-            // 这个要求只有"**一个播放器 + 一条合成了两半画面的片**"能*结构上保证* —— 一条时钟、一个文件,
-            // 起点/播放/结束天然一致,不靠任何纠偏 ✗→✓。
-            // "两个独立播放器 + 偏移副本 + 控制器"能省掉拖线时的一次重合成,但两条始终是两个解码器、两个时钟,
-            // 反复出现"只有一边动/不协调"(用户已多次反馈 ✗)→ 按排查纪律「同一处 6 次以上修不好 = 架构错了」,
-            // 这个架构**放弃** ✗;偏移副本那套代码保留在下面(留作以后真要再做时复用),但默认关闭 ✔。
-            const bool OffsetPathEnabled = false;
-            bool segOk = OffsetPathEnabled && isSplit && _cmpSegPath != null && File.Exists(_cmpSegPath);
-            // 只有左右对比的**双播放器**形态才挂控制器(挂上后两个播放器的位置由同一个时钟驱动)
-            ApplyTimelineController(segOk && _compareMode);
-            string? cmpWant = isSplit ? (segOk ? _cmpSegPath : _cmpSplitPath) : _cmpClipPath;
-            bool cmpReady = isSplit ? (segOk || _cmpSplitReady) : _cmpClipReady;
-            // 有偏移副本 → 走**双播放器**(左=源文件,右=偏移副本);没有 → 退回单片
-            // 【2026-09-27】再加一条:左右对比走**两文件形态**时也绝不许走"单播放器播合成片"
-            // (那条路上台面的是烘焙好的合成片,左边那一半又变成"缩过的半幅" ✗)
-            _cmpSingle = _compareMode && !_dividerDrag && cmpReady
-                      && !string.IsNullOrEmpty(cmpWant) && File.Exists(cmpWant)
-                      && !segOk
-                      && !_twoFileWant;
-            // 分割线能不能拖:只有「左右对比」那个视图可拖,而且是**实时**的(只改裁切,不改片)。
-            bool lineDraggable = _compareMode && isSplit;
-            // 【用户反馈 2026-09-18:"没有处理的时候「两者同时」布局不对,应该是左边原片、右边未处理占位"】
-            // 原因:没结果时走的是双播放器回退 —— 原片被**按 1:1 裁掉右半**塞在左半格,而真正合成好的
-            // 「两者同时」是**左右各半幅、每半幅缩 50%**(合成片 1280×360)。两者版式完全不同 → 看着像布局错了。
-            // 这里让"没结果"的「两者同时」提前摆成最终版式:原片整幅缩 50% 放进左半格,右半格留给占位提示。
-            _origHalfLeft = _compareMode && !isSplit && !hasResult;
-            ApplyOriginalHalfScale(_origHalfLeft);
-            // 占位提示也挪到**右半格居中**(原来是在整个播放区居中 → 一半压在原片上,看着更像"布局乱了")
-            try
-            {
-                if (EffectPlayerHint != null)
-                {
-                    double wArea = PlayerArea?.ActualWidth ?? 0;
-                    EffectPlayerHint.Margin = _origHalfLeft && wArea > 40
-                        ? new Thickness(wArea / 2, 0, 0, 0)
-                        : new Thickness(0);
-                }
-            }
-            catch { }
-            // 【倒装 · 四个画面主机的可见性一次定稿】当前视图那一对显示,**另一对只改可见性、绝不卸载**
-            // (不卸载 = 下次切回零装载 —— 这正是治"切到看处理效果黑屏卡 3.5 秒"的关键)。
-            // 对比视图照旧全部交给 PreviewPlayerHost/EffectPlayerHost(对比子系统一字不改)。
-            bool cmpView = _compareMode;
-            if (CmpPlayerHostTop != null)
-                CmpPlayerHostTop.Visibility = (!cmpView && mode == ViewOriginal) ? Visibility.Visible : Visibility.Collapsed;
-            if (CmpPlayerHostBottom != null)
-                CmpPlayerHostBottom.Visibility = (!cmpView && mode == ViewEffect && hasResult) ? Visibility.Visible : Visibility.Collapsed;
-            if (PreviewPlayerHost != null)
-                PreviewPlayerHost.Visibility = cmpView
-                    ? ((_cmpSingle || mode == ViewEffect) ? Visibility.Collapsed : Visibility.Visible)
-                    : Visibility.Collapsed;
-            if (EffectPlayerHost != null)
-                EffectPlayerHost.Visibility = (cmpView && mode != ViewOriginal) ? Visibility.Visible : Visibility.Collapsed;
-            // 【倒装 · 兜底】把**当前视图不显示**的那一对主机的几何彻底归零 —— 防止"遮罩版式"的残留
-            // 让「看原片/看处理效果」看起来像"画面被那条线切成一条"(用户实测报告)✔ 幂等、零副作用。
-            if (cmpView)
-            {
-                NormalizeHostGeometry(CmpPlayerHostTop);  NormalizePlayerElement(CmpPlayerTop);
-                NormalizeHostGeometry(CmpPlayerHostBottom); NormalizePlayerElement(CmpPlayerBottom);
-            }
-            else
-            {
-                NormalizeHostGeometry(PreviewPlayerHost);  NormalizePlayerElement(PreviewPlayer);
-                NormalizeHostGeometry(EffectPlayerHost);   NormalizePlayerElement(EffectPlayer);
-                try { if (PlayerArea != null) PlayerArea.Clip = null; } catch { }   // 遮罩模式给播放区加的裁切一并对掉
-            }
-            if (CompareSplitter != null)
-            {
-                // 【2026-09-18 用户:"两者同时为什么中间有左右的线"】分割线**只属于「左右对比」** ✗→✓
-            // 旧写法按 `_compareMode` 判可见性,而「两者同时」的 _compareMode 也是 true ✗ → 于是那条线
-            // 在不该出现的地方也显示出来(用户一眼就看出不对)。改为按**视图本身**判定 ✔
-            CompareSplitter.Visibility = isSplit ? Visibility.Visible : Visibility.Collapsed;
-                CompareSplitter.IsHitTestVisible = lineDraggable;
-                CompareSplitter.Width = lineDraggable ? 28 : 2;
-                if (CmpSplitHandle != null) CmpSplitHandle.Visibility = lineDraggable ? Visibility.Visible : Visibility.Collapsed;
-            }
-            if (CmpLabelLeft != null)
-                CmpLabelLeft.Visibility = (_compareMode || mode == ViewOriginal) ? Visibility.Visible : Visibility.Collapsed;
-            if (CmpLabelRight != null)
-                CmpLabelRight.Visibility = (_compareMode || mode == ViewEffect) ? Visibility.Visible : Visibility.Collapsed;
-            UpdateCompareLabels();
-            if (CmpBuildingText != null)
-            {
-                // 【2026-09-27】左右对比已经改用**两个真实文件**渲染 ⇒ 后台那条合成片与它无关,
-                // 不许再在这个视图上压一条"正在后台合成对比片"(那是给「两者同时」用的)✔
-                bool showBuild = _compareMode && !_cmpSingle && !_twoFileBoth && hasResult && _cmpClipRendering;
-                if (showBuild && CmpBuildingLabel != null)
-                    CmpBuildingLabel.Text = CompareBuildText(isSplit, _compareSplit, _cmpClipPct);
-                CmpBuildingText.Visibility = showBuild ? Visibility.Visible : Visibility.Collapsed;
-            }
-            // 【播放条四个视图都用】用户 2026-09-18:"这个左右对比的播放器可以其他的也用这个" ——
-            // 预览页(裁剪页除外)一律用这套自绘播放控件;播放器自带的控件全部关掉,免得两套控件打架/行为不一致。
-            _barOnOriginal = mode == ViewOriginal;
-            // 【倒装】播放条跟"这个视图里该被驱动的那条":看原片 = CmpPlayerTop、看处理效果 = CmpPlayerBottom、
-            // 两者同时/左右对比 = EffectPlayer(合成片那条)。旧写法把这条写死在 PreviewPlayer/EffectPlayer 上,
-            // 换上专用播放器后就没人驱动它了(这正是"装了也没人播起来"的那类坑)。
-            var barMp = _trimMode
-                ? PreviewPlayer.MediaPlayer
-                : (_compareMode ? EffectPlayer.MediaPlayer : (_barOnOriginal ? _srcPlayer?.MediaPlayer : _resPlayer?.MediaPlayer));
-            _barSession = barMp?.PlaybackSession;
-            CacheBarPlayer(barMp);   // 【线程】媒体回调只读字段,绝不在这里读控件属性
-            // 【线程】原片播放器的引用也在 UI 线程抓好(媒体回调要用它,不能在那里读控件属性)
-            _origMpCache = _compareMode ? PreviewPlayer.MediaPlayer : _srcPlayer?.MediaPlayer;
-            _origSessionCache = _origMpCache?.PlaybackSession;
-            HideBuiltInTransportControls();
-            EnsureBarSync();
-            RefreshCompareBar();
-            ApplyMuteState();   // 静音键的状态/慢动作自动静音要在切视图后仍然正确
-            if (CompareBar != null)
-            {
-                // 【四个视图都显示播放条】用户 2026-09-18:"这个左右对比的播放器可以其他的也用这个"
-                ShowCompareBarTemporarily();
-                UpdateRateButtons();          // 倍率按钮显示用户当前选的那档(不清零)
-            }
-            // 提示文字在【最底层】:没有结果时把结果区也收起来,免得空播放器(黑底)把提示盖住
-            if (EffectPlayerHint != null)
-            {
-                if (mode == ViewOriginal || hasResult) EffectPlayerHint.Visibility = Visibility.Collapsed;
-                else
-                {
-                    EffectPlayerHint.Text = _compareMode
-                        ? "这一半会显示处理后的效果\n先点下面的「开始预览」跑出结果,再回来看对比"
-                        : "点下面「开始预览」,处理结果会在这里播放";
-                    EffectPlayerHint.Visibility = Visibility.Visible;
-                }
-            }
-            SyncSegViewVisual(mode);
-            SyncEffectPendingCard();
-            // 结果还没生成时,结果区不显示(否则那半会是一块黑底,把底层提示盖掉)
-            if (!hasResult && mode != ViewOriginal) EffectPlayerHost.Visibility = Visibility.Collapsed;
-            // 【清晰度自证】切到「看处理效果」时,把"这一条放的是不是原生像素"如实记一行(见上面的硬规矩注释)。
-            try { if (!_compareMode && mode == ViewEffect && hasResult) LogResultNativeResolution(); } catch { }
-            // 【倒装 · 装片路由】单视图各自**常驻自己那条**(源没变就一次都不装);对比视图照旧装合成片。
-            // 「看原片」= CmpPlayerTop 装源文件、「看处理效果」= CmpPlayerBottom 装预览成片 ——
-            // 成片在预览出结果时已经"预装"过一次(见 WarmResultPlayer)⇒ 这里正常是 0 ms。
-            bool wasAutoPlay = _effAutoPlay;   // 新预览结果:装片后要自动从头播(这条要传给下面的时间线接续)
-            if (!_compareMode)
-            {
-                if (mode == ViewOriginal && _previewItem != null && CmpPlayerTop != null
-                    && !string.Equals(_srcLoadedPath, _previewItem.Path, StringComparison.OrdinalIgnoreCase))
-                {
-                    var swLoad = System.Diagnostics.Stopwatch.StartNew();
-                    CmpPlayerTop.Source = MediaSource.CreateFromUri(new Uri(_previewItem.Path));
-                    _srcLoadedPath = _previewItem.Path;
-                    swLoad.Stop();
-                    Log($"[性能] 切视图装片耗时 {swLoad.ElapsedMilliseconds} ms(源文件 → 看原片专用播放器)");
-                    StartPlaybackWhenReady(CmpPlayerTop, _previewItem.Path, 0, viewGen);
-                }
-                if (mode == ViewEffect && hasResult && !string.IsNullOrEmpty(_effOutPath) && CmpPlayerBottom != null
-                    && !string.Equals(_resLoadedPath, _effOutPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    var swLoad = System.Diagnostics.Stopwatch.StartNew();
-                    CmpPlayerBottom.Source = MediaSource.CreateFromUri(new Uri(_effOutPath!));
-                    _resLoadedPath = _effOutPath;
-                    swLoad.Stop();
-                    Log($"[性能] 切视图装片耗时 {swLoad.ElapsedMilliseconds} ms(成片 → 看处理效果专用播放器)");
-                    StartPlaybackWhenReady(CmpPlayerBottom, _effOutPath!, 0, viewGen);
-                }
-            }
-            else if (!hasResult && _previewItem != null
-                     && !string.Equals(_previewLoadedPath, _previewItem.Path, StringComparison.OrdinalIgnoreCase))
-            {
-                // 【没结果时的对比视图】旧版式是"原片摆左半格 / 裁在线的左边",那条是 PreviewPlayer 在做 ⇒
-                // 保持旧路径(把源文件放进 PreviewPlayer),于是"没跑过预览就看对比"的版式与改动前逐像素一致 ✔
-                PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(_previewItem.Path));
-                _previewLoadedPath = _previewItem.Path;
-                RecacheMediaRefs("没结果时的对比视图装原片后");   // 【2026-09-23】同上:装片后必须重抓引用
-            }
-            if (_compareMode && hasResult)
-            {
-                // 【倒装 · 2026-09-19 · 实测日志逮到的真凶】「左右对比」这条要装的是**遮罩模式真正要用的那条
-                // 并排合成片**(_cmpClipPath),不能再按 `_effOutPath`(预览成片)预装 ✗。
-                // 为什么:预览完第一条分割片**没有**单独烘焙(见 StartCompareClipBuild 里 `if (false)`),
-                // 于是「左右对比」里 `_cmpSingle` 恒为 false ⇒ 这里会按 `_effOutPath` 给 EffectPlayer 换一次源 ✗,
-                // 紧接着 TryMaskSplit 又发现"装的不是并排片"再换一次 ✗ ⇒ **每进一次「左右对比」= 两次换源**:
-                // 媒体被重新打开、两条装载完成时刻不同 ⇒ 正是用户报的"播放中切回左右对比两边不协调"✓
-                // (实测:19:37:29 / 19:37:42 / 19:37:55 每次进入都是"装片 2~3 ms + 遮罩再装一次")。
-                // 修法:这条直接装遮罩要用的那条 ⇒ 遮罩的 `effOk` 一进来就成立 ⇒ **切回左右零装载** ✔
-                // 【2026-09-27】遮罩版式总开关关掉后(MaskSplitEnabled=false)这里恒 false ⇒ 「左右对比」装的是
-                // **原生预览成片** `_effOutPath`(见下面 want 的三元表达式),而不是那条并排合成片 ✔。
-                // 保留 `MaskSplitEnabled &&` 是为了"一行打开"时行为与打开前逐字一致(遮罩还会自己装它要的那条)✔
-                bool maskWillUse = MaskSplitEnabled && isSplit && !segOk && _cmpClipReady
-                                   && !string.IsNullOrEmpty(_cmpClipPath) && File.Exists(_cmpClipPath!);
-                string? want = maskWillUse ? _cmpClipPath : (_cmpSingle ? cmpWant : _effOutPath);
-                if (!string.IsNullOrEmpty(want) && want != _effLoadedPath)
-                {
-                    double keep = 0; bool wasPlaying = false;
-                    try
-                    {
-                        var sesNow = EffectPlayer.MediaPlayer?.PlaybackSession;
-                        if (sesNow != null)
-                        {
-                            keep = sesNow.Position.TotalSeconds;
-                            wasPlaying = sesNow.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-                        }
-                    }
-                    catch { }
-                    if (maskWillUse)
-                    {
-                        _cmpLoadedW = _cmpClipW;
-                        _cmpLoadedH = _cmpClipH;
-                    }
-                    else
-                    {
-                        _cmpLoadedW = _cmpSingle ? (isSplit ? _cmpSplitW : _cmpClipW) : 0;
-                        _cmpLoadedH = _cmpSingle ? (isSplit ? _cmpSplitH : _cmpClipH) : 0;
-                    }
-                    _effLoadedPath = want;
-                    // 【埋点】装片(换 MediaSource)也是切视图那 0.9 秒的嫌疑之一:只有"换了片"才走这里 ✓
-                    var swLoad = System.Diagnostics.Stopwatch.StartNew();
-                    LoadEffectSource(want, keep, wasPlaying || _effAutoPlay);
-                    swLoad.Stop();
-                    Log($"[性能] 切视图装片耗时 {swLoad.ElapsedMilliseconds} ms"
-                      + (maskWillUse ? "(并排合成片 → 遮罩那两条共用;仅换片时发生)" : "(仅换片时发生)"));
-                }
-                else if (_cmpSingle && want == _effLoadedPath)
-                {
-                    _cmpLoadedW = isSplit ? _cmpSplitW : _cmpClipW;
-                    _cmpLoadedH = isSplit ? _cmpSplitH : _cmpClipH;
-                }
-            }
-            _effAutoPlay = false;
-            EnsureBarSync();   // 【重订】新装的片会换掉 PlaybackSession,老订阅会哑(不重订 ⇒ 播放条停在 0:00)
-            ApplyPlayerClip();
-            SetCompareSync(_compareMode);
-            if (_cmpSingle) EnsureCompareWatchdog(false);   // 单播放器:没有"要约束的原片"了,看门狗下岗
-            // 【2026-09-18 根因修复 · 三条症状同一个病根】藏起来的那条**不再暂停** ✗→✓
-            // 旧写法 `Pause()` 的唯一理由是"否则两路声音一起响" —— 但它带来连锁代价:
-            // 藏起来那条停在原地 → 两条时间线每秒都在拉开 → 每次切回来都要做一次**精确 seek** ✗,
-            // 而本机实测**一次 seek 就要 813~1094 ms**(大素材要从关键帧解码)✗ →
-            // 切视角卡 1~2 秒 ✓、紧接着的播放暂停排在 seek 后面不跟手 ✓、进度条也挤在同一条路上 ✓。
-            // 现在:两条**都继续播**,只把藏起来的那条**静音**(声音问题由静音解决 ✓),
-            // 时间线因此在结构上始终一致 → 切视角退化成"显示/隐藏"(实测 80 ms ✓)✓,
-            // 播放暂停也只是一次 Play/Pause,不再排队等 seek ✓。
-            // 【静音纪律收口到 ApplyMuteState 一处】当前视图里"该出声的那条"按用户设置,
-            // **其余三条一律静音**。为什么必须这样:倒装后共有四个播放器,藏起来的那一对仍在继续播
-            // (时间线才与可见那条一致 ⇒ 切回来零 seek),所以只能靠静音保证只有一路声音 ✔
-            ApplyMuteState();
-            // 播放条(四个视图同一套)刷一次:片段播完后不再有位置回调,不主动读一次会一直显示 0:00/0:00
-            RefreshCompareBar();
-            TryMaskSplit(isSplit);   // 【遮罩式】左右对比走"同一条片 + 遮罩线";失败自动退回上面的常规版式 ✓
-            // 【倒装 · 四条时间线统一】把"刚才在看的那条"的时刻/播放状态接到"现在要看的这条"上,
-            // 并把**不在这个视图里的那一对暂停**(只暂停,绝不卸载)。
-            // 必须放在 TryMaskSplit **之后**:遮罩模式要知道"上层那条装的也是同一条片"(两条都要对)✔
-            if (hasResult) _ = TransferTimelineAcrossViewSwitchAsync(prevMode, mode, viewGen, wasAutoPlay);
-            // 【用户实测 2026-09-19】切回「左右对比」时线没跟到用户拖的位置:上面 ApplyPlayerClip 的 _cmpSingle 分支
-            // 是按**烘焙位置**(_cmpSplitBaked)落的线,而用户真正拖到的是 _compareSplit ⇒ 这里按它再落一次 ✔
-            if (_compareMode) RefreshSplitterPlacement();
-            _lastViewMode = mode;
-            UpdatePreviewDiag($"切视图 {prevMode}->{mode}");   // 【诊断】写进设置里的报告,便于事后查 ✔
-        }
-        catch { }
-    }
-
-    /// <summary>【倒装 · 2026-09-19】切视图后把"四条时间线"接起来(用户 2026-09-18 要求:"播放到哪,另一个也播放到哪")。
-    /// 口径:所有播放器都换算到**原片轴的绝对时刻** ——
-    ///   · 看原片那条 = 绝对秒;· 成片那条 = 绝对秒 − `_effStart`(预览片段从 _effStart 起);· 对比那条 = 同样 0 基点。
-    /// 做法:以【刚才在看的那条】的时刻与播放状态为准,把【现在要看的这条】对过去(差值 ≤0.5 秒就不 seek:
-    ///   一次定位要几百毫秒~1 秒,而 0.5 秒的起始帧偏差肉眼不可辨),然后把**不在这个视图里的那一对暂停**(不卸载)。
-    /// 为什么要暂停而不是像以前那样"藏着继续播":以前只有两个播放器,藏一个继续播等于零成本;
-    ///   现在有两对(四个),两对同时播就是四路 4K 解码 ⇒ 必然卡(本机 RTX 4060 Laptop)。
-    /// 在播就接着播、暂停就还是暂停 —— 切过去不会"卡在旧位置"也不会"自己开始播"。</summary>
-    private async Task TransferTimelineAcrossViewSwitchAsync(int prevMode, int mode, long gen, bool autoPlayed = false)
-    {
-        try
-        {
-            if (prevMode < 0 || prevMode == mode) return;   // 空视图/不是切视图(比如合成片刚就绪)就不用管
-            ViewPlayersOf(prevMode, out var pSrc, out var pRes);   // 【纯函数】上一刻那对,不受本方法里字段改写影响
-            var prevEl = prevMode == ViewOriginal ? pSrc : pRes;   // 上一刻"用户真正在看"的那条
-            if (prevEl == null) return;
-            var prevSe = prevEl.MediaPlayer?.PlaybackSession;
-            double abs = prevMode == ViewOriginal ? CmpPos(prevSe) : _effStart + CmpPos(prevSe);
-            bool playing = CmpPlaying(prevSe);
-            if (abs < 0) abs = 0;
-
-            // ① 先把"不在这个视图里的那一对"暂停(只暂停,绝不卸载/不清源 —— 下次切回零装载的关键)
-            bool cmpView = mode == ViewBoth || mode == ViewSplit;
-            var keepA = cmpView ? PreviewPlayer : CmpPlayerTop;
-            var keepB = cmpView ? EffectPlayer : CmpPlayerBottom;
-            foreach (var el in new[] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom })
-            {
-                if (el == null || ReferenceEquals(el, keepA) || ReferenceEquals(el, keepB)) continue;
-                try { el.MediaPlayer?.Pause(); } catch { }
-            }
-
-            // ② 把"现在要看的这条"对到同一时刻(片段里那两条按 0 基点换算)
-            // 【例外】刚跑完预览、合成片刚落地的这一次装片:位置与播放状态由装片那条路
-            // (`_effAutoPlay` → PositionEffectAndPlayAsync/AlignAndPlayAsync)负责 ——
-            // 这里再插手会把它刚播起来的画面又按停(用户就看到"预览完不播了")✗
-            if (autoPlayed) { Log("[时间线统一] 新预览结果刚装好:位置/播放交由装片那条路,本次不做对齐"); return; }
-            ViewPlayersOf(mode, out var nSrc, out var nRes);
-            double clipT = Math.Max(0, abs - _effStart);
-            if (mode == ViewOriginal)
-            {
-                await AlignViewPlayerAsync(nSrc, abs, playing, gen);
-            }
-            else if (mode == ViewEffect)
-            {
-                await AlignViewPlayerAsync(nRes, clipT, playing, gen);
-                // 顺带把"原片那条"也带到同一时刻:两条都保持能播 ⇒ 下次切回「看原片」也不用再对齐 ✔
-                await AlignViewPlayerAsync(nSrc, abs, playing, gen);
-            }
-            else
-            {
-                await AlignViewPlayerAsync(nRes, clipT, playing, gen);                 // EffectPlayer(合成片/并排片)
-                if (_maskSplitActive)
-                {
-                    // 【2026-09-23 修 · 遮罩模式必须让两条"互相咬合",不能各自"差不多就行"】
-                    // 旧写法:上层也**对到 clipT、容差 0.5 秒** ⇒ 两条可以一个偏 +0.5、另一个偏 −0.5,
-                    // 相差最多 **1 秒**;而中间那条线上放的就是这两半并排比着看 ⇒ 用户报的"不协调"正是它。
-                    // 真机日志实证(2026-09-22 12:48 那次 UI 自测):
-                    //   `[性能] 切视图对齐(CmpPlayerBottom):差 302 ms → 跳过定位(容差内)` ——
-                    //   302ms 的偏差被"容差内"放过了,而在并排画面里 302ms 是**肉眼一眼能看出的不同帧**。
-                    // 现在:上层对到**下层此刻读到的位置**(而不是对到 clipT),容差按"一帧"给(30ms ≈ 30fps 一帧)
-                    // ⇒ 两条互相之间最多差 60ms,且与用户正看着的那一帧对齐。
-                    double anchor = clipT;
-                    try
-                    {
-                        var res = nRes?.MediaPlayer?.PlaybackSession;
-                        if (res != null && res.NaturalDuration.TotalSeconds > 0.05) anchor = res.Position.TotalSeconds;
-                    }
-                    catch { }
-                    await AlignViewPlayerAsync(nSrc, anchor, playing, gen, tolSec: MaskPairToleranceSec);
-                }
-                else if (_twoFileBoth)
-                {
-                    // 【2026-09-27 · 左右对比两文件形态:两条**必须**是同一时刻】
-                    // 上层装的是**源文件**(绝对轴)、下层是**预览片段**(片段轴,片段从 `_effStart` 秒起)⇒
-                    // 上层的目标 = `_effStart + 下层此刻的位置`。
-                    // 为什么必须在这里做:进入这个视图时下层**刚被换源**(从合成片换成 `_effOutPath`),
-                    // 位置会被打回 0;而暂停态**没有任何东西会纠正上层**(暂停不触发位置回调;看门狗只管"原片别越过区间";
-                    // AlignMaskPairAsync/RealignMaskIfIdle 都只在遮罩态生效)⇒ 左 0 秒 vs 右 N 秒,一眼两个时刻 ✗。
-                    // 【顺序】上面那句 `AlignViewPlayerAsync(nRes, clipT, …)` 已经**带校验定位**地把下层对到上一刻
-                    // ⇒ 这里读到的就是它落地后的真实位置,上层再跟上 ⇒ 顺序确定、没有两个 seek 抢同一个目标 ✔
-                    double anchor2 = clipT;
-                    try
-                    {
-                        var res2 = nRes?.MediaPlayer?.PlaybackSession;
-                        if (res2 != null && res2.NaturalDuration.TotalSeconds > 0.05) anchor2 = res2.Position.TotalSeconds;
-                    }
-                    catch { }
-                    await AlignViewPlayerAsync(nSrc, _effStart + Math.Max(0, anchor2), playing, gen, tolSec: MaskPairToleranceSec);
-                }
-            }
-            if (gen != _viewGen) return;   // 连点视图切换:这一轮已经过期,不要再写状态
-            ApplyCmpRateToAll(false);      // 倍率(用户选的档)在换条/换片后必须活着 ✔
-            Log($"[时间线统一] {prevMode}->{mode}: 当前时刻(原片轴)={EffTime(abs)} 播放中={playing}"
-              + $" → 已对到同一时刻(装片耗时之外只做对齐;四条播放器各自常驻自己的源)");
-        }
-        catch { }
-    }
-
-    /// <summary>把某条播放器对到目标秒(差值 ≤ 容差就跳过定位),并接上播放状态 + 用户倍率。
-    /// 【为什么单视图的容差是 0.5 秒】本机实测一次定位要 813~1094 ms(大素材要从关键帧解码),
-    /// 每次切换都精确定位 = 切一次卡一秒;而 0.5 秒偏差只影响"切过去那一瞬间的起始帧",肉眼不可辨 ✔
-    /// 【2026-09-23 · 容差改成参数】遮罩左右对比**不能**用这个 0.5 秒 —— 见调用点(那两条是同一条片、
-    /// 同屏并排比着看,偏差要按"一帧"算)。</summary>
-    private async Task AlignViewPlayerAsync(Microsoft.UI.Xaml.Controls.MediaPlayerElement? el, double targetSec, bool play, long gen,
-        double tolSec = 0.5)
-    {
-        try
-        {
-            var mp = el?.MediaPlayer;
-            var se = mp?.PlaybackSession;
-            if (mp == null || se == null) return;
-            double cur = -999;
-            try { cur = se.Position.TotalSeconds; } catch { }
-            double gap = Math.Abs(cur - targetSec);
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            bool didSeek = gap > tolSec;
-            if (didSeek) { await SeekAndVerifyAsync(mp, targetSec, 2); if (gen != _viewGen) return; }
-            sw.Stop();
-            Log($"[性能] 切视图对齐({ElName(el)}):差 {gap * 1000:0} ms(容差 {tolSec * 1000:0} ms)→ {(didSeek ? "做了定位" : "跳过定位(容差内)")}"
-              + $",耗时 {sw.ElapsedMilliseconds} ms,播放中={play}");
-            ApplyCmpRateToAll(false);
-            if (play) { try { mp.Play(); } catch { } } else { try { mp.Pause(); } catch { } }
-        }
-        catch { }
-    }
-
-    private static bool CmpPlaying(Windows.Media.Playback.MediaPlaybackSession? s)
-    {
-        try { return s != null && s.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing; }
-        catch { return false; }
-    }
-
-    /// <summary>读结果播放器的"片段内时刻"。【为什么这里要减 _effStart】左右对比走"偏移副本 + 一个控制器"时,
-    /// 右边那条的时间轴是**绝对**的(和用户源文件同轴)→ 直接读出来是绝对秒;而全app的显示/同步/滑条
-    /// 都按"片段内时刻"算 → 在这里统一换算一次,所有调用点自动正确 ✔(单点收口,不必改四处显示)。
-    /// 非控制器路径(单播放器合成片等)行为完全不变 ✔。</summary>
-    private double CmpPos(Windows.Media.Playback.MediaPlaybackSession? s)
-    {
-        try
-        {
-            double pos = s?.Position.TotalSeconds ?? 0;
-            if (TlActive && _cmpSegOffset > 0.05 && pos > _cmpSegOffset - 0.5) pos -= _cmpSegOffset;
-            return pos < 0 ? 0 : pos;
-        }
-        catch { return 0; }
-    }
-
-    /// <summary>
-    /// 把某条片装进结果播放器(单播放器路径的唯一入口):装好后定位到 seekTo 秒并按需起播。
-    /// 【为什么把定位留到 MediaOpened 之后】装源的同一瞬间设 Position 会被播放器吞掉(实测:
-    /// 直接"设位置然后立刻 Play"会从旧位置起步),所以这里只记下意图,由 StartBothPlayers 落地。
-    /// </summary>
-    private void LoadEffectSource(string path, double seekTo, bool play)
-    {
-        try
-        {
-            _effStarted = null;              // 换片:允许重新起播
-            _effGen++;                       // 连点视图切换:只让最后一次装片真正落地(否则旧装片的迟到回调会乱定位)
-            _cmpPendingSeek = seekTo;
-            _cmpPendingPlay = play;
-            EffectPlayer.Source = MediaSource.CreateFromUri(new Uri(path));
-            SetCompareSync(_compareMode);
-            RecacheMediaRefs("成片条装片后");   // 【2026-09-23】装片会创建/替换 MediaPlayer ⇒ 缓存引用必须重抓
-            StartEffectPlaybackWhenReady(path, 0, _effGen);
-        }
-        catch { }
-    }
-
-    /// <summary>单播放器:装片完成 → 定位到该在的位置,需要就播。
-    /// 【线程】本方法由 MediaOpened 触发(媒体线程),碰控件一律回 UI 线程(与 AlignAndPlayAsync 同口径)。</summary>
-    private async Task PositionEffectAndPlayAsync()
-    {
-        try
-        {
-            var mp = EffectPlayer.MediaPlayer;
-            var se = mp?.PlaybackSession;
-            if (mp == null || se == null) return;
-            double d = 0; try { d = se.NaturalDuration.TotalSeconds; } catch { }
-            double t = _cmpPendingSeek;
-            bool play = _cmpPendingPlay;
-            // 慢放:换片后播放器会把速率复位成 1,这里补回用户选的那档
-            ApplyCmpRateToAll(false);
-            if (t > 0.02) await SeekAndVerifyAsync(mp, d > 0.1 ? Math.Min(t, Math.Max(0, d - 0.05)) : t, 3);
-            else if (play && d > 0.1) { try { if (se.Position > TimeSpan.FromMilliseconds(120)) se.Position = TimeSpan.Zero; } catch { } }
-            if (play)
-            {
-                mp.Play();
-                OnUiThread(() => { SetCmpPlayGlyph(true); RefreshCompareBar(); });
-            }
-            else OnUiThread(RefreshCompareBar);
-        }
-        catch { }
-    }
-
-    /// <summary>
-    /// 进对比模式时先把自绘播放条读一次:片段播完后不再有位置回调,
-    /// 不读一次就会一直显示 0:00/0:00(用户看到的就是"播放面板没反应")。
-    /// </summary>
-    private void RefreshCompareBar()
-    {
-        try
-        {
-            if (CmpSeek == null) return;
-            if (_cmpSeekDrag) return;   // 【2026-09-19 修·牵引闪烁】用户正在拖:任何位置回调都不许写滑块 ✔
-            var se = ActiveBarSession();
-            double pos = se?.Position.TotalSeconds ?? 0;
-            double d = se?.NaturalDuration.TotalSeconds ?? 0;
-            _cmpSeekSync = true;
-            try
-            {
-                CmpSeek.Value = d > 0.05 ? Math.Clamp(pos / d * 100, 0, 100) : 0;
-                if (CmpTime != null) CmpTime.Text = $"{EffTime(pos)} / {EffTime(d)}";
-                SetCmpPlayGlyph(se != null && se.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing);
-            }
-            finally { _cmpSeekSync = false; }
-        }
-        catch { }
-    }
-
-    /// <summary>
-    /// 对比模式的看门狗(UI 线程,150ms 一跳)。为什么要有它:
-    /// 媒体回调跑在媒体线程上、又容易在播放/暂停切换时漏掉,结果就是"左边原片会突破预览区间把整片播完"
-    /// (用户真机反馈)。这里在 UI 线程上定期读一次真实状态并强制约束,行为可预期、也不依赖回调是否送到:
-    ///   ① 片段在播 → 原片跟着播,漂移超 0.25 秒就定位回去;
-    ///   ② 片段停了 / 播到末尾 → 原片立刻暂停(绝不越过区间);
-    ///   ③ 播放条同步刷新。
-    /// </summary>
-    private void EnsureCompareWatchdog(bool on)
-    {
-        try
-        {
-            if (on)
-            {
-                _cmpWatchdog ??= DispatcherQueue.CreateTimer();
-                _cmpWatchdog.Interval = TimeSpan.FromMilliseconds(150);
-                _cmpWatchdog.IsRepeating = true;
-                _cmpWatchdog.Tick -= CmpWatchdog_Tick;
-                _cmpWatchdog.Tick += CmpWatchdog_Tick;
-                _cmpWatchdog.Start();
-            }
-            else _cmpWatchdog?.Stop();
-        }
-        catch { }
-    }
-
-    /// <summary>【2026-09-21 预览播放的「地面数据」】每 5 秒一行,回答五个问题:
-    ///   ① 位置回调到底有没有在跑(`位置回调 N 次/5s`;N=0 且 from=看门狗 ⇒ 回调死了);
-    ///   ② 跑了但走的哪条分支(`进同步分支`);③ 两个播放器各自的状态/位置/时长与漂移;
-    ///   ④ 倍率是"写"了还是"跳过"了(写 = 播放管线重定时 = 卡);
-    ///   ⑤ 这条数据是"谁"打出来的 —— 这一项本身就是证据(见下)。
-    ///
-    /// 【为什么要有出参 from,而且必须有两个调用点】
-    ///   看门狗(150ms)在**单播放器**模式下会自己 Stop(那正是用户最常待的视图)⇒ 只在看门狗里打,
-    ///   最需要它的场景反而没有数据 ✗;而只在位置回调里打,又永远报不出"回调根本没触发" ✗。
-    ///   所以:两个地方都调,共用一个 5 秒节流 —— 谁先到谁打,`from` 说明是谁。
-    ///   两条都活着时不会重复刷屏;信号弱的那一侧(回调死 / 看门狗停)则由 `from` 直接暴露。
-    /// 【线程】位置回调在媒体线程上,这里只读字段 + 写日志(AppLogger 是线程安全的),不碰任何控件。</summary>
-    private void MaybeLogGroundData(string from, double clipPos, double clipDur, bool clipPlaying,
-        bool clipAtEnd, bool origPlaying)
-    {
-        try
-        {
-            long now = Environment.TickCount64;
-            if (now - _groundLogAt <= 5000) return;
-            _groundLogAt = now;
-            double origPos = 0, origDur = 0;
-            try { origPos = _origSessionCache?.Position.TotalSeconds ?? 0; } catch { }
-            try { origDur = _origSessionCache?.NaturalDuration.TotalSeconds ?? 0; } catch { }
-            double driftMs = (origPos - (_maskSplitActive ? clipPos : _effStart + clipPos)) * 1000;
-            AppLogger.Info($"[地面] 预览播放({from}):位置回调 {_cmpPosEvents} 次/5s"
-                + $" · 视图={_lastViewMode} 单播放器={_cmpSingle} 遮罩={_maskSplitActive}"
-                + $" · 片段[{(clipPlaying ? "播" : "停")}{(clipAtEnd ? "·片尾" : "")} {clipPos:0.###}/{clipDur:0.###}s]"
-                + $" · 原片[{(origPlaying ? "播" : "停")} {origPos:0.###}/{origDur:0.###}s]"
-                + $" · 漂移 {driftMs:0}ms · 进同步分支={_cmpSyncBranchEntered}"
-                + $" · 同步动作={_cmpSyncAction}"
-                + $" · 倍率 目标{_cmpRate:0.###} · 倍率写入/跳过 {_rateWrites}/{_rateSkip}"
-                + $" · 上次位置回调 {(_cmpPosLastAt == 0 ? -1 : now - _cmpPosLastAt)} ms 前");
-            _cmpPosEvents = 0; _rateWrites = 0; _rateSkip = 0;
-            _cmpSyncAction = "未触发";
-        }
-        catch { }
-    }
-
-    private void CmpWatchdog_Tick(object? sender, object e)
-    {
-        if (!_compareMode || _cmpSingle) { _cmpWatchdog?.Stop(); return; }   // 单播放器:没有要约束的原片,下岗
-        try
-        {
-            var eff = EffectPlayer.MediaPlayer;
-            var se = eff?.PlaybackSession;
-            var om = PreviewPlayer.MediaPlayer;
-            var os = om?.PlaybackSession;
-            if (se == null || om == null || os == null) return;
-            // ===== 【2026-09-23 自愈】先对账:媒体回调用的那几个缓存引用会不会已经变成孤儿 =====
-            // (装片会给元素创建/替换 MediaPlayer;而媒体线程读不到控件属性,只能读缓存的引用)
-            // 不对账的后果是**静默失效**:位置回调里那段"原片同步"什么都不做、地面数据的漂移变成假数。
-            // 这里 150ms 一次、只比"症状"(见 RefsLookStale,不做引用比较);一旦发现就重抓 + 重挂回调并写日志。
-            if (RefsLookStale(om, os, eff, se, se?.NaturalDuration.TotalSeconds ?? 0))
-            {
-                // 限流:同一症状反复出现时不要每 150ms 重挂一次回调(那条路只在"真的坏了"时才走到)
-                long nowTick = Environment.TickCount64;
-                if (nowTick - _lastRefHealAt > 2000)
-                {
-                    _lastRefHealAt = nowTick;
-                    RecacheMediaRefs("看门狗对账:缓存引用与活体不一致");
-                }
-                om = PreviewPlayer.MediaPlayer;
-                os = om?.PlaybackSession;
-                if (om == null || os == null) return;
-            }
-            double clipPos = se.Position.TotalSeconds;
-            double clipDur = se.NaturalDuration.TotalSeconds;
-            bool clipPlaying = se.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-            bool clipAtEnd = clipDur > 0.05 && clipPos >= clipDur - 0.03;
-            double want = _effStart + (clipDur > 0.05 ? Math.Min(clipPos, clipDur) : clipPos);
-            if (_duration > 0.1) want = Math.Min(want, Math.Max(0, _duration - 0.05));
-            bool origPlaying = os.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-            // 【2026-09-17 用户反馈:左边还是多跑一段】边界改用【这次预览的时长】(_effRealLen,滑块上那个长度)——
-            // 播放器报的 NaturalDuration 有时读不到,一读不到保险就失效。越过边界立刻暂停并拉回。
-            double boundLen = _effRealLen > 0.3 ? _effRealLen : clipDur;
-            if (boundLen > 0.05 && os.Position.TotalSeconds > _effStart + boundLen + 0.15)
-            {
-                om.Pause();
-                try { os.Position = TimeSpan.FromSeconds(_effStart + boundLen); } catch { }
-                origPlaying = false;
-            }
-            if (clipPlaying && !clipAtEnd)
-            {
-                // 只保证"原片别停":对齐在按下播放时做(AlignAndPlayAsync)。
-                // 【真机教训】这里如果持续 seek 纠偏,会把媒体管线拖垮 —— 实测片段卡在 1.8 秒播不动。
-                if (!origPlaying) om.Play();
-            }
-            else if (origPlaying) om.Pause();   // ② 越界/片段停了 → 立刻停住原片
-            // ===== 【2026-09-23 加:停住态的兜底对齐】=====
-            // 【为什么必须有】上面那两支只管"在播"的情形;停住/片尾时**没有任何东西会纠正位置**,
-            // 而那时又拿不到位置回调(暂停不触发 PositionChanged)⇒ 两条停在不同时刻就永远停在那里。
-            // 用户实测的停住态漂移 -1416ms ~ +546ms 就是这么留下的(播放中反而只有 208ms)。
-            RealignMaskIfIdle(clipPos, os.Position.TotalSeconds, clipPlaying, origPlaying);
-            // ===== 【2026-09-21 地面数据】每 5 秒一行,无条件 =====
-            // 【它要回答的三个问题】① 位置回调到底有没有在跑(没跑 → 频率 0);② 跑了但走的哪条分支;
-            // ③ 两个播放器各自的状态/位置/时长与漂移 —— 有这三样,"卡/不协调"就不再靠猜。
-            // 放在看门狗里(150ms 一跳)而不是位置回调里:看门狗在 UI 线程且**必然**每 150ms 跑一次,
-            // 于是"回调频率为 0"也能被如实报出来(放在回调里就永远报不出"没触发"这种情况)。
-            // ===== 【2026-09-21 地面数据】交给共享的 MaybeLogGroundData(见那里的说明) =====
-            // 【为什么不能只放在这个看门狗里】看门狗在 `_cmpSingle`(单播放器)时会**自己 Stop**
-            // (见 CmpWatchdog_Tick 第一行)—— 而单播放器正是用户最常待的视图 ⇒ 放这里等于"最需要它的地方看不见"。
-            MaybeLogGroundData("看门狗", clipPos, clipDur, clipPlaying, clipAtEnd, origPlaying);
-            // ③ 播放条
-            // 【2026-09-19 修·牵引闪烁】拖动期间**绝不回灌滑块** —— 拖动时两条都在定位,
-            // 它们的 PositionChanged 若写回滑块,就会把滑块拽到别处(用户实测"牵引闪烁到其他地方")✗→✔
-            if (CmpSeek != null && !_cmpSeekDrag)
-            {
-                _cmpSeekSync = true;
-                try
-                {
-                    if (clipDur > 0.05) CmpSeek.Value = Math.Clamp(clipPos / clipDur * 100, 0, 100);
-                    if (CmpTime != null) CmpTime.Text = $"{EffTime(clipPos)} / {EffTime(clipDur > 0 ? clipDur : 0)}";
-                }
-                finally { _cmpSeekSync = false; }
-            }
-            SetCmpPlayGlyph(clipPlaying);
-        }
-        catch { }
-    }
-
-    /// <summary>把界面更新切回 UI 线程(媒体回调跑在媒体线程上,直接碰控件会抛异常)。</summary>
-    private void OnUiThread(Action action)
-    {
-        try
-        {
-            var dq = DispatcherQueue;
-            if (dq == null || dq.HasThreadAccess) { action(); return; }
-            dq.TryEnqueue(() => { try { action(); } catch { } });
-        }
-        catch { }
-    }
-
-    // ---------- 对比模式控制条:淡入淡出 + 播放中自动隐藏(业界惯例,参考 Video.js 的 show/hide controls)
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cmpBarTimer;   // 自动隐藏计时(2.5 秒,用户指定)
-
-    /// <summary>【测试缝 · 2026-09-23】`ALH_TEST_KEEP_BAR=1` ⇒ 对比播放条**不自动淡出**(一直可点)。
-    /// 【为什么需要】播放 2.5 秒后播放条会淡出(Collapsed),于是它里面的按钮(播放/暂停、慢放档…)
-    ///   **从 UIA 树里消失** ⇒ 自动回归脚本点不到(实测报 `element not found: CmpRate1Btn`)。
-    ///   而让它重新出现只能靠"鼠标在画面上动一下"—— 那正是铁律禁止的键鼠注入 ✗。
-    /// 【纪律】与 ALH_TEST_VIDEO / ALH_TEST_SPLIT 同一套:只认环境变量、进程内读一次、
-    ///   不设它时行为与改动前**逐字一致**(用户正常启动完全不受影响)。</summary>
-    private static readonly bool TestKeepBar =
-        Environment.GetEnvironmentVariable("ALH_TEST_KEEP_BAR") == "1";
-
-    /// <summary>淡入(180ms)/淡出(300ms)用透明度动画 —— 不再用 Visibility 硬切(那是"咔"一下,也是用户看到的"渐显一下")。</summary>
-    private void FadeCompareBar(bool show)
-    {
-        try
-        {
-            if (CompareBar == null) return;
-            // 【测试缝】不让它淡出(见 TestKeepBar 的说明);显示那条路照走,保证可见且可点。
-            if (!show && TestKeepBar)
-            {
-                CompareBar.Visibility = Visibility.Visible;
-                CompareBar.Opacity = 1;
-                CompareBar.IsHitTestVisible = true;
-                return;
-            }
-            if (show)
-            {
-                // 【响应慢的一条来源】鼠标一动就重建一个 Storyboard(对比模式里鼠标在画面上移会几十次/秒)。
-                // 已经完全显示时就不再跑动画,只把可见性/命中测试保证好 —— 少这一下动画,点击响应更跟手。
-                bool already = CompareBar.Visibility == Visibility.Visible && CompareBar.Opacity >= 0.99 && CompareBar.IsHitTestVisible;
-                CompareBar.Visibility = Visibility.Visible;
-                CompareBar.IsHitTestVisible = true;
-                if (already) { CompareBar.Opacity = 1; return; }
-            }
-            var sb = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
-            var da = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
-            {
-                To = show ? 1 : 0,
-                Duration = new Duration(TimeSpan.FromMilliseconds(show ? 180 : 300)),
-                // 【响应慢的另一条来源】透明度动画本来是合成层的(不占 UI 线程);这里原来强制
-                // EnableDependentAnimation=true,等于把它拉到 UI 线程上跑 —— 播放时点按钮会顿一下。去掉。
-                EnableDependentAnimation = false,
-            };
-            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(da, CompareBar);
-            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(da, "Opacity");
-            sb.Children.Add(da);
-            if (!show)
-            {
-                // 淡出完成后才真正收起来(且此时不接受点击,免得点到看不见的按钮)
-                sb.Completed += (_, _) =>
-                {
-                    try
-                    {
-                        if (CompareBar.Opacity < 0.05) { CompareBar.Visibility = Visibility.Collapsed; CompareBar.IsHitTestVisible = false; }
-                    }
-                    catch { }
-                };
-            }
-            sb.Begin();
-        }
-        catch { }
-    }
-
-    /// <summary>有交互(鼠标移动 / 暂停 / 拖进度)就显示控制条,并重置 2.5 秒自动隐藏计时。</summary>
-    private void ShowCompareBarTemporarily()
-    {
-        FadeCompareBar(true);
-        try
-        {
-            _cmpBarTimer ??= DispatcherQueue.CreateTimer();
-            _cmpBarTimer.Interval = TimeSpan.FromMilliseconds(1000);   // 用户指定 2.5 秒
-            _cmpBarTimer.IsRepeating = false;
-            _cmpBarTimer.Tick -= CmpBarTimer_Tick;
-            _cmpBarTimer.Tick += CmpBarTimer_Tick;
-            _cmpBarTimer.Start();
-        }
-        catch { }
-    }
-
-    private void CmpBarTimer_Tick(object? sender, object e)
-    {
-        try
-        {
-            var se = ActiveBarSession();
-            bool playing = se != null && se.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-            if (playing) FadeCompareBar(false);       // 播放中 + 2.5 秒没动 → 淡出
-            else ShowCompareBarTemporarily();         // 暂停中 → 常显(用户随时能找到播放键)
-        }
-        catch { }
-    }
-
-    /// <summary>自绘播放条当前跟哪条时间线:看原片 = 源文件那条、看处理效果 = 成片那条、
-    /// 两者同时/左右对比 = 合成片那条(EffectPlayer)。倒装后一律取 UI 线程定稿好的字段。</summary>
-    private Windows.Media.Playback.MediaPlaybackSession? ActiveBarSession()
-    {
-        try
-        {
-            if (_barSession != null) return _barSession;
-            return _barMpCache?.PlaybackSession;
-        }
-        catch { return null; }
-    }
-
-    /// <summary>
-    /// 给「看原片 / 看处理效果」这两个单播放器视图也挂上自绘播放条的位置/状态回调
-    /// (用户 2026-09-18:"这个左右对比的播放器可以其他的也用这个" —— 四个视图共用同一套播放控件)。
-    /// 两个播放器都挂上,回调里只认"当前在看的那条",所以切视图不用反复订阅。
-    /// 对比视图由 SetCompareSync 那套负责(它带两边同步),这里用 _compareMode 让开,避免重复刷新。
-    /// </summary>
-    private void EnsureBarSync()
-    {
-        try
-        {
-            // 【倒装】四个播放器都挂同一套回调:回调里只认"当前在看的那条"(_barSession/_barMpCache,UI 线程写好的),
-            // 所以切视图不必反复订阅;不在这个视图里的那两条的播放器事件只是白刷一次,无害 ✔
-            var elems = new[] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom };
-            var oMp = PreviewPlayer?.MediaPlayer;
-            var eMp = EffectPlayer?.MediaPlayer;
-            bool any = false;
-            foreach (var el in elems) { try { if (el?.MediaPlayer != null) any = true; } catch { } }
-            if (!any) return;
-            if (_barPosHandler == null)
-            {
-                _barPosHandler = (s, _) =>
-                {
-                    try
-                    {
-                        if (_compareMode) return;   // 对比视图有另一套回调(带两边同步);裁剪页也走这条(它只看原片)
-                        // 【别用"对象同一性"判断事件来自哪个播放器】真机踩过:`PlaybackSession` 两次取到的
-                        // 包装对象不保证 ReferenceEquals,于是位置回调全被挡掉(总时长有值、进度永远 0:00.0)。
-                        // 事件只当"该刷新了"的信号,数据一律从"当前在看的那个"播放器读 —— 隐藏的那个是暂停的,
-                        // 事件本来就几乎只来自可见的那个,即使偶尔来自别的也只是白刷一次。
-                        var act = _barSession;   // 【线程】只读 UI 线程存下的字段,别在这里碰控件
-                        if (act == null) return;
-                        double pos = 0, dur = 0;
-                        try
-                        {
-                            pos = act.Position.TotalSeconds;
-                            dur = act.NaturalDuration.TotalSeconds;
-                        }
-                        catch { return; }
-                        // 【顺序要紧:落地判定必须在"拖动中不刷新"之前】
-                        // 否则拖动期间这里直接 return → 合并式定位的闸门永远打不开 → 只能等 900ms 超时,
-                        // 一次 1.2 秒的拖动只落地 2 次(真机实测,画面像幻灯片)。先判落地,再决定刷不刷界面。
-                        NoteSeekMaybeLanded(_barMpCache, pos);
-                        PlayWatchPositionMoved();   // 诊断:③状态变→画面真的开始走
-                        // 【2026-09-19 修 · 用户:"两者同时 和看处理 切换的时候倍率不生效 依然原速"】
-                        // 守护:当前正在播的那条,速率若与用户选的不一致就**立刻补回** ✔
-                        //   · 差值为 0 时什么都不做 ⇒ 零额外开销(写 PlaybackRate 会重配管线,实测 ~0.45s,绝不能乱写)
-                        //   · 只在 Playing 时补:暂停态写它会顿一下 ✗
-                        //   · 这条回调每秒跑几次 ⇒ 无论倍率是在哪一步丢的(重装媒体/切视图/起播),都会被兜回来 ✓
-                        try
-                        {
-                            // 【倒装】用 UI 线程存好的引用(_barMpCache):本方法跑在**媒体线程**上,
-                            // 读控件属性会抛 0x8001010E 并被 catch 吞掉(本文件已多次踩过这个坑)⇒ 绝不在这里碰控件 ✔
-                            var mpNow = _barMpCache;
-                            var seNow = mpNow?.PlaybackSession;
-                            if (seNow != null
-                                && seNow.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing)
-                            {
-                                double want = _cmpRate > 0 ? _cmpRate : 1.0;
-                                double nowRate = seNow.PlaybackRate;
-                                if (Math.Abs(nowRate - want) > 0.02 && seNow.IsSupportedPlaybackRateRange(want, want))
-                                {
-                                    seNow.PlaybackRate = want;
-                                    if (PowerShellHintDue())
-                                        Log($"[倍率守护] 已补回 {want:0.###}(此前 {nowRate:0.###};视图={_lastViewMode})");
-                                }
-                            }
-                        }
-                        catch { }
-                        if (_cmpSeekDrag) return;   // 用户正在拖:不回灌位置,免得跟用户抢滑块
-                        long now = Environment.TickCount64;
-                        if (now - _cmpUiTick < 120) return;
-                        _cmpUiTick = now;
-                        OnUiThread(() =>
-                        {
-                            if (CmpSeek == null || _cmpSeekDrag) return;
-                            _cmpSeekSync = true;
-                            try
-                            {
-                                if (dur > 0.05)
-                                {
-                                    double pct = Math.Clamp(pos / dur * 100, 0, 100);
-                                    if (Math.Abs(CmpSeek.Value - pct) > 0.15) CmpSeek.Value = pct;   // 差值太小就别写,少一次无谓刷新
-                                }
-                                if (CmpTime != null) CmpTime.Text = $"{EffTime(pos)} / {EffTime(dur)}";
-                            }
-                            finally { _cmpSeekSync = false; }
-                        });
-                    }
-                    catch { }
-                };
-                _barStateHandler = (s, _) =>
-                {
-                    try
-                    {
-                        if (_compareMode) return;   // 对比视图有另一套回调(带两边同步);裁剪页也走这条(它只看原片)
-                        var act = _barSession;   // 【线程】只读 UI 线程存下的字段,别在这里碰控件
-                        if (act == null) return;
-                        var st = act.PlaybackState;
-                        // 耗时埋点:播放/暂停请求到状态真的变了用多久(用户感觉的"跟不跟手"就是这个数)
-                        if (_playReqAt > 0) { LogPerf($"播放/暂停 → {st}", Environment.TickCount64 - _playReqAt); _playReqAt = 0; }
-                        PlayWatchStateChanged();   // 诊断:②API 返回→状态真的变
-                        OnUiThread(() =>
-                        {
-                            RefreshCompareBar();   // 状态变化时连时长一起读一遍(刚打开媒资时"总时长"才有值)
-                            SetCmpPlayGlyph(st == Windows.Media.Playback.MediaPlaybackState.Playing);
-                            ShowCompareBarTemporarily();
-                            if (st != Windows.Media.Playback.MediaPlaybackState.Playing) _cmpBarTimer?.Stop();
-                        });
-                    }
-                    catch { }
-                };
-                // 媒资刚打开时补一次:否则"0:00.0 / 0:00.0"会一直挂着(用户看到的"播放条没反应")
-                _barOpenedHandler = (mp, _) => OnUiThread(() => { if (!_compareMode) RefreshCompareBar(); });
-            }
-            // 【每次都要重订】装新片以后 MediaPlayer.PlaybackSession 会换成新对象,老订阅就哑了
-            // (真机现象:切视图后播放条一直 0:00.0/0:00.0、播放也不刷新)。所以这里先摘再挂,幂等。
-            ReleaseBarSync();
-            try
-            {
-                foreach (var el in elems)
-                {
-                    var mp = el?.MediaPlayer;
-                    if (mp == null) continue;
-                    try { mp.PlaybackSession.PositionChanged += _barPosHandler; } catch { }
-                    try { mp.PlaybackSession.PlaybackStateChanged += _barStateHandler; } catch { }
-                    try { mp.MediaOpened += _barOpenedHandler; } catch { }
-                }
-                _barSyncOn = true;
-            }
-            catch { }
-        }
-        catch { }
-    }
-
-    private void ReleaseBarSync()
-    {
-        try
-        {
-            foreach (var el in new[] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom })
-            {
-                Windows.Media.Playback.MediaPlayer? mp = null;
-                try { mp = el?.MediaPlayer; } catch { }
-                if (mp == null) continue;
-                if (_barPosHandler != null) { try { mp.PlaybackSession.PositionChanged -= _barPosHandler; } catch { } }
-                if (_barStateHandler != null) { try { mp.PlaybackSession.PlaybackStateChanged -= _barStateHandler; } catch { } }
-                if (_barOpenedHandler != null) { try { mp.MediaOpened -= _barOpenedHandler; } catch { } }
-            }
-            _barSyncOn = false;
-        }
-        catch { }
-    }
-
-    /// <summary>鼠标在画面上有动作 → 控制条淡入(播放中则重新计时 2.5 秒)。预览页/裁剪页都一样。</summary>
-    private void PlayerArea_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-        => ShowCompareBarTemporarily();
-
-    // ---------- 对比模式的自绘播放控件(一套,同时控制左右两边,盖在中线上面) ----------
-    /// <summary>定位 + 回读确认,完事主动把播放条刷一次。
-    /// 【为什么要刷】播放器在**暂停**状态下不发位置回调 → 拖完进度条后读数还原地不动
-    /// (真机实测:画面已经跳到 00:00:00.4,播放条还显示 00:05.4)。</summary>
-    private async Task SeekAndVerifyThenRefreshAsync(Windows.Media.Playback.MediaPlayer? mp, double seconds)
-    {
-        await SeekAndVerifyAsync(mp, seconds);
-        OnUiThread(RefreshCompareBar);
-    }
-
-    private void SetCmpPlayGlyph(bool playing)
-    {
-        try { if (CmpPlayIcon != null) CmpPlayIcon.Glyph = playing ? "\uE769" : "\uE768"; } catch { }
-    }
-
-    /// <summary>播放/暂停(四个视图通用,用户 2026-09-18:"这个左右对比的播放器可以其他的也用这个"):
-    /// 对比视图走对比那套(两边一起/单播放器),看原片/看处理效果就切当前在看的那个播放器。
-    /// 空格、点画面、播放键三条入口都走这里,行为完全一致。</summary>
-    /// <summary>【预览诊断快照 · 用户 2026-09-18 要求】把预览页的关键状态写进设置里的报告(别写左下角)✔
-    /// 目的:像"左右对比里只有右侧在播、左侧不播""左右不同步"这类问题,以后**不用再靠猜** ——
-    /// 用户导出诊断包时,这一行会原样出现在「设备自检报告」里,一眼就能看出是
-    /// "左侧没源 ✓ / 左侧状态是 Paused ✓ / 控制器没驱动它 ✓ / 偏移副本没做出来 ✓"。
-    /// 每次状态变化才更新(字符串没变就不写盘),所以没有性能代价 ✔</summary>
-    private void UpdatePreviewDiag(string why)
-    {
-        try
-        {
-            string St(Windows.Media.Playback.MediaPlayer? mp)
-            {
-                try
-                {
-                    if (mp == null) return "无播放器";
-                    var s = mp.PlaybackSession;
-                    if (s == null) return "无会话";
-                    return $"{s.PlaybackState} 位置={s.Position.TotalSeconds:0.###} 时长={s.NaturalDuration.TotalSeconds:0.###} 速率={s.PlaybackRate:0.###} 静音={mp.IsMuted} 画面={s.NaturalVideoWidth}x{s.NaturalVideoHeight}";
-                }
-                catch (Exception e) { return "读状态异常:" + e.GetType().Name; }
-            }
-            string Name(string? p) => string.IsNullOrEmpty(p) ? "(无)" : Path.GetFileName(p);
-            // 【几何速览】一眼看出"哪对主机还带着遮罩版式"(用户报过"看原片画面被切成一条")
-            string HostGeo(string tag, Microsoft.UI.Xaml.Controls.Grid? h)
-            {
-                try
-                {
-                    if (h == null) return $"{tag}:无";
-                    string clip = h.Clip is Microsoft.UI.Xaml.Media.RectangleGeometry rg
-                        ? $"{rg.Rect.X:0},{rg.Rect.Y:0},{rg.Rect.Width:0}x{rg.Rect.Height:0}" : "无裁切";
-                    return $"{tag}:{h.Visibility}/{h.ActualWidth:0}x{h.ActualHeight:0} 宽={(double.IsNaN(h.Width) ? -1 : h.Width):0} "
-                         + $"边距={h.Margin.Left:0},{h.Margin.Top:0} 裁={clip}";
-                }
-                catch { return tag + ":读失败"; }
-            }
-            string tl = _tlCtrl == null
-                ? "未挂控制器"
-                : $"控制器:状态={_tlCtrl.State} 位置={_tlCtrl.Position.TotalSeconds:0.###} 倍率={_tlCtrl.ClockRate:0.###}";
-            string barName = "?";
-            try
-            {
-                foreach (var el2 in new[] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom })
-                    if (el2?.MediaPlayer != null && ReferenceEquals(el2.MediaPlayer, _barMpCache)) { barName = el2.Name; break; }
-            }
-            catch { }
-            // 【倒装 · 2026-09-19】诊断要把**四个**播放器都写出来:出问题时要一眼看出"是不是装错了条/没装/没播",
-            // 不用再靠猜(用户导出诊断包时这一行会原样出现)
-            string line = $"[{DateTime.Now:HH:mm:ss}] {why}\n"
-                        + $"  视图={PreviewViewRadios?.SelectedIndex ?? -1}(上次{_lastViewMode}) 对比模式={_compareMode} 单播放器={_cmpSingle} 拖线中={_dividerDrag} 偏移路径={_cmpSegPath != null}\n"
-                        + $"  【倒装】角色:源={ElName(_srcPlayer)} 成片={ElName(_resPlayer)} · 播放条跟={barName} "
-                        + $"· 源记账={Name(_srcLoadedPath)} 成片记账={Name(_resLoadedPath)}\n"
-                        + $"  原片  源={Name(_previewItem?.Path)} → PreviewPlayer:{St(PreviewPlayer?.MediaPlayer)}\n"
-                        + $"  处理后 源={Name(_effLoadedPath)} → EffectPlayer:{St(EffectPlayer?.MediaPlayer)}\n"
-                        + $"  「看原片」专用 → CmpPlayerTop:{St(CmpPlayerTop?.MediaPlayer)}\n"
-                        + $"  「看处理效果」专用 → CmpPlayerBottom:{St(CmpPlayerBottom?.MediaPlayer)}\n"
-                        + "  【几何】" + HostGeo("P", PreviewPlayerHost) + " " + HostGeo("E", EffectPlayerHost) + "\n"
-                        + "        " + HostGeo("CmpTop", CmpPlayerHostTop) + " " + HostGeo("CmpBottom", CmpPlayerHostBottom) + "\n"
-                        + $"        播放区={PlayerArea?.ActualWidth ?? 0:0}x{PlayerArea?.ActualHeight ?? 0:0}"
-                        + $" 遮罩中={_maskSplitActive} 遮罩单幅={_maskVw:0}x{_maskVh:0}@{_maskPad:0} 播放区裁切={(PlayerArea?.Clip is Microsoft.UI.Xaml.Media.RectangleGeometry pg0 ? pg0.Rect.Width : -1):0}\n"
-                        + $"  偏移副本={Name(_cmpSegPath)} 并排合成片={Name(_cmpClipPath)} {tl}";
-            if (!string.Equals(AppSettings.PreviewDiag, line, StringComparison.Ordinal))
-            {
-                AppSettings.PreviewDiag = line;
-                try { AppSettings.Save(); } catch { }
-            }
-        }
-        catch { }
-    }
-
-    // ===== 【2026-09-18 定稿 · 遮罩式左右对比】一份画面画两次 + 一层遮罩 =====
-    //某商业软件的 split 不是"两个视频互相对齐",而是:一份解码结果 → 画两次 → 一层擦除遮罩决定哪份露出来。
-    // 于是四条结论是**结构性**的(不是调参调出来的):
-    //   ① 左右永远是同一帧 ② 线即时(改遮罩不生成任何东西)③ 不存在漂移(一个时间轴/一个时钟)
-    //   ④ 不存在"换片闪一下"(播放期间从不换媒体源)
-    //
-    // 【2026-09-27 · 遮罩版式**总开关**(用户反馈「左右对比左边原视频没了」后关闭)】
-    // 为什么关掉而不是删掉:这条路的**结构性优点**(同一条片 = 一个时钟、零漂移)仍然成立,但它的"左半"
-    // 只是**并排合成片里缩过的半幅**,给不出用户要的"源文件整幅画面";真机上还出现了"左边显示的是处理后
-    // (两边看起来一样)"。⇒ 版式改由「两文件 + 纯裁切」负责(见 SetTwoFileBoth / ApplyTwoFileSplitLayout)。
-    // 这一行就是**一键恢复**的开关:打开它,`TryMaskSplit` 的所有原始行为逐字复活(下面的代码一行都没删)✔
-    // ⚠ 打开前必须解决"合成片左半不是源文件整幅"这件事,否则用户看到的还是那半幅。
-    private const bool MaskSplitEnabled = false;
-    private bool _maskSplitActive;
-    /// <summary>遮罩模式下"单幅画面"在播放区里的位置与宽度(线要按这个算,才不会偏移 ✗→✓)。
-    /// 【用户实测:"这个线是有偏移的"】原因:线原来走 `LineScreenX`,它是按**整条片**的留白算的 ✗,
-    /// 而遮罩模式下一条片里装着**两半**、单幅位置由我们自己摆 ⇒ 两者算出来的矩形不同 ⇒ 线偏 ✓。</summary>
-    private double _maskPad, _maskVw;
-    /// <summary>遮罩模式下的单幅高度(拖拽热路径要用,避免每次重算)✔</summary>
-    private double _maskVh;
-    /// <summary>遮罩几何日志去重(只有几何变化才记一行,避免拖拽时刷屏)✔</summary>
-    private string _maskGeoLogged = "";
-    /// <summary>【记账:原片播放器当前装的是哪条片】用于"源没变就不重装" ✔
-    /// 用户反馈"预览过程中概率闪动"——上轮定位到:**每次切走再切回「左右对比」都要重装两条播放器** ✗,
-    /// 换源那一刻就是闪一下 ✓。有了这个记账,布局变化/合成片刷新之类的**假退出**再回来时就不会重装 ✓。</summary>
-    private string? _previewLoadedPath;
-    /// <summary>遮罩模式下"用户此刻是否在播"。暂停时不挂控制器(挂着的播放器不呈现帧 → 右边纯黑 ✗);
-    /// 按下播放时才挂上并启动 ✔。同一文件,两条本来就同轴,暂停期间靠各自定位即可。</summary>
-    private bool _maskSplitPlaying;
-    private string? _maskOnPath;     // 两个播放器当前装的同一条片(= 那条并排合成片)
-
-    /// <summary>遮罩式左右对比:两个播放器装**同一条并排合成片**,上层露左半(原片)、下层露右半(处理后),
-    /// **线 = 上层播放器的裁切遮罩** ⇒ 拖动即时、零生成;同一文件 + 同一 `MediaTimelineController`
-    /// ⇒ 同一帧、不漂移、不换片不闪、倍率经 ClockRate 持久。
-    /// 【2026-09-27】入口被 `MaskSplitEnabled` 关掉 ⇒ `want` 恒假,整套代码保留、一键可恢复(见常量处说明)✔</summary>
-    private void TryMaskSplit(bool isSplit)
-    {
-        try
-        {
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            bool want = MaskSplitEnabled && isSplit && _cmpClipReady && !string.IsNullOrEmpty(_cmpClipPath)
-                        && File.Exists(_cmpClipPath) && aw > 80 && ah > 60
-                        && PreviewPlayerHost != null && EffectPlayerHost != null;
-            if (!want)
-            {
-                if (_maskSplitActive)
-                {
-                    // 【2026-09-18 用户:"左右布局时左边会慢半拍,甚至卡一下"】根因就在下面这段 ✗→✓:
-                    // 原来只要 `want` 瞬时不成立(布局刷新/合成片落地/尺寸未就绪)就**清空装载记账 + 把原片换回源文件** ✗,
-                    // 于是下一次激活必然**重装两条**(甚至三条)⇒ 每次都是一个可见的卡顿 ✓。
-                    // 现在:**只要还停在「左右对比」视图**,就什么都不动 ✔(记账留着 → 重新激活时源没变 ⇒ 一次都不重装 ✔);
-                    // 只有**真的离开**这个视图时才还原(那时确实要换回原片/结果片 ✔)。
-                    bool stillSplit = (PreviewViewRadios?.SelectedIndex ?? -1) == ViewSplit;
-                    if (stillSplit) return;
-                    _maskSplitActive = false;
-                    _maskOnPath = null;
-                    ApplyTimelineController(false);
-                    try { PreviewPlayerHost!.Width = double.NaN; PreviewPlayerHost.Margin = new Thickness(0); PreviewPlayerHost.Clip = null; } catch { }
-                    try { EffectPlayerHost!.Width = double.NaN; EffectPlayerHost.Margin = new Thickness(0); EffectPlayerHost.Clip = null; } catch { }
-                    try { if (PlayerArea != null) PlayerArea.Clip = null; } catch { }   // 退出遮罩模式:撤掉播放区裁切 ✓
-                    // 【倒装 · 2026-09-19 删掉的两行,别再写回来】
-                    // 这里原来会「把 PreviewPlayer 换回源文件 + `_effLoadedPath = null`」✗ —— 那是**旧的**角色分配下
-                    // 的必要动作(因为「看原片」当时也吃 PreviewPlayer)。倒装后:
-                    //   · 「看原片 / 看处理效果」由 CmpPlayerTop/Bottom 负责 ⇒ PreviewPlayer 里留着的是对比用的合成片,不冲突;
-                    //   · 而这两条**一旦被卸载,下次切回「左右对比」就要重新装载两条**(4K 上又是一次黑屏卡顿,
-                    //     而且两条装载完成时刻不同 ⇒ 正是用户报的"播放中切回左右对比两边不协调"的来源之一)✗
-                    // ⇒ 现在:离开对比视图只把几何复位,**绝不卸载**(合成片留在播放器里,切回来零装载)✔
-                }
-                // 【用户实测 2026-09-19】播放中「左右对比 → 两者同时」时,遮罩几何(2 倍宽 / Margin / Clip)
-                // 偶发没被复位 ⇒ 换过去后画面尺寸乱。这里**只要不在左右对比就无条件复位**(幂等、零副作用),
-                // 把"脏几何"彻底兜死 —— 不再依赖上面那个 `_maskSplitActive` 分支一定能进来。
-                if (!isSplit)
-                {
-                    _maskSplitActive = false;
-                    _maskOnPath = null;
-                    try { PreviewPlayerHost!.Width = double.NaN; PreviewPlayerHost.Margin = new Thickness(0); PreviewPlayerHost.Clip = null; } catch { }
-                    try { EffectPlayerHost!.Width = double.NaN; EffectPlayerHost.Margin = new Thickness(0); EffectPlayerHost.Clip = null; } catch { }
-                    try { if (PlayerArea != null) PlayerArea.Clip = null; } catch { }
-                }
-                return;
-            }
-            // ① 两个播放器装同一条片 —— 【只在"源真的不同"时才装】✗→✓
-            // (用户反馈"预览过程中概率闪动":每次重新装载都会闪一下 ✓;布局变化/合成片刷新等
-            //  "假退出再回来"的情形下源其实没变,这里就不会再装 ✓)
-            bool effOk = string.Equals(_effLoadedPath, _cmpClipPath, StringComparison.OrdinalIgnoreCase);
-            bool origOk = string.Equals(_previewLoadedPath, _cmpClipPath, StringComparison.OrdinalIgnoreCase);
-            if (!effOk || !origOk)
-            {
-                ApplyTimelineController(false);
-                if (!effOk)
-                {
-                    LoadEffectSource(_cmpClipPath!, 0, false);                              // 下层 = 处理后
-                    _effLoadedPath = _cmpClipPath;
-                }
-                if (!origOk)
-                {
-                    PreviewPlayer.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(_cmpClipPath!));  // 上层 = 原片
-                    _previewLoadedPath = _cmpClipPath;
-                }
-                _maskOnPath = _cmpClipPath;
-                Log($"[遮罩左右对比] 两条同源装载:{Path.GetFileName(_cmpClipPath)}"
-                  + (effOk ? "(仅原片)" : origOk ? "(仅处理后)" : "(两条)"));
-                // 【2026-09-23 修 · 本轮找到的"真根因"就在这一句后面】
-                // 上面 `PreviewPlayer.Source = …` 会让元素**创建/替换**它的 MediaPlayer,而媒体回调
-                // 只认 UI 线程存下来的缓存引用(`_origMpCache/_origSessionCache`)。
-                // "仅原片"这条路**不会**走 `LoadEffectSource`(那句里跟了 SetCompareSync,会顺手重抓)⇒
-                // 引用永久停在旧值/null,于是"原片同步"整段静默失效、地面数据的漂移变成假数
-                // (实证:画面两侧都在渲染,日志却写 `原片[停 0/0s] · 漂移 -2193ms · 无硬对齐`)。
-                RecacheMediaRefs("遮罩装片后(上层刚拿到 Source)");
-                // 【2026-09-18 用户:"换视角倍率会变"】换源会把新装的播放器速率打回默认 1.0 ✗ ⇒
-                // 每次装载之后**立刻把用户的倍率补回两条** ✔(静音状态一并补,同一个道理)
-                try { ApplyCmpRateToAll(false); } catch { }
-            }
-            _maskSplitActive = true;
-            // 【关键 · 实测抓到的坑】遮罩模式是"两个播放器 + 一个控制器",必须让 `_cmpSingle` 为 **false** ✗→✓,
-            // 否则代码会走"单播放器"那条路:播放器已被控制器接管 → 它自己的 Play() 与 PlaybackRate **全被忽略** ✗
-            // (实测:读数 6 秒不动、倍率落地=1 而目标 0.5 ✓)。设 false 后,播放/暂停/定位/倍率才会走控制器 ✔
-            _cmpSingle = false;
-            // 【2026-09-18 · 用户截图证据:线右边纯黑】控制器**挂上但没启动**时,被它接管的播放器**不呈现任何帧** ✗
-            // → 暂停状态下右边就是黑的 ✓。所以:**暂停时不挂控制器**(两个播放器各自正常呈现/定位 ✔);
-            // 只在**用户按下播放**时才挂并启动(见 ToggleComparePlayback)✔ —— 同一个文件,两条本来就同轴 ✔
-            // 【2026-09-18 用户:"预览过程中换倍率会卡 会有不协调 概率闪动"】三条同一个根因:
-            // 只要还是**两个解码器**,换倍率时两边各自重定时 ✗(不可能同时完成)→ 卡 + 闪 + 不协调 ✓。
-            // 所以遮罩模式**彻底不用控制器** ✗→✓:两条装的是**同一个文件**、同位置同速率,本来就同步
-            // (本会话实测两播放器漂移 0~1 ms ✓);不用控制器就换来:暂停有画面(不黑 ✔)、换倍率只是普通
-            // PlaybackRate 写入(不重定时 ✔)、不闪 ✔、定位走既有合并定位器 ✔。
-            // (最优解"一个解码器画两处"= 帧服务器模式 IsVideoFrameServerEnabled + CopyFrameToVideoSurface,
-            //  官方 API 自带源矩形;属 D3D 互操作级改动,单独一轮做 ✔)
-            if (_tlCtrl != null) ApplyTimelineController(false);
-            _maskSplitPlaying = false;   // 控制器彻底不参与遮罩模式
-            // ② 几何:合成片 = 左右两半 → 按"单幅显示宽 ×2"摆;上层露左半、下层左移一屏露右半
-            // 【2026-09-18 用户:"中间是对齐的,但离左右边框越近偏移越大"】这是**比例误差**的特征:
-            // 中心重合、边缘发散 ⇒ 说明我用的"单幅宽"与画面实际渲染的宽**不是同一个数** ✗。
-            // 修:一律以**播放器回报的真实画面尺寸**为准(NaturalVideoWidth/Height),它才是渲染依据 ✔
-            double nw = 0, nh = 0;
-            try
-            {
-                var nse = EffectPlayer?.MediaPlayer?.PlaybackSession;
-                if (nse != null && nse.NaturalVideoWidth > 16 && nse.NaturalVideoHeight > 16)
-                { nw = nse.NaturalVideoWidth; nh = nse.NaturalVideoHeight; }
-            }
-            catch { }
-            if (nw <= 16 || nh <= 16)
-            {
-                try
-                {
-                    var pse = PreviewPlayer?.MediaPlayer?.PlaybackSession;
-                    if (pse != null && pse.NaturalVideoWidth > 16 && pse.NaturalVideoHeight > 16)
-                    { nw = pse.NaturalVideoWidth; nh = pse.NaturalVideoHeight; }
-                }
-                catch { }
-            }
-            double halfAspect = (nw > 16 && nh > 16) ? (nw / 2.0) / nh
-                              : (_cmpClipW > 0 && _cmpClipH > 0 ? (_cmpClipW / 2.0) / _cmpClipH : (aw / ah) / 2.0);
-            if (halfAspect <= 0.05) halfAspect = 0.5;
-            double vh = ah, vw = vh * halfAspect;
-            if (vw > aw) { vw = aw; vh = vw / halfAspect; }
-            if (vw < 40 || vh < 30) return;
-            double leftPad = (aw - vw) / 2.0, topPad = (ah - vh) / 2.0;
-            _maskPad = leftPad; _maskVw = vw; _maskVh = vh;   // 【线对齐分界】记下"单幅画面"的位置与宽高,供热路径/线定位使用 ✓
-            try
-            {
-                // 【用户实测反馈:画面超出框 + 原片整个显示出来】两个原因都在几何没"裁住":
-                // ① 主机宽 = 2×视频宽 ⇒ 超出播放区 ⇒ 必须把**播放区**裁到自身边界(否则溢出到界面外 ✗)
-                // ② 元素若带显式尺寸/非拉伸对齐,就不会被主机的 2×宽压成半幅 ⇒ 这里显式归一成"填满主机" ✔
-                PlayerArea.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
-                {
-                    Rect = new Windows.Foundation.Rect(0, 0, aw, ah),
-                };
-                try
-                {
-                    PreviewPlayer.Width = double.NaN; PreviewPlayer.Height = double.NaN;
-                    PreviewPlayer.HorizontalAlignment = HorizontalAlignment.Stretch;
-                    PreviewPlayer.VerticalAlignment = VerticalAlignment.Stretch;
-                    PreviewPlayer.Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform;
-                    EffectPlayer.Width = double.NaN; EffectPlayer.Height = double.NaN;
-                    EffectPlayer.HorizontalAlignment = HorizontalAlignment.Stretch;
-                    EffectPlayer.VerticalAlignment = VerticalAlignment.Stretch;
-                    EffectPlayer.Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform;
-                }
-                catch { }
-                // 上层(原片):主机放到"视频该在的位置",只露出**左半** + 线左边的部分
-                PreviewPlayerHost!.Width = vw * 2; PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
-                PreviewPlayerHost.Margin = new Thickness(leftPad, topPad, 0, 0);
-                // 线 = 上层的裁切:露出线左边的原片,右边让下层(处理后)透出来 ⇒ 拖动即时
-                PreviewPlayerHost.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
-                {
-                    Rect = new Windows.Foundation.Rect(0, 0, Math.Max(1, vw * Math.Clamp(_compareSplit, 0, 1)), vh),
-                };
-                // 下层(处理后):主机左移一屏露出**右半**,并且**只留右半**(否则左半会从框左侧溢出 ✗)
-                EffectPlayerHost!.Width = vw * 2; EffectPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
-                EffectPlayerHost.Margin = new Thickness(leftPad - vw, topPad, 0, 0);
-                EffectPlayerHost.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
-                {
-                    Rect = new Windows.Foundation.Rect(vw, 0, vw, vh),
-                };
-            }
-            catch (Exception ex) { AppLogger.Warn("遮罩左右对比几何异常:" + ex.Message); }
-            // ③ 倍率持久:走控制器时钟(一个值同控两条,且换视图/换片都不丢)
-            // 【几何自检】只在**几何真的变了**时记一行(拖拽热路径调到过这里 → 曾经的日志风暴 ✗→✓)
-            try
-            {
-                string geoNow = $"{aw:0}x{ah:0}|{vw:0}x{vh:0}|{_maskPad:0}";
-                if (geoNow != _maskGeoLogged)
-                {
-                    _maskGeoLogged = geoNow;
-                    double xrW = 0, xrH = 0;
-                    try { var xr = XamlRoot?.Size ?? default; xrW = xr.Width; xrH = xr.Height; } catch { }
-                    Log($"[遮罩几何] 播放区={aw:0}x{ah:0} 单幅={vw:0}x{vh:0} 半幅比={halfAspect:0.###} "
-                      + $"左距={_maskPad:0} 窗口内容={xrW:0}x{xrH:0} 画面右边界={_maskPad + vw:0}(应 ≤ 窗口内容宽)");
-                }
-            }
-            catch { }
-            try
-            {
-                double r = _cmpRate > 0 ? _cmpRate : 1.0;
-                if (_tlCtrl != null && Math.Abs(_tlCtrl.ClockRate - r) > 0.0005) _tlCtrl.ClockRate = r;
-            }
-            catch { }
-        }
-        catch (Exception ex) { AppLogger.Warn("遮罩左右对比异常(自动退回合成片方案):" + ex.Message); _maskSplitActive = false; }
-    }
-
-    /// <summary>【拖拽热路径 · 只改"线 + 裁切"】用户实测:拖动分割线时日志刷屏、长时间无响应、处理侧黑屏、不协调 ✗。
-    /// 根因:拖拽里调了**重方法** TryMaskSplit(重算几何 + 打日志 + 重新装载判断 + 重新下发倍率)✗
-    /// —— 每次指针移动都做一遍 ⇒ 日志风暴 + 主线程被占 + 倍率反复写入让管线反复重配置(黑屏)+ 两条各自重定时(不协调)✓。
-    /// 本方法只做两件事:改上层的裁切矩形、挪线 ✔(无日志、无装载、不碰倍率、不碰控制器)✔</summary>
-    private void ApplyMaskSplitClipOnly()
-    {
-        try
-        {
-            if (!_maskSplitActive || _maskVw <= 20 || PreviewPlayerHost == null) return;
-            double ratio = Math.Clamp(_compareSplit, 0, 1);
-            double w = Math.Max(1, Math.Round(_maskVw * ratio));
-            double h = Math.Max(1, Math.Round(_maskVh > 20 ? _maskVh : PreviewPlayerHost.ActualHeight));
-            PreviewPlayerHost.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
-            {
-                Rect = new Windows.Foundation.Rect(0, 0, w, h),
-            };
-            _baseClipPrev = new Windows.Foundation.Rect(0, 0, w, h);   // 【基准裁切记账】同上 ✔
-            if (CompareSplitter != null)
-                PlaceSplitter(_maskPad + _maskVw * ratio);   // 【缩放定稿】线按"层内坐标 → 屏幕"换算落位,自身不放大 ✔
-        }
-        catch { }
-    }
-
-    private void ToggleActivePlayback()
-    {
-        try
-        {
-            PlayWatchBegin("预览·播放/暂停");
-            Crumb("视频预览页 · 播放/暂停");
-            if (_compareMode) { ToggleComparePlayback(); return; }
-            // 【倒装】单视图(mode 打印出来便于事后核对)用**这个视图的角色播放器**:
-            //   看原片 → CmpPlayerTop;看处理效果 → CmpPlayerBottom(裁剪页 → PreviewPlayer,由 ViewPlayersOf 保证)
-            var mp = (_barOnOriginal ? _srcPlayer : _resPlayer)?.MediaPlayer;
-            var se = mp?.PlaybackSession;
-            if (mp == null || se == null) return;
-            _playReqAt = Environment.TickCount64;   // 耗时埋点起点
-            // 【根因修复配套】两条都继续在跑(藏起来那条只是静音)→ 播放/暂停必须**同时下发给两条** ✗→✓
-            // 否则一暂停就只剩可见那条停、藏着那条继续跑,两条又拉开 → 切回来又得做一次 ~1 秒的 seek ✗。
-            var otherMp = (_barOnOriginal ? _resPlayer : _srcPlayer)?.MediaPlayer;
-            if (se.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing)
-            {
-                SetCmpPlayGlyph(false);   // 【跟手】先翻图标再让播放器停:视觉立刻响应,不等媒体管线
-                mp.Pause();
-                try { otherMp?.Pause(); } catch { }
-            }
-            else
-            {
-                SetCmpPlayGlyph(true);    // 【跟手】同理:先给反馈
-                if (se.NaturalDuration.TotalSeconds > 0.05 && se.Position >= se.NaturalDuration - TimeSpan.FromMilliseconds(80))
-                    try { se.Position = TimeSpan.Zero; } catch { }   // 播完了再点 = 重头播
-                ApplyCmpRateToAll(false);   // 倍率+静音一并补回,左右两条都设(用户反馈:重播后倍率没了 / 左边偶发不生效)
-                mp.Play();
-                try { otherMp?.Play(); } catch { }
-                // 兜底:两条若已经差得较远(例如片段播完后原片被"不越过区间"停过),这里补一次对齐;
-                // 正常两个都在跑时差 ≈0,这一支不会触发,所以不会引入 seek 卡顿 ✓
-                try
-                {
-                    if (otherMp != null && !_compareMode)
-                    {
-                        double mine = se.Position.TotalSeconds;
-                        double theirs = otherMp.PlaybackSession?.Position.TotalSeconds ?? mine;
-                        double want = _barOnOriginal ? theirs + _effStart : mine + _effStart;   // 都换算到原片轴
-                        double have = _barOnOriginal ? mine : theirs;
-                        // 【倒装修】老代码在"看原片"这一支写的是 `Position = theirs`(= 它自己当前的值)⇒ 是个空操作,
-                        // 两条差半秒时永远纠不回来。正确目标:把"另一条"换算到原片轴/片段轴上再落 ✔
-                        if (Math.Abs(have - want) > 0.5)
-                            otherMp.PlaybackSession.Position = TimeSpan.FromSeconds(
-                                _barOnOriginal ? Math.Max(0, mine - _effStart) : Math.Max(0, want));
-                    }
-                }
-                catch { }
-            }
-            ShowCompareBarTemporarily();
-            UpdatePreviewDiag($"播放/暂停(视图={PreviewViewRadios?.SelectedIndex ?? -1})");   // 【诊断】事后可查 ✔
-        }
-        catch { }
-    }
-
-    /// <summary>播放/暂停:对比模式下结果片段与原片一起(用户要求"一个播放键管两边")。</summary>
-    private void CmpPlayBtn_Click(object sender, RoutedEventArgs e) => ToggleActivePlayback();
-
-    /// <summary>【左右对比 · 用户方案 2026-09-18】一个 MediaTimelineController 同控两个播放器。
-    /// 官方文档原话:被控制器关联的 MediaPlayer,其**播放状态与位置都由控制器统一驱动** ✔
-    /// → 一个时钟驱动两条:**结构上不可能漂移** ✔,播放/暂停/定位/倍速各一条命令同控两个 ✔
-    /// 前提(已实测):两条片必须在**同一条绝对时间轴**上 —— 左=用户源文件、右=带 `-output_ts_offset` 的
-    /// 处理后副本(纯 remux 零重编码)✔。
-    /// 关联后各播放器自己的 Play()/Pause()/PlaybackRate **不再起作用**,必须走控制器,所以下面把
-    /// 播放/定位/倍速三处入口都在"控制器生效时"改走控制器 ✔。</summary>
-    private Windows.Media.MediaTimelineController? _tlCtrl;
-
-    /// <summary>控制器是否正在生效(= 左右对比且已就绪;含 遮罩式遮罩模式)。null 安全。</summary>
-    private bool TlActive => _tlCtrl != null && !_cmpSingle
-                          && PreviewViewRadios?.SelectedIndex == ViewSplit && _compareMode
-                          && (_cmpSegPath != null || _maskSplitActive);
-
-    /// <summary>把两个播放器挂上/摘下同一个控制器(只有左右对比的双播放器形态才挂)。
-    /// 摘下时要先把控制器停掉,否则残留的时钟会继续推着播放器走。</summary>
-    private void ApplyTimelineController(bool on)
-    {
-        try
-        {
-            if (on)
-            {
-                _tlCtrl ??= new Windows.Media.MediaTimelineController();
-                var a = PreviewPlayer?.MediaPlayer;
-                var b = EffectPlayer?.MediaPlayer;
-                if (a != null) a.TimelineController = _tlCtrl;
-                if (b != null) b.TimelineController = _tlCtrl;
-            }
-            else if (_tlCtrl != null)
-            {
-                try { _tlCtrl.Pause(); } catch { }
-                try { if (PreviewPlayer?.MediaPlayer != null) PreviewPlayer.MediaPlayer.TimelineController = null; } catch { }
-                try { if (EffectPlayer?.MediaPlayer != null) EffectPlayer.MediaPlayer.TimelineController = null; } catch { }
-            }
-        }
-        catch (Exception ex) { AppLogger.Warn("时间轴控制器挂载异常:" + ex.Message); }
-    }
-
-    /// <summary>【2026-09-23 · 修"左右预览不协调"的核心动作】把遮罩模式那**两条**播放器拉到同一时刻。
-    ///
-    /// ================= 为什么非做不可(证据链) =================
-    /// 遮罩左右对比 = 两个 `MediaPlayerElement` 装**同一条并排合成片**,上层露左半(原片)、下层露右半(处理后)。
-    /// 它**没有共享时钟**(控制器在 2026-09-19 被撤回,见 ToggleComparePlayback 里那段"⚠ 不可达"),
-    /// 于是两条各自解码、各自计时。而当时**唯一**的纠偏机制(位置回调里那段同步)有两条硬前提:
-    ///   `clipPlaying && !clipAtEnd` —— **片段停住 / 到片尾时那段代码只做一件事:`origMp.Pause()`,
-    ///   位置一个像素都不纠**。暂停又不产生位置回调(实测 `位置回调 0 次/5s` 持续几分钟)⇒
-    ///   一旦两条停在不同时刻,就**永远停在那里**。这正是用户反馈"不协调"的可量化形态:
-    ///   两份诊断包共 92 条看门狗样本里,停住态漂移 -1416ms ~ +546ms,而播放中只有 2 条样本(208ms)。
-    /// 所以:凡是"两条可能停在不同时刻"的**入口**,都要在这里收口 —— 起播前 / 暂停后 / 片尾 / 换倍率后 /
-    /// 以及看门狗在**空转时**的兜底(见 CmpWatchdog_Tick 里的 RealignMaskIfIdle)。
-    ///
-    /// ================= 为什么用"带校验的定位"而不是裸设 Position =================
-    /// 2026-09-17 的实测结论(本文件多处引用):裸设一次位置 + 立刻 Play,**那次 seek 没落地就会留下恒定偏移**
-    /// ("左边比右边早 0.几秒")。所以起播这条路必须"确认到位再播"。
-    ///
-    /// 【anchorSec 的口径】**遮罩模式两条装的是同一条 0 基点合成片** ⇒ 目标就是**同一个秒数**,
-    /// 绝不加 `_effStart`(加了就是凭空造出几秒的假偏差 —— 这个坑本文件记过两次,别再犯)。</summary>
-    /// <param name="toMin">true = 以**靠前的那条**为准(暂停/片尾用:不往前跳过没看过的内容);
-    /// false = 以**片段条(EffectPlayer)**为准(起播用:片段是主,用户停在哪就从哪继续)。</param>
-    /// <param name="thenPlay">对齐完要不要接着播(起播=true;暂停/片尾=false)。</param>
-    /// <param name="why">日志用的一句话,说明这次为什么对齐(排查时一眼看出是谁调的)。</param>
-    private async Task AlignMaskPairAsync(bool toMin, bool thenPlay, string why)
-    {
-        // 【防重入 · 2026-09-23 自查】看门狗每 150ms 一跳,而本方法要 await 两次"带校验的定位"
-        // (每次十几~上百毫秒)⇒ 第一次还没做完,看门狗就可能再判一次"不同步"并起第二次对齐,
-        // 两个对齐互相 seek = 画面来回跳 ✗。所以:① 忙标志直接吃掉重入;② `_maskAlignAt` **在开头**就盖时间戳
-        // (原来写在定位之后,那段时间里冷却根本没生效)。
-        if (_maskAlignBusy) return;
-        _maskAlignBusy = true;
-        _maskAlignAt = Environment.TickCount64;
-        try
-        {
-            if (!_maskSplitActive) return;
-            var e = EffectPlayer?.MediaPlayer;
-            var o = PreviewPlayer?.MediaPlayer;
-            if (e == null || o == null) return;
-            var es = e.PlaybackSession;
-            var os = o.PlaybackSession;
-            bool wasPlaying = false;
-            try { wasPlaying = es.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing; } catch { }
-            try { e.Pause(); } catch { }
-            try { o.Pause(); } catch { }
-            double pe = 0, po = 0;
-            try { pe = es.Position.TotalSeconds; } catch { }
-            try { po = os.Position.TotalSeconds; } catch { }
-            double anchor = toMin ? Math.Min(pe, po) : pe;
-            double dur = 0;
-            try { dur = es.NaturalDuration.TotalSeconds; } catch { }
-            if (dur > 0.05) anchor = Math.Clamp(anchor, 0, Math.Max(0, dur - 0.02));
-            // 【别白花时间】只有真的差着才定位:每次校验式定位都要等它落地,起播路上白等就是"按下去要等一下" ✗
-            // 【2026-09-23 并行】两条**同时**发起定位再一起等(原来串行 ⇒ 等待时间叠加 = 起播更慢、
-            // 且"一条已到位、另一条还在原处"的可见窗口翻倍)。两条播放器互不相干,并行没有副作用。
-            var seekE = Math.Abs(pe - anchor) > 0.03 ? SeekAndVerifyAsync(e, anchor, 3) : Task.CompletedTask;
-            var seekO = Math.Abs(po - anchor) > 0.03 ? SeekAndVerifyAsync(o, anchor, 3) : Task.CompletedTask;
-            await Task.WhenAll(seekE, seekO).ConfigureAwait(true);
-            if (Math.Abs(pe - po) > 0.03)
-                Log($"[对比] 遮罩对齐({why}):两条已拉到 {anchor:0.###}s(此前 片段 {pe:0.###} / 原片 {po:0.###},"
-                    + $"相差 {(pe - po) * 1000:0} ms)");
-            ApplyCmpRateToAll(false);
-            if (thenPlay) PlayWatchStep("左右对比·补倍率(可能触发管线重定时)");
-            if (thenPlay || wasPlaying)
-            {
-                try { o.Play(); } catch { }    // 先原片后片段:两条都已到位,谁先返回不影响画面时刻
-                try { e.Play(); } catch { }
-                if (thenPlay) PlayWatchStep("左右对比·两条 Play() 返回");
-                PlayWatchAfterApiCall();
-            }
-            OnUiThread(() => { SetCmpPlayGlyph(thenPlay || wasPlaying); ShowCompareBarTemporarily(); });
-        }
-        catch (Exception ex) { AppLogger.Warn("遮罩对齐异常:" + ex.Message); }
-        finally { _maskAlignBusy = false; _maskAlignAt = Environment.TickCount64; }
-    }
-
-    /// <summary>【看门狗里的"空转兜底"】停住态(两条都没在播)时如果两条停在不同的时刻,就对齐它们。
-    /// 【为什么放在看门狗里】它是本文件里**唯一**"每 150ms 必然跑一次、且拿得到两条当前真实位置"的地方
-    /// (位置回调在暂停态根本不触发);而且它本来就只为"约束原片"存在,由它收口最自然。
-    /// 【自限三条】① 拖动中绝不插手(用户正在定位,别抢);② 刚对齐过(700ms 内)不再来一次(否则
-    /// 两条的位置读数要等 seek 落地才更新,会来回触发);③ 差 <120ms 不动(肉眼看不出的偏差不值得再 seek)。</summary>
-    private void RealignMaskIfIdle(double pe, double po, bool clipPlaying, bool origPlaying)
-    {
-        try
-        {
-            if (!_maskSplitActive) return;
-            if (clipPlaying || origPlaying) return;            // 只要有任意一条在播,就交给播放中的那套机制
-            if (_cmpSeekDrag || _ptlDrag != 0 || _dividerDrag) return;
-            long now = Environment.TickCount64;
-            long since = now - _maskAlignAt;
-            if (Math.Abs(pe - po) < 0.12) { _maskAlignTries = 0; return; }
-            if (since < 700) return;
-            // 【退避】连续 4 次都没纠到 120ms 以内(极端情形:seek 被管线反复吞掉)⇒ 退到 10 秒一次,
-            // 而且**只报一次**,免得变成"每 0.7 秒对两条播放器各 seek 一次"的隐性开销 ✗
-            if (_maskAlignTries >= 4 && since < 10000) return;
-            if (since >= 10000) _maskAlignTries = 0;
-            _maskAlignTries++;
-            Log($"[对比] 停住态两条不同步(相差 {(pe - po) * 1000:0} ms;第 {_maskAlignTries} 次)→ 主动对齐一次");
-            _ = AlignMaskPairAsync(toMin: true, thenPlay: false, "停住态兜底");
-        }
-        catch { }
-    }
-
-    private void ToggleComparePlayback()
-    {
-        try
-        {
-            PlayWatchBegin(_cmpSingle ? "对比·起播(单播放器)" : "对比·起播(左右两条)");
-            // 【单播放器对比】只有一个播放器、一条时钟:不需要"对齐两边",直接播/停它自己。
-            if (_cmpSingle)
-            {
-                var only = EffectPlayer.MediaPlayer;
-                var os1 = only?.PlaybackSession;
-                if (only == null || os1 == null) return;
-                if (os1.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing)
-                {
-                    SetCmpPlayGlyph(false);
-                    only.Pause();
-                    PlayWatchAfterApiCall();
-                }
-                else
-                {
-                    SetCmpPlayGlyph(true);   // 【跟手】先给反馈
-                    PlayWatchStep("单播放器·已给按钮反馈");
-                    if (os1.NaturalDuration.TotalSeconds > 0.05 && os1.Position >= os1.NaturalDuration - TimeSpan.FromMilliseconds(80))
-                        try { os1.Position = TimeSpan.Zero; } catch { }   // 播完了再点 = 重头播
-                    PlayWatchStep("单播放器·片尾归零(seek)");
-                    ApplyCmpRateToAll(false);   // 每次起播都把用户选的倍率/静音补回去(左右两条都设)
-                    PlayWatchStep("单播放器·补倍率(可能触发管线重定时)");
-                    only.Play();
-                    PlayWatchAfterApiCall();
-                    PlayWatchStep("单播放器·Play() 返回");
-                    ShowCompareBarTemporarily();
-                }
-                return;
-            }
-            // 【控制器生效时(左右对比双播放器)】播放/暂停**走控制器** —— 一条命令同控两条 ✔
-            // 【遮罩模式:控制器彻底不参与】播放/暂停走"两条各自一次"(同一个文件 → 本来就同步 ✓),
-            // 这样换倍率不会重定时、也不会冻帧/闪动 ✔
-            if (_maskSplitActive)
-            {
-                bool playingNow = false;
-                try { playingNow = EffectPlayer?.MediaPlayer?.PlaybackSession?.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing; } catch { }
-                if (playingNow)
-                {
-                    SetCmpPlayGlyph(false);
-                    // 【2026-09-19 撤回"一个时钟"改动】恢复"两条各自暂停"(暂停态不挂控制器,避免冻结帧)✔
-                    try { PreviewPlayer.MediaPlayer?.Pause(); } catch { }
-                    try { EffectPlayer.MediaPlayer?.Pause(); } catch { }
-                    PlayWatchAfterApiCall();
-                    // 【2026-09-23 加】暂停**之后**把两条拉到同一时刻 ✗→✓
-                    // 两条是各自解码,暂停时刻天然差几毫秒~几百毫秒;而不对齐的话,**暂停态没有任何东西会纠正它**
-                    // (位置回调不触发 + 同步那段只在"播放中"动手)⇒ 用户盯着那张静止画面时,线两边不是同一帧,
-                    // 而且会一直错下去,直到下次起播。实测残留漂移 -1416ms ~ +546ms 就是这个(证据见 AlignMaskPairAsync)。
-                    _ = AlignMaskPairAsync(toMin: true, thenPlay: false, "暂停后");
-                }
-                else
-                {
-                    SetCmpPlayGlyph(true);
-                    // 【2026-09-19 修 · 用户报"重播后偶尔不协调"】证据:日志里"片尾点播放…回到开头再播"
-                    // 紧接着就是"左右同步:漂移 -1282 ms 过大,已一次性硬对齐" ✗(片段总长才 2 秒!)。
-                    // 根因:这里**裸设 Position=0 后立刻 Play** —— seek 是异步的,两条未必都在归零后才起播
-                    // ⇒ 一条从头、另一条还在片尾附近 ✓。修法:两条都走**带校验的定位**(SeekAndVerifyAsync),
-                    // 确认都落到 0 再一起起播 ✔
-                    try
-                    {
-                        var seR = EffectPlayer?.MediaPlayer?.PlaybackSession;
-                        if (seR != null && seR.NaturalDuration.TotalSeconds > 0.05
-                            && seR.Position >= seR.NaturalDuration - TimeSpan.FromMilliseconds(120))
-                        {
-                            _ = ReplayFromStartAsync();   // 归零并校验 → 一起起播(不再裸设 Position)
-                            return;
-                        }
-                    }
-                    catch { }
-                    // 【2026-09-23 改】原来这里是"ApplyCmpRateToAll + 两条各自 Play()"—— **没有对齐** ✗。
-                    // 于是"上一次播放/暂停/换倍率留下的偏差"会被原样带进这一次播放,且起播那一刻两条的
-                    // pre-roll 延迟本身也不一样(日志实测 ④点下去→位置开始前进 0ms / 16ms / 250ms 都有)⇒
-                    // 一起播起来就是"一边先动、另一边慢半拍"。现在统一交给 AlignMaskPairAsync:
-                    // 以**片段条当前位置为准**(片段是主,用户停在哪就从哪继续)两条都带校验定位到位,补倍率,再一起播。
-                    // 【2026-09-19 撤回"一个时钟"改动】的结论仍然有效:控制器不参与,倍率走普通 PlaybackRate ✔。
-                    _ = AlignMaskPairAsync(toMin: false, thenPlay: true, "起播前");
-                }
-                return;
-            }
-            // ================= 以下两行 **当前不可达**(2026-09-21 查明) =================
-            // 【事实】上面那个 `if (_maskSplitActive) { … return; }` 分支**一定会 return**(两处出口),所以
-            // 走到这里时 `_maskSplitActive` 恒为 false ⇒ 这两行永远不执行 ⇒ **遮罩模式(左右对比)从来没有
-            // 挂过 MediaTimelineController**,两条 MediaPlayer 一直是"各自独立的时钟"。
-            // 【为什么留着而不删】它不是被遗忘的废码,而是一次**用户在场才能验的撤回**留下的挂点:
-            // 2026-09-19 试过"一个时钟(控制器)",用户实测冒出两个新问题(重播不生效 / 左右对比里右边倍率不生效),
-            // 于是撤回成"两条各自播",并写下"等能在场一起验时再上"(见上面 7150 附近那段注释)。
-            // 【它为什么值得记住】§31/§38 的定稿结论是"两个独立时钟 + 事后纠偏 = 本身就是错的路";
-            // 现在遮罩模式正是**两个独立时钟**,靠 150ms 看门狗 + 位置回调里的纠偏维持 ——
-            // 所以"左右对比播放会卡/不协调"这个老症状的**结构性隐患一直都在**,只是被纠偏压住了。
-            // 要重新启用:让上面那个 mask 分支在起播时改为调用 ApplyTimelineController(true)(而不是 return),
-            // 并且**必须用户在场**验证那两条已撤回的副作用。
-            if (_maskSplitActive) _maskSplitPlaying = true;   // ⚠ 不可达:见上方说明
-            if (_maskSplitActive && _tlCtrl == null) ApplyTimelineController(true);   // ⚠ 不可达:见上方说明
-            if (TlActive && _tlCtrl != null)
-            {
-                bool tlPlaying = _tlCtrl.State == Windows.Media.MediaTimelineControllerState.Running;
-                if (tlPlaying)
-                {
-                    SetCmpPlayGlyph(false);
-                    _tlCtrl.Pause();
-                    // 【2026-09-18 用户:"为什么调整倍率会暂停"】根因:暂停时只把标志置 false ✗,
-                    // **控制器仍然挂着** ✗ → 下一次点倍率走的是 ClockRate ✗,而暂停态的控制器改时钟速率
-                    // 会让画面停住/冻帧 ✓。所以暂停 = **把控制器整个摘掉** ✔
-                    // (摘掉后:两条各自正常呈现与定位 ✔,倍率走普通 PlaybackRate ✔,再点播放时才重新挂上 ✔)
-                    _maskSplitPlaying = false;
-                    ApplyTimelineController(false);
-                    try { ApplyCmpRateToAll(false); } catch { }   // 摘掉后立刻把用户的倍率补到两条播放器上 ✔
-                    PlayWatchAfterApiCall();
-                }
-                else
-                {
-                    SetCmpPlayGlyph(true);
-                    ApplyCmpRateToAll(false);
-                    _tlCtrl.Start();
-                    PlayWatchAfterApiCall();
-                    ShowCompareBarTemporarily();
-                }
-                return;
-            }
-            var eff = EffectPlayer.MediaPlayer;
-            var se = eff?.PlaybackSession;
-            if (eff == null || se == null) return;
-            var origMp = PreviewPlayer.MediaPlayer;
-            var orig = origMp?.PlaybackSession;
-            if (se.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing)
-            {
-                SetCmpPlayGlyph(false);   // 先给视觉反馈
-                eff.Pause();
-                origMp?.Pause();
-                PlayWatchAfterApiCall();
-                // 【2026-09-27 · 左右对比两文件】暂停后**位置回调不再触发** ⇒ 两条会各自停在自己读到的时刻
-                // (而遮罩版式那两条装的是同一条片,停了也天然同轴)。这里按**片段条暂停后的位置**把原片
-                // 对到同一绝对时刻一次(带校验定位),用户盯着的静止画面上左右才是同一帧 ✔
-                if (_twoFileBoth)
-                {
-                    double pe = 0;
-                    try { pe = se.Position.TotalSeconds; } catch { }
-                    _ = AlignSplitSourceAsync(_effStart + Math.Max(0, pe), false);
-                }
-            }
-            else
-            {
-                if (se.NaturalDuration.TotalSeconds > 0.05 && se.Position >= se.NaturalDuration - TimeSpan.FromMilliseconds(80))
-                    se.Position = TimeSpan.Zero;   // 播完了再点 = 重头播
-                SetCmpPlayGlyph(true);
-                _ = AlignAndPlayAsync();   // 对齐两个画面后再同时播(否则左边会超前)
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>点画面 = 播放/暂停(像普通播放器一样;刚拖过分割线的那一下不算)。预览页/裁剪页都能用。</summary>
-    private void PlayerArea_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
-    {
-        if (Environment.TickCount64 - _splitterTouchTick < 450) return;    // 刚拖分割线
-        try
-        {
-            if (CompareBar != null && CompareBar.Visibility == Visibility.Visible)
-            {
-                var p = e.GetPosition(CompareBar);
-                if (p.X >= 0 && p.X <= CompareBar.ActualWidth && p.Y >= 0 && p.Y <= CompareBar.ActualHeight)
-                    return;   // 点在播放条上(按钮/进度条自己处理)
-            }
-        }
-        catch { }
-        // 【2026-09-18 用户要求:"不要点击播放暂停"】点画面**不再**切换播放/暂停 ✗→✓
-        // (用户要专心看画面、拖线时也不想误触;播放/暂停只走下方播放条按钮或空格键 ✔)
-        // 保留本方法(仍有"刚拖过分割线的那一下不算"的历史判断)但不做任何动作 ✗
-        // ToggleActivePlayback();   ← 已按用户要求停用
-    }
-
-    private void CmpSeek_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
-    {
-        if (_cmpSeekSync) return;
-        // 【控制器生效时(左右对比双播放器)】定位必须走控制器 —— 关联了控制器的播放器,直接设它自己的
-        // Position 会被控制器覆盖(等于没定位 ✗)。而且此时右边的"偏移副本"时间轴是**绝对**的,
-        // 所以滑条按"片段区间"(0~_effRealLen)映射后要加上 _effStart 才是绝对时刻 ✔。
-        if (TlActive && _tlCtrl != null)
-        {
-            try
-            {
-                double span = _effRealLen > 0.1 ? _effRealLen : 5.0;
-                // 遮罩模式下两条装的是**同一条合成片**(0 基点)→ 不加 _effStart;旧的偏移副本模式才加 ✓
-                double ratio = Math.Clamp(CmpSeek.Value, 0, 100) / 100.0;
-                double tAbs = _maskSplitActive ? ratio * span : _effStart + ratio * span;
-                _tlCtrl.Position = TimeSpan.FromSeconds(Math.Max(0, tAbs));
-            }
-            catch { }
-            ShowCompareBarTemporarily();
-            return;
-        }
-        try
-        {
-            var mp = (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
-            var se = mp?.PlaybackSession;
-            if (mp == null || se == null) return;
-            double d = 0;
-            try { d = se.NaturalDuration.TotalSeconds; } catch { }
-            if (d <= 0.05) return;
-            double t = Math.Clamp(CmpSeek.Value, 0, 100) / 100.0 * d;
-            // 拖动期间:文字先跟手,定位交给合并器(松手时由 PointerReleased 立即落地最后那一次)
-            bool paused = false;
-            try { paused = se.PlaybackState != Windows.Media.Playback.MediaPlaybackState.Playing; } catch { }
-            _seekEvtCount++;   // 诊断:本次拖动收到多少个滑块事件
-            if (_cmpSeekDrag)
-            {
-                RequestSeek(mp, t, verify: paused);
-                // 【2026-09-19 修 · 用户:"左右视频不同时跟随时间线"】拖动期间**两条都要跟随** ✔
-                // (上一版加了这条,但因为"位置回调还在写滑块"而出现牵引闪烁 ✗;现在滑块回灌已被全面禁止
-                //  —— 见本文件三处 `_cmpSeekDrag` 守卫 —— 所以两条同时跟随是安全的 ✓)
-                if (_compareMode && !_cmpSingle)
-                    RequestSeek(PreviewPlayer.MediaPlayer, _maskSplitActive ? t : _effStart + t, verify: paused);
-                return;
-            }
-            // 单击/键盘步进:立即落地
-            ApplySeekNow(mp, t, verify: paused);
-            // 松手/单击:原片也落到同一时刻,而且**带校验** ——
-            // 原来这里是 verify:false(不校验)⇒ 落偏了没人纠正,实测留下 327ms 恒定偏差 ✗→✔
-            if (_compareMode && !_cmpSingle)
-                ApplySeekNow(PreviewPlayer.MediaPlayer, _maskSplitActive ? t : _effStart + t, verify: true);
-            ShowCompareBarTemporarily();
-        }
-        catch { }
-    }
-
-    /// <summary>进度条拖动开始/结束的探测。
-    /// 【为什么要这么绕】Slider 内部的 Thumb 会把 Pointer 事件标记为已处理,普通 XAML 事件收不到 →
-    /// 必须用 AddHandler(..., handledEventsToo: true) 才拿得到。拿到之后:
-    ///   · 拖动期间不再逐像素发 seek(那是"不跟手"的主因),只更新文字;
-    ///   · 松手时把最后的目标立即落地。
-    /// 另外拖动期间也**不把位置回灌到滑块**(否则滑块跟用户的手抢,看着就"抖")。</summary>
-    private void HookSeekSliderPointer()
-    {
-        try
-        {
-            if (CmpSeek == null || _cmpSeekHooked) return;
-            CmpSeek.AddHandler(Microsoft.UI.Xaml.UIElement.PointerPressedEvent,
-                new Microsoft.UI.Xaml.Input.PointerEventHandler((s, e) =>
-                {
-                    _cmpSeekDrag = true;
-                    _seekEvtCount = 0; _seekDoCount = 0;
-                    // 【不自己 CapturePointer】用户明确要求"不要抢鼠标"。Slider 内部的 Thumb 本来就会捕获指针,
-                    // 我们只是"旁听"它的按下/松开(handledEventsToo=true),自己再捕获一次纯属多余 ——
-                    // 而且一旦某次没收到 PointerReleased,捕获会一直挂着(表现就是"鼠标被软件抢走了")。
-                }), true);
-            CmpSeek.AddHandler(Microsoft.UI.Xaml.UIElement.PointerReleasedEvent,
-                new Microsoft.UI.Xaml.Input.PointerEventHandler((s, e) =>
-                {
-                    _cmpSeekDrag = false;
-                    ApplyWantedSeek();          // 松手:把最后的目标立即落地(现在是"所有槽位"一起落地)
-                    // 诊断:一次拖动"滑块事件数 → 实际定位次数"(合并式定位的效果就靠这条看)
-                    if (LogAllSeekStats) AppLogger.Info($"[性能] 本次拖动:滑块事件 {_seekEvtCount} 次 → 实际定位 {_seekDoCount} 次");
-                    ShowCompareBarTemporarily();
-                }), true);
-            CmpSeek.AddHandler(Microsoft.UI.Xaml.UIElement.PointerCaptureLostEvent,
-                new Microsoft.UI.Xaml.Input.PointerEventHandler((s, e) =>
-                {
-                    _cmpSeekDrag = false;
-                    ApplyWantedSeek();
-                }), true);
-            _cmpSeekHooked = true;
-        }
-        catch { }
-    }
-
-    // ---------- 左右对比:左边原片 / 右边处理结果,中间一条可拖的竖线;两边同步播放 ----------
-    /// <summary>播放区尺寸变化 → 重算裁切;**顺便把"没结果时原片占左半格"的宽度也补一次**
-    /// (进页面那一刻布局可能还没测量出宽度,ApplyPreviewView 里那次会因 w<=40 被跳过 —— 真机就是这么漏掉的)。</summary>
-    private void PlayerArea_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        LayoutZoomPane();
-        ApplyZoomClip();          // 裁切框跟着播放区尺寸走(放大后的画面一律裁在框内 ⇒ 不越界)✔
-        ApplyPlayerClip();
-        ApplyOriginalHalfScale(_origHalfLeft);
-        if (_maskSplitActive) { try { TryMaskSplit(true); } catch { } }
-        RefreshSplitterPlacement();   // 尺寸变了:线要按新的缩放换算重新落位 ✔
-    }
-
-    /// <summary>把"裁切框"设成播放区自身大小。**必须在外层**(Clip 与 RenderTransform 同层时,裁切会被一起缩放 ⇒ 等于没裁)。
-    /// 作用:滚轮放大后,画面只在框内可见,不会溢出到下面的控制区 ⇒ 用户要的"不要越界" ✔
-    /// 【2026-09-19 实测:视频面不吃这个裁切】用户截图:放大后画面越过画面框继续往右铺 ✗。
-    /// 所以这里额外做两件事并把几何打出来,便于定位:
-    ///   ① 给 PreviewZoomClip **显式尺寸**(不给的话它会被 2× 宽的子元素撑大,裁切矩形就落到错的地方)
-    ///   ② PlayerArea 也一起裁(它是这台机器上"裁视频"已验证过的那一层,见 TryMaskSplit 里的注释)
-    ///   ③ 打一行 `[缩放几何]`:框尺寸 / 裁切矩形 / 缩放层与主机的实际尺寸 —— 有数字才谈得上修</summary>
-    private void ApplyZoomClip()
-    {
-        try
-        {
-            return;   // 结构已还原:本方法停用(不再设置任何裁切)
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            if (aw < 2 || ah < 2) return;
-            // ① 让裁切框自己的布局尺寸就等于画面框(否则它被 2× 宽的子元素撑大,裁切矩形等于错位)
-            // (结构已还原:不再有独立裁切框)
-            // (同上)
-            //
-            //
-            var rect = new Windows.Foundation.Rect(0, 0, aw, ah);
-            //
-            // ② 播放区自己也裁(视频面在这台机器上唯一被验证过"裁得住"的一层)
-            if (PlayerArea != null)
-                PlayerArea.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry { Rect = rect };
-        }
-        catch { }
-    }
-
-    /// <summary>把缩放几何打一行日志(只在整数缩放变化时打,避免刷屏):修"越界"必须靠这些数字。</summary>
-    private int _zoomLoggedStep = -1;
-    private void LogZoomGeometry(string why)
-    {
-        try
-        {
-            return;   // 结构已还原:本方法停用
-// [停用]             if (step == _zoomLoggedStep && why != "force") return;
-// [停用]             _zoomLoggedStep = step;
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            string clipTxt = "(无)";
-            try
-            {
-// [已删除的缩放元素引用 · 结构还原]                 if (PreviewZoomClip?.Clip is Microsoft.UI.Xaml.Media.RectangleGeometry rg)
-// [停用]                     clipTxt = $"{rg.Rect.Width:0}x{rg.Rect.Height:0}";
-            }
-            catch { }
-            Log($"[缩放几何] {why} 缩放={_zoomScale:0.###} 平移=({_zoomPanX:0},{_zoomPanY:0}) · 画面框={aw:0}x{ah:0} · "
-// [已删除的缩放元素引用 · 结构还原]                 + $"裁切框元素={PreviewZoomClip?.ActualWidth ?? 0:0}x{PreviewZoomClip?.ActualHeight ?? 0:0} 裁切矩形={clipTxt} · "
-// [已删除的缩放元素引用 · 结构还原]                 + $"缩放层={PreviewZoomLayer?.ActualWidth ?? 0:0}x{PreviewZoomLayer?.ActualHeight ?? 0:0} · "
-                + $"原片主机={PreviewPlayerHost?.ActualWidth ?? 0:0}x{PreviewPlayerHost?.ActualHeight ?? 0:0} 裁切宽={(PreviewPlayerHost?.Clip is Microsoft.UI.Xaml.Media.RectangleGeometry pg ? pg.Rect.Width : -1):0} · "
-                + $"结果主机={EffectPlayerHost?.ActualWidth ?? 0:0}x{EffectPlayerHost?.ActualHeight ?? 0:0} · 播放区裁切={(PlayerArea?.Clip is Microsoft.UI.Xaml.Media.RectangleGeometry ag ? ag.Rect.Width : -1):0}");
-        }
-        catch { }
-    }
-
-    /// <summary>分割线落位:输入的是**缩放层内**的 x,输出到屏幕要经过 local×scale+pan ⇒ 线始终压在真实分界上,
-    /// 但它自己(线宽/把手)不跟着放大 ✔ —— 用户明确要求"分割点什么什么的都不会被带动放大"。</summary>
-    private void PlaceSplitter(double localX)
-    {
-        try
-        {
-            if (CompareSplitter == null) return;
-            double screenX = localX * _zoomScale + _zoomPanX;
-            CompareSplitter.Margin = new Thickness(Math.Round(screenX) - (CompareSplitter.Width / 2), 0, 0, 0);
-        }
-        catch { }
-    }
-
-    /// <summary>按当前分割比例重新落位(缩放/平移/尺寸变化后都要调一次)。</summary>
-    private void RefreshSplitterPlacement()
-    {
-        try
-        {
-            if (!_maskSplitActive || _maskVw <= 20) return;
-            PlaceSplitter(_maskPad + _maskVw * Math.Clamp(_compareSplit, 0, 1));
-        }
-        catch { }
-    }
-
-    private void ApplyCompareSplit() => ApplyPlayerClip();
-
-    /// <summary>
-    /// 画面裁切:对比模式下把原片裁到分割线左边(右边露出下面的处理结果);其它情况裁成"整幅"。
-    /// 【真机踩坑】不能靠 `Clip = null` 取消:视频面(SwapChainPanel)上置 null 不生效,
-    /// 结果离开对比后画面还留着上一次的裁切 —— 用户看到的就是"裁剪界面只有一半"。
-    /// 所以这里永远显式赋一个新矩形(整幅 or 半幅),并在尺寸变化时重算。
-    /// </summary>
-    private void ApplyPlayerClip()
-    {
-        try
-        {
-            // 【两者同时-两侧同区域缩放】总开关收口在这里(所有布局路径都会经过 ApplyPlayerClip):
-            //   形态该开就开、该关就关;开着时裁切/变换全交给 ApplyBothZoom,不让下面的逻辑把它冲掉 ✔
-            bool wantBoth = _zmWant && !string.IsNullOrEmpty(_zmWantPath) && File.Exists(_zmWantPath!);
-            if (wantBoth != _zmOn) EnableBothZoom(wantBoth);
-            bool isSplitView = (PreviewViewRadios?.SelectedIndex ?? 0) == ViewSplit;
-            // 【方案 B 收口 · 2026-09-27】两文件形态(左 = 源文件 / 右 = 处理成片)**只属于「左右对比」**:
-            // 判据里必须带上"当前视图",否则离开这个视图之后(例如双击进裁剪页:那条路不经过 ApplyPreviewView,
-            // `_twoFileWant` 还是上一次的旧值)裁剪页/单视图会被摆成左右两半 + 残留两个裁切 ✗✗
-            // (用户要求 5:离开视图必须复位几何,不留脏 Width/Margin/Clip)
-            bool want2f = isSplitView && _twoFileWant
-                          && !string.IsNullOrEmpty(_twoFileSrc) && !string.IsNullOrEmpty(_twoFileProc);
-            if (want2f != _twoFileBoth) SetTwoFileBoth(want2f);
-            if (_twoFileBoth) { ApplyTwoFileLayout(); return; }
-            if (_zmOn) { ApplyBothZoom(""); return; }
-            // 【单画面缩放条】只在「看原片 / 看处理效果」露出(对比视图各自有自己的条)✔
-            // (实时缩放已撤销:单画面缩放条一并不再出现)
-            // 【倒装】裁切要落在**当前视图的那条主机**上(_srcHost):单视图是新的 CmpPlayerHostTop、
-            // 对比视图就是 PreviewPlayerHost(与改动前完全一致)⇒ "视频面不吃 Clip=null" 的老坑一并兜住 ✔
-            var clipHost = _srcHost ?? PreviewPlayerHost;
-            if (clipHost == null) return;
-            double w = PlayerArea?.ActualWidth ?? 0, h = PlayerArea?.ActualHeight ?? 0;
-            if (w <= 8 || h <= 8) return;
-            _playerClip ??= new Microsoft.UI.Xaml.Media.RectangleGeometry();
-            if (_cmpSingle)
-            {
-                // 单播放器对比:画面本身就是一条合成片 → 不裁画面,原片那层也整个收起来了。
-                // 【用户反馈"偶现不协调"的根治】实线画在**画面里真实的分界**上(也就是这条合成片烘焙的位置):
-                //   · 左右对比 → _cmpSplitBaked(合成片烘焙的位置)—— 拖动中它不动,所以线和画面永远一致;
-                //   · 两者同时 → 0.5(烘焙在中间)。
-                // 拖动中/重合成中,再用**琥珀虚影线**标出"你要的目标位置";等新片合好,实线才移过去、虚影消失。
-                // 这样用户看到的一直是"现在画面里的真实分界",不会出现"线在这、画面分界在那"的错觉。
-                double baked = isSplitView ? _cmpSplitBaked : 0.5;
-                _playerClip.Rect = new Windows.Foundation.Rect(0, 0, Math.Round(w), Math.Round(h));
-                PreviewPlayerHost.Clip = _playerClip;
-                if (CompareSplitter != null)
-                {
-                    // 【线对齐真实分界】遮罩模式下,分界就是我们自己摆的单幅位置 + 单幅宽 × 比例 ✔
-                    // (原来一律走 LineScreenX,那是按"整条片"的留白算的 → 与两半布局不同 → 线偏 ✓)
-                    double lx = _maskSplitActive && _maskVw > 20
-                        ? Math.Round(_maskPad + _maskVw * Math.Clamp(baked, 0, 1))
-                        : Math.Round(LineScreenX(baked, w, h));
-                    CompareSplitter.Margin = new Thickness(lx - (CompareSplitter.Width / 2), 0, 0, 0);
-                }
-                // 【C1 · 2026-09-23】原先这里把 CompareSplitGhost("待生效位置"虚影线)设为 Collapsed;
-                // 分割线已是实时裁切、该元素再无可见路径,元素本身已从 XAML 删除 ⇒ 这句一起删。
-            }
-            // 【2026-09-18 统一换算】左右对比改成实时裁切后,裁切位置必须和"线画在哪"用**同一套换算**:
-            // 拖动时 _compareSplit 是"画面内比例"(扣掉 Uniform 黑边),老代码却拿它乘容器宽 → 有黑边时
-            // 线在手的位置、裁切分界在别处(用户看到的"跟手比例不对")。现在两边都走 LineScreenX。
-            // 【没结果的「两者同时」例外】那种版式是"原片缩 50% 摆左半格"(见 ApplyOriginalHalfScale),
-            // 所以裁切就切在**容器正中**(= 左半格边界),不跟着分割线走。
-            // 【2026-09-18 用户:"那根线 / 分割线边框不对,还是有偏移,建议分割线边缘按视频边缘来定"】
-        // 真凶:两套映射不一致 ——
-        //   · **画线**用遮罩几何:`_maskPad + _maskVw × 比例`(基准 = 视频框 ✔)
-        //   · **裁切分界**却用 `LineScreenX`(基准 = 播放区留白 ✗)
-        // 两者比例不同 ⇒ 越往两边差得越多 ✓(用户最早说的"越靠边越偏"就是这个 ✓)。
-        // 修:**遮罩模式下裁切也走视频框**(与线同源)✔ —— 这就是"按视频边缘定" ✔
-        double rawX = _origHalfLeft ? (w / 2)
-                    : (_maskSplitActive && _maskVw > 20 ? (_maskPad + _maskVw * Math.Clamp(_compareSplit, 0, 1))
-                    : (_compareMode ? LineScreenX(_compareSplit, w, h) : w));
-            // 【2026-09-17 用户反馈:拖分割线时左边原片有轻微缩放/抖动感】
-            // 根因:分割线位置是小数像素,视频面按小数像素裁切会不停重采样/半像素插值 → 看着像在缩放。
-            // 修法:裁切矩形取整到整像素,并复用同一个 RectangleGeometry 实例(不再每次 new)。
-            double x = Math.Round(rawX);
-            double hh = Math.Round(h);
-            // 【2026-09-18 单一事实来源】遮罩模式下:分界与线**都由 TryMaskSplit 按"视频框"算** ✔
-            // 这里不再用 `_playerClip`/`LineScreenX` 覆盖它 ✗ —— 两套映射互相打架正是
-            // 用户看到的"分割线边框不对、还有偏移" ✓(越靠边越明显 ✓;用户建议"按视频边缘定" ✔)
-            if (_maskSplitActive && _maskVw > 20)
-            {
-                // 【C1 · 2026-09-23】原先这里也把 CompareSplitGhost 设为 Collapsed(元素已删除)
-                return;
-            }
-            _playerClip.Rect = new Windows.Foundation.Rect(0, 0, x, hh);
-            clipHost.Clip = _playerClip;
-            _baseClipPrev = _playerClip.Rect;   // 【基准裁切记账】供缩放取交集用(不能读"当前"那个,会棘轮式越缩越小)✔
-            if (CompareSplitter != null)
-                PlaceSplitter(x);   // 【缩放定稿】x 是层内坐标 ⇒ 经缩放换算落位,线自身不放大 ✔
-            // 【C1 · 2026-09-23】旧回退路径这里还有一句"把 CompareSplitGhost 设为 Collapsed";元素已删除。
-        }
-        catch { }
-    }
-
-    /// <summary>对比片里"分界"在屏幕上落在哪一列 —— 按画面**真实显示区**算(Uniform 会留黑边,
-    /// 容器宽度的百分比与画面内的百分比不是同一条线,照容器画会明显偏离分界)。
-    /// ratio = 分界在画面内的横向位置(0~1):两者同时片固定 0.5;分割片 = 当前线位置。</summary>
-    private double LineScreenX(double ratio, double w, double h)
-    {
-        if (_cmpLoadedW <= 0 || _cmpLoadedH <= 0 || h <= 8) return w * ratio;
-        double videoAspect = (double)_cmpLoadedW / _cmpLoadedH, areaAspect = w / h;
-        double dispW = areaAspect > videoAspect ? h * videoAspect : w;   // Uniform:按较小的那个贴进去
-        return (w - dispW) / 2 + dispW * Math.Clamp(ratio, 0, 1);        // 左右留边 + 画面内的位置
-    }
-
-    /// <summary>【还没有处理结果时的「两者同时」版式】把**原片那一层容器**收成左半格(宽 = 区域宽 ÷ 2、左对齐),
-    /// 视频按 Uniform 自动适配这半格并**自动居中**;右半格留给"未处理"占位提示。
-    /// 用户:"应该是左边原片 右边显示未处理什么什么的"。
-    /// 【为什么不用 RenderTransform 缩放】第一版用 CompositeTransform(缩 0.5 + 下移 1/4 高度)去摆,
-    /// 用户反馈"没有居中、比之前歪了" —— 实测画面中心**偏左 47px、偏低约 70px**:因为变换作用在**元素**上,
-    /// 而我按**父容器**的高度算偏移,两者尺寸不一致就必然偏。改成"改容器宽度 + 对齐"后没有任何手算换算:
-    /// 尺寸交给布局系统、居中交给 Uniform,天然不会歪 ✓;几何上与"合成片里那一半"也完全一致(都是适配到半格宽)✓。
-    /// 恢复:结果出来后(on=false)清掉宽度、恢复拉伸。</summary>
-    private void ApplyOriginalHalfScale(bool on)
-    {
-        try
-        {
-            if (PreviewPlayerHost == null) return;
-            if (!on)
-            {
-                PreviewPlayerHost.ClearValue(Microsoft.UI.Xaml.FrameworkElement.WidthProperty);
-                PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
-                return;
-            }
-            double w = PlayerArea?.ActualWidth ?? 0;
-            if (w <= 40)
-            {
-                // 【真机踩到】进页面那一刻布局还没测量出宽度 → 这里会静默跳过,表现为"原片没有收进左半格"。
-                // 所以尺寸变化时会再补一次(见 PlayerArea_SizeChanged),这里只记一行便于排查。
-                AppLogger.Info($"[布局] 半幅版式:播放区宽度还不可用({w:0})→ 等布局完成后再摆(尺寸变化时会补)");
-                return;
-            }
-            PreviewPlayerHost.Width = Math.Round(w / 2);
-            PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
-            AppLogger.Info($"[布局] 半幅版式:播放区宽 {w:0} → 原片容器收成左半格 {Math.Round(w / 2):0}px");
-        }
-        catch { }
-    }
-
-    /// <summary>对比模式左上/右上那两个标签:显示这一半是谁,以及它自己的画面规格(分辨率 · 帧率)。
-    /// 还没跑出结果时,右上不写"处理后"(那是虚的),按用户说法写"**未处理**" ✓。</summary>
-    private void UpdateCompareLabels()
-    {
-        try
-        {
-            bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
-            if (CmpLabelLeftText != null)
-                CmpLabelLeftText.Text = string.IsNullOrEmpty(_cmpSrcSpec) ? "原片" : "原片  " + _cmpSrcSpec;
-            if (CmpLabelRightText != null)
-                CmpLabelRightText.Text = !hasResult
-                    ? "未处理(先点下面「开始预览」)"
-                    : (string.IsNullOrEmpty(_cmpOutSpec) ? "处理后" : "处理后  " + _cmpOutSpec);
-        }
-        catch { }
-    }
-
-    private void CompareSplitter_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_zmOn) return;      // 两者同时:中间那条是"边界",固定不拖动 ✔
-        if (!_compareMode) return;
-        _dividerDrag = true;
-        _splitterTouchTick = Environment.TickCount64;
-        try { CompareSplitter.CapturePointer(e.Pointer); } catch { }
-        UpdateCompareFromPointer(e);
-        e.Handled = true;
-    }
-
-    private void CompareSplitter_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (!_dividerDrag) return;
-        _splitterTouchTick = Environment.TickCount64;
-        UpdateCompareFromPointer(e);
-        e.Handled = true;
-    }
-
-    private void CompareSplitter_PointerReleased(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        _dividerDrag = false;
-        _splitterTouchTick = Environment.TickCount64;
-        try { CompareSplitter?.ReleasePointerCapture(e.Pointer); } catch { }
-        // 【2026-09-18 用户:"为什么一松手就重新刷新了,刷新后线和指示线位置完全不同"】
-        // 根因:松手仍走**旧的重合成**路径 ✗ —— 它会 `_cmpSplitReady=false` ⇒ 版式在"遮罩版式"与
-        // "单片版式"之间来回切 ⇒ 用户看到两根位置不同的线 + 一次可见的刷新 ✓。
-        // 遮罩模式下**松手什么都不用做**:线已经在手停下的位置 ✔、裁切也是拖动中实时改的 ✔
-        // ⇒ 这里只把裁切/线按当前位置再确认一次,然后**直接返回**(不重合成、不重排版式)✔
-        // 【2026-09-27 · 左右对比 = 两文件形态】松手**什么都不用重做**:两幅的可见宽度在拖动过程中已经实时改完
-        // (纯裁切),这里按当前位置再确认一次布局即可 —— 旧那条"松手 350ms 后烘焙一条分割片"的路
-        // 在这个形态下**必须一次都不触发**(否则松手就闪一次、还要等好几秒)✔
-        if (_twoFileBoth)
-        {
-            ApplyTwoFileLayout();
-            return;
-        }
-        if (_maskSplitActive)
-        {
-            ApplyMaskSplitClipOnly();
-            return;
-        }
-        // 【定稿架构】松手 → 按新位置后台重合成;合好之前由"实时双播放器"顶着(线与画面始终一致 ✓),
-        // 合好后 ApplyPreviewView 自动切回**单播放器播合成片**(一条时钟,不会飘也不会卡)✓。
-        if ((PreviewViewRadios?.SelectedIndex ?? 0) == ViewSplit && _compareMode)
-            ScheduleSplitRebake();   // 【2026-09-18 修】走防抖:停手 350ms 才合一次,不再"每动一下就重做"
-        else
-            ApplyPreviewView();
-    }
-
-    private void UpdateCompareFromPointer(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        try
-        {
-            double w = PlayerArea.ActualWidth, h = PlayerArea.ActualHeight;
-            if (w <= 40) return;
-            // 【缩放状态下的跟手】指针坐标是在"画面区"里量的,而线与裁切都在缩放层里算 ⇒ 先换算回层内坐标
-            double rawX = ToZoomLocalX(e.GetCurrentPoint(PlayerArea).Position.X);
-            // 鼠标位置 → 画面内的比例(把 Uniform 留的黑边扣掉,否则线跟手会在两端"错位")
-            _compareSplit = RatioFromScreenX(rawX, w, h);
-            _splitDragTick = Environment.TickCount64;   // 【跟手】记下"用户刚拖过":迟到的合成完成时不许再把线拽回去 ✓
-            ApplyCompareSplit();
-            // 【遮罩式】遮罩模式下:线就是上层的裁切 → 拖动时**立刻**重算裁切 ⇒ 画面分界跟着手走、零生成 ✓
-            // ⚠ 必须走**轻量路径** ✗→✓:曾经这里调的是重方法 TryMaskSplit(会打日志/判断装载/重发倍率)✗
-            //   ⇒ 用户实测"日志刷屏 + 长时间无响应 + 处理侧黑屏 + 不协调" ✓ 现改为只改裁切与线 ✔
-            if (_maskSplitActive) ApplyMaskSplitClipOnly();
-        }
-        catch { }
-    }
-
-    /// <summary>屏幕横坐标 → 画面内比例(LineScreenX 的逆运算)。</summary>
-    private double RatioFromScreenX(double x, double w, double h)
-    {
-        // 【2026-09-27 · 左右对比 = 两文件形态】这一支必须放在**最前面**,而且与"画线 / 两侧裁切"是
-        // **同一个映射** —— 三者都由 `_splitFrame*`(视频框:去掉 Uniform 黑边后的真实显示矩形)推出:
-        //   线 x = _splitFramePadX + _splitFrameVw × 比例;这里就是它的逆运算。
-        // 【为什么特意写这条注释】本文件记过那次事故:线用"视频框"、裁切却用"播放区留白" ⇒ 两套映射 ⇒
-        // 中心重合、**越靠边越偏** ✓。这个形态**只允许存在这一套**换算 ✔
-        if (_twoFileBoth && _splitFrameVw > 20)
-            return Math.Clamp((x - _splitFramePadX) / _splitFrameVw, 0.02, 0.98);
-        // 【遮罩模式:拖拽也按"视频边缘"来定(用户建议)✔】比例 0 = 视频框左边缘,1 = 右边缘 ✔
-        // 原来这里按"播放区留白"算 ✗,与画线/裁切用的"视频框"不同源 ⇒ 越靠边越偏 ✓
-        if (_maskSplitActive && _maskVw > 20)
-            return Math.Clamp((x - _maskPad) / _maskVw, 0.02, 0.98);
-        if (_cmpLoadedW <= 0 || _cmpLoadedH <= 0 || h <= 8) return Math.Clamp(x / w, 0.03, 0.97);
-        double va = (double)_cmpLoadedW / _cmpLoadedH, aa = w / h;
-        double dispW = aa > va ? h * va : w;
-        double left = (w - dispW) / 2;
-        return Math.Clamp((x - left) / dispW, 0.03, 0.97);
-    }
-
-    /// <summary>
-    /// 对比模式的同步:结果播放器是"主",原片跟着走 —— 位置差超过 0.18 秒就对齐,播放/暂停也跟随。
-    /// 这样左右两边永远是同一时刻的画面,才比得出清晰度和补帧效果。
-    /// </summary>
-    private void SetCompareSync(bool on)
-    {
-        try
-        {
-            var mp = EffectPlayer.MediaPlayer;
-            if (mp == null) return;
-            // 【线程】这里在 UI 线程上:顺手把原片播放器的引用抓好给媒体回调用(见 _origMpCache 的说明)。
-            // 放在这里是因为它总会随视图切换被调到,而进页面那一刻播放器可能还没创建出来。
-            try
-            {
-                _origMpCache = PreviewPlayer.MediaPlayer;
-                _origSessionCache = _origMpCache?.PlaybackSession;
-                _cmpPosMpCache = mp;   // 位置回调挂在 EffectPlayer 上(见下面 mp.PlaybackSession.PositionChanged += _cmpPosHandler)
-            }
-            catch { }
-            if (on && !_compareSyncOn)
-            {
-                _cmpPosHandler = (s, _) =>
-                {
-                    // 【线程】MediaPlaybackSession.PositionChanged 在媒体线程上触发,直接改控件会抛
-                    // "调用方线程已编组"这类异常(消息为空)→ 播放条永远不刷新、后面同步也走不到。
-                    // 所以:取数据 → 界面更新一律 DispatcherQueue 回 UI 线程;媒体 API 直接调(线程无关)。
-                    double clipPos, clipDur;
-                    bool clipPlaying;
-                    try
-                    {
-                        if (!_compareMode) return;
-                        clipPos = s.Position.TotalSeconds;
-                        clipDur = s.NaturalDuration.TotalSeconds;
-                        clipPlaying = s.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-                    }
-                    catch { return; }
-                    // 【2026-09-21 诊断补强】先记一笔"这个回调真的跑到了"。为什么必须记:
-                    // 下面那条「近 5 秒速率调整…」原来**只在进了同步分支时**才打 ⇒ 一旦没进(引用为空 /
-                    // clipPlaying=false / 片段在片尾)日志里就一个字都没有,于是"回调根本没触发"与
-                    // "触发了但走了另一条路"**完全分不清** —— 排查"卡"时这是最要命的一种盲区。
-                    // 现在:这里只做几笔字段写入(零成本),由 150ms 看门狗每 5 秒把地面数据打出来。
-                    _cmpPosEvents++;
-                    _cmpLastClipPos = clipPos; _cmpLastClipPlaying = clipPlaying;
-                    _cmpLastClipAtEnd = clipDur > 0.05 && clipPos >= clipDur - 0.03;
-                    // 【2026-09-23 改口径】旧写法 `!_cmpSingle` 只是"没走单播放器",与"同步真的动手了"无关;
-                    // 这里先给一个**保守的默认值**,真进了"片段在播且没到片尾"那一支时再置 true(见下面)。
-                    _cmpSyncBranchEntered = false;
-                    _cmpSyncAction = _cmpSingle ? "单播放器(不需要)"
-                                   : (_cmpLastClipPlaying && !_cmpLastClipAtEnd) ? "(进入判定)"
-                                   : _cmpLastClipAtEnd ? "停住·片尾(不对齐)" : "停住(不对齐)";
-                    _cmpPosLastAt = Environment.TickCount64;
-                    // 【2026-09-21】地面数据也从这里打一次:单播放器时看门狗已 Stop,只有这条回调还在跑
-                    // (它同时也驱动播放条)—— 两个调用点共用 5 秒节流,谁先到谁打,from 说明是谁。
-                    MaybeLogGroundData("位置回调", clipPos, clipDur, clipPlaying, _cmpLastClipAtEnd,
-                        _origSessionCache?.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing);
-                    // 落地判定(必须在"拖动中不刷新"之前,否则闸门打不开 —— 见 _barPosHandler 里的说明)
-                    NoteSeekMaybeLanded(_cmpPosMpCache, clipPos);
-                    PlayWatchPositionMoved();   // 诊断:③状态变→画面真的开始走
-                    // ① 自绘播放条(120ms 节流)
-                    long now = Environment.TickCount64;
-                    if (now - _cmpUiTick > 120)
-                    {
-                        _cmpUiTick = now;
-                        OnUiThread(() =>
-                        {
-                            if (CmpSeek == null || _cmpSeekDrag) return;   // 用户正在拖:别回灌位置跟用户抢滑块
-                            _cmpSeekSync = true;
-                            try
-                            {
-                                if (clipDur > 0.05)
-                                {
-                                    double pct = Math.Clamp(clipPos / clipDur * 100, 0, 100);
-                                    if (Math.Abs(CmpSeek.Value - pct) > 0.15) CmpSeek.Value = pct;
-                                }
-                                if (CmpTime != null) CmpTime.Text = $"{EffTime(clipPos)} / {EffTime(clipDur > 0 ? clipDur : 0)}";
-                            }
-                            finally { _cmpSeekSync = false; }
-                        });
-                    }
-                    // ② 原片同步。【2026-09-17 方案D(用户选定:不许有任何新增耗时)】
-                    //    旧做法是"播放中 seek 纠偏" ✗ —— seek 会把媒体管线拖死(实测片段卡在 1.8 秒),
-                    //    而且两边各自 seek 落地时刻不同 → "长时间无响应 / 单边卡 / 时间对不上 / 滑动不协调"。
-                    //    新做法:**只用播放速率微调**(最多 ±2%)把原片拉回片段的时间点 ——
-                    //    零额外解码、零额外 seek、零额外耗时;偏差 ≤60ms 就恢复 1.0 倍速(不会一直微调)。
-                    // 【2026-09-18 单播放器对比】这一整段彻底不需要了:对比片里两半本来就是同一条流,
-                    //    原片播放器已经是收起状态,再去驱动它只会让被隐藏的那路出声音。
-                    //    所以单播放器路径下,这里只保留①(自绘播放条),不再碰原片。
-                    if (!_cmpSingle)
-                    {
-                    try
-                    {
-                        // 【线程·关键修复 2026-09-18】这里原先是 `PreviewPlayer.MediaPlayer` —— 那是**控件属性**,
-                        // 在媒体回调(媒体线程)上读会抛"应用程序调用一个已为另一线程整理的接口"(0x8001010E),
-                        // 被外层 catch 吞掉 → **整个同步块其实从来没生效过**:速率微调没跑、原片不跟随播放/暂停、
-                        // 越界也不硬拉回(用户看到的"偶现不协调"就是这么来的);而且**每个位置回调都抛一次异常**
-                        // (每秒几十次)= 播放"一点点卡"的真凶。
-                        // 实测证据:改前日志里一条 `[性能] 左右同步` 都没有(那段代码从未执行到),改后才出现。
-                        // 现在一律用 UI 线程存好的引用(_origMpCache/_origSessionCache),后台回调只读字段、不碰控件。
-                        var origMp = _origMpCache;
-                        var op = _origSessionCache;
-                        if (origMp != null && op != null)
-                        {
-                            bool origPlaying = op.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-                            bool clipAtEnd = clipDur > 0.05 && clipPos >= clipDur - 0.03;
-                            if (clipPlaying && !clipAtEnd)
-                            {
-                                _cmpSyncBranchEntered = true;   // 【2026-09-23】真的进了"会动手"的那一支
-                                if (!origPlaying) origMp.Play();
-                                // 硬保险:原片越界(超过 预览起点+预览时长+0.15s)才动一次 seek,把位置拉回边界。
-                                double boundLen = _effRealLen > 0.3 ? _effRealLen : clipDur;
-                                if (boundLen > 0.05 && op.Position.TotalSeconds > _effStart + boundLen + 0.15)
-                                {
-                                    origMp.Pause();
-                                    try { op.Position = TimeSpan.FromSeconds(_effStart + boundLen); } catch { }
-                                }
-                                else
-                                {
-                                    // 速率微调:drift > 0 = 原片跑快了 → 稍微降速;drift < 0 = 原片落后 → 稍微提速
-                                    // 【2026-09-18 用户:"有时候左边会停住 然后就不协调了 对不上了"】真凶就是这一行 ✗→✓
-                    // 旧公式假设"左=用户的源文件(从 0 起)、右=预览片段(也从 0 起,对应源文件的 _effStart 秒)" ✗。
-                    // 但**遮罩模式两条装的是同一条合成片**,时间轴完全相同 ⇒ 再减 _effStart 就等于凭空造出
-                    // 一个几秒的"假漂移" ✗ → 于是硬对齐(seek)不停触发 → 左边每次都卡 ~1 秒 → 两边对不上 ✓✓。
-                    double drift = _maskSplitActive
-                        ? op.Position.TotalSeconds - clipPos          // 同一文件、同轴:直接比 ✓
-                        : op.Position.TotalSeconds - _effStart - clipPos;
-                                    long nowMs = Environment.TickCount64;
-                                    // 【2026-09-18 日志逮到的真 问题】"合成片自动起播"那条路径不会对齐原片,
-                                    // 实测漂到 **2192 ms**(用户看到的"偶现不协调");±2% 的微调要 100 秒才追得回来,
-                                    // 所以漂移大到一定程度必须**一次性硬拉回**(对齐),不能只靠调速。
-                                    // 平时(≤500ms)仍然只调速、绝不 seek —— 保留"零额外解码"的设计。
-                                    // 【2026-09-21 修 · 与上面那行**同一个错误的后半截**】
-                                    // 上面已经把 drift 按遮罩模式分了两支(同轴直接比),但**硬对齐的目标**当时漏改 ✗:
-                                    // 遮罩模式两条装的是**同一条 0 基点的合成片**(证据:`[遮罩左右对比] 两条同源装载:cmp_*.mp4`
-                                    // + 本文件里"遮罩模式两条装的是同一条合成片,时间轴完全相同"那段结论),
-                                    // 此时正确的目标就是 `clipPos`;写成 `_effStart + clipPos` 会**凭空多出 _effStart 秒**
-                                    // (用户这次实测素材是 2.738s)⇒ ① 漂移不减反增,1.5 秒冷却一过就再触发 ⇒
-                                    // **播放中每 1.5 秒硬 seek 一次** = 用户说的"卡";② 目标还常常超出合成片总长
-                                    // (clipPos > 4.7−2.738≈1.96s 时就会越过片尾)⇒ 原片被丢到片尾/夹边 ⇒ 左右对不上。
-                                    // 两处必须用**同一个判据**,这正是上面那段注释(2026-09-18)记下的同一个坑。
-                                    double realignTo = _maskSplitActive ? clipPos : _effStart + clipPos;
-                                    // 【2026-09-23 阈值:遮罩模式 0.5s → 0.25s,并说明为什么】
-                                    // 实测(用户 22:35~22:40 那份日志)播放中漂移出现过 546ms / 1417ms,
-                                    // 而 ±2% 的速率微调每秒钟只追回 20ms ⇒ 0.3 秒的偏差要 **15 秒**才追平,
-                                    // 这期间左右就是"明摆着不是同一帧"。0.5s 的门槛意味着 0.25~0.5s 这段
-                                    // **永远只靠调速慢慢磨** ✗。遮罩模式两条同轴、同文件,硬对齐的目标就是
-                                    // 用户正在看的那一刻,把它降到 0.25s 让"看得见的偏差"一次性消失;
-                                    // 非遮罩(偏移副本)那条路不动(它的目标轴不同,历史结论是 0.5s)。
-                                    double hardThreshold = _maskSplitActive ? 0.25 : 0.5;
-                                    if (Math.Abs(drift) > hardThreshold && nowMs - _syncHardAt > 1500)
-                                    {
-                                        _syncHardAt = nowMs;
-                                        _cmpSyncAction = $"硬对齐 {drift * 1000:0}ms";
-                                        // 【2026-09-23】先把这个播放器的槽位清干净,再直接下发 ——
-                                        // 否则合并器里可能还挂着一条**更旧**的"在飞"(它的目标与这里要去的
-                                        // 位置不同),稍后补发出来就会把画面又拽回去 ✗(日志实证:硬对齐到 1.232s,
-                                        // 3 秒后读回 0.117s —— 那次定位压根没落地)。
-                                        _seeks.Clear(origMp);
-                                        try { op.Position = TimeSpan.FromSeconds(realignTo); } catch { }
-                                        _ = VerifySeekOnceAsync(origMp, realignTo);   // 硬对齐也要"回读确认"(被吞就再补一次)
-                                        try { op.PlaybackRate = _cmpRate; } catch { }   // 硬拉回后把用户倍率补回
-                                        AppLogger.Info($"[性能] 左右同步:漂移 {drift * 1000:0} ms 过大,已一次性硬对齐"
-                                            + $"(原片 → {realignTo:0.###}s;遮罩同轴={_maskSplitActive})");
-                                    }
-                                    else
-                                    {
-                                    // 【2026-09-18 用户"左右对比播放还有一点点卡"的真凶就在这】
-                                    // 给 MediaPlayer 设 PlaybackRate 会让它**重新配置播放管线**(前面实测过:
-                                    // 速率一变就要重新预滚)→ 而原来这里是"每个位置回调都写一次"(漂移连续变化,
-                                    // 速率几乎每帧都在变)= 每秒几十次管线重配 → 播放就"一点点卡"。
-                                    // 改法两条:①容忍阈值 60ms → 150ms(比画面比对所需的精度更宽);
-                                    //          ②**加冷却**:一次写入后 1.2 秒内不再写,除非漂移大到必须硬拉(>350ms)。
-                                    // 效果:速率写入从 ~每秒几十次降到 ≤1 次/秒,漂移仍有界。
-                                    // 【2026-09-18 用户"播放中切慢放会卡"的真凶就在这两处】
-                                    // 这里的速率基准原来是**写死的 1.0** ✗:用户在慢放(0.5×)时,
-                                    // 同步逻辑会把原片的速率一路拉回 1.0 → 左边原速、右边半速 → 漂移爆炸
-                                    // → 同步反复纠偏 → 卡;而且左右本来就不一样快(画面根本不协调)✗。
-                                    // 修法:基准改成**用户的倍率 _cmpRate**,微调只在它附近 ±2% 动。
-                                    double baseRate = _cmpRate > 0 ? _cmpRate : 1.0;
-                                    double wantRate = baseRate;
-                                    if (Math.Abs(drift) > 0.15)
-                                        wantRate = baseRate * (1.0 - Math.Sign(drift) * 0.02);   // ±2% 相对微调
-                                    bool mustFix = Math.Abs(drift) > 0.35;
-                                    if (Math.Abs(op.PlaybackRate - wantRate) > 0.0005 &&
-                                        (mustFix || nowMs - _syncRateAt > 1200))
-                                    {
-                                        try { op.PlaybackRate = wantRate; _syncRateAt = nowMs; _syncRateWrites++; } catch { }
-                                        _cmpSyncAction = $"调速 {wantRate:0.###}(漂移 {drift * 1000:0}ms)";
-                                    }
-                                    else if (Math.Abs(drift) <= 0.15)
-                                    {
-                                        _cmpSyncAction = "在播·已同步(不动手)";
-                                    }
-                                    _syncDriftMax = Math.Max(_syncDriftMax, Math.Abs(drift));
-                                    // 每 5 秒记一行同步质量(排查"卡/不同步"时的地面数据)
-                                    // 【带上两边的**实际速率**】慢放时若同步在打架,这行会立刻暴露(两边速率不一致)✓
-                                    if (nowMs - _syncLogAt > 5000)
-                                    {
-                                        _syncLogAt = nowMs;
-                                        try
-                                        {
-                                            double orate = -1;
-                                            try { orate = op.PlaybackRate; } catch { }
-                                            AppLogger.Info($"[性能] 左右同步:近 5 秒速率调整 {_syncRateWrites} 次 · 最大漂移 {_syncDriftMax * 1000:0} ms"
-                                                         + $" · 目标倍率 {baseRate:0.###} · 原片实际 {orate:0.###}(应 ≈ 目标)");
-                                        }
-                                        catch { }
-                                        _syncRateWrites = 0; _syncDriftMax = 0;
-                                    }
-                                    }   // 关闭 else(速率微调分支)
-                                }
-                            }
-                            else
-                            {
-                                _cmpSyncAction = clipAtEnd ? "停住·片尾(只暂停,不对齐)" : "停住(只暂停,不对齐)";
-                                if (origPlaying) origMp.Pause();   // 片段停了/播完 → 原片立刻停(不越过区间)
-                                // 同理:回位也要回到**用户的倍率**,不是写死的 1.0 ✗
-                                double baseRate2 = _cmpRate > 0 ? _cmpRate : 1.0;
-                                if (Math.Abs(op.PlaybackRate - baseRate2) > 0.0005) { try { op.PlaybackRate = baseRate2; } catch { } }
-                            }
-                        }
-                    }
-                    catch { }
-                    }
-                };
-                _cmpStateHandler = (s, _) =>
-                {
-                    try
-                    {
-                        if (!_compareMode) return;
-                        var st = s.PlaybackState;
-                        PlayWatchStateChanged();   // 诊断:②API 返回→状态真的变
-                        // 播放图标跟随真实状态 + 播放中重起 2.5 秒自动隐藏;暂停/播完 → 淡入并常显
-                        OnUiThread(() =>
-                        {
-                            SetCmpPlayGlyph(st == Windows.Media.Playback.MediaPlaybackState.Playing);
-                            ShowCompareBarTemporarily();
-                            if (st != Windows.Media.Playback.MediaPlaybackState.Playing) _cmpBarTimer?.Stop();
-                        });
-                        if (_cmpSingle) return;   // 单播放器:没有原片要跟随(见上面 ② 的说明)
-                        // 【线程·同上面的修复】这里原先是 `PreviewPlayer.MediaPlayer`(控件属性)→ 媒体线程上读会抛
-                        // 0x8001010E 并被吞掉 → 原片的"跟随播放/暂停"从来没生效过。改用 UI 线程存的引用。
-                        var op = _origMpCache;
-                        var ops = _origSessionCache;
-                        if (op == null || ops == null) return;
-                        // 原片只跟随"播/停",位置由按下播放时的对齐负责(播放中纠偏会拖慢管线)
-                        bool origPlaying = ops.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-                        if (st == Windows.Media.Playback.MediaPlaybackState.Playing)
-                        {
-                            if (!origPlaying) op.Play();
-                        }
-                        else if (origPlaying) op.Pause();
-                    }
-                    catch { }
-                };
-                mp.PlaybackSession.PositionChanged += _cmpPosHandler;
-                mp.PlaybackSession.PlaybackStateChanged += _cmpStateHandler;
-                _compareSyncOn = true;
-                EnsureCompareWatchdog(!_cmpSingle);   // 单播放器不需要看门狗(它存在的意义就是约束原片)
-            }
-            else if (!on && _compareSyncOn)
-            {
-                try { mp.PlaybackSession.PositionChanged -= _cmpPosHandler; } catch { }
-                try { mp.PlaybackSession.PlaybackStateChanged -= _cmpStateHandler; } catch { }
-                _compareSyncOn = false;
-                EnsureCompareWatchdog(false);
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>提示类日志的限流(同一条提示 10 秒内只写一次,免得滚轮一滚就刷屏)。</summary>
-    private long _psHintTick;
-    private bool PowerShellHintDue()
-    {
-        long now = Environment.TickCount64;
-        if (now - _psHintTick < 10_000) return false;
-        _psHintTick = now;
-        return true;
-    }
-
-    /// <summary>滚轮 = 在档位梯子上上下走一档(以光标为中心,光标下那一点保持不动)。
-    /// 【2026-09-19 改成新语义(用户:"学习同类软件的缩放")】档位以**像素**为基准:
-    ///   适应 / 50% / 100% / 200% / 400% / 800%,其中 **100% = 1 视频像素 : 1 屏幕像素(1:1)** ✔
-    ///   上一版把"适应窗口"当 1.0、最大 8 倍 ⇒ 没有 1:1 锚点、百分比也没意义 ✗</summary>
-    private void PlayerArea_Wheel(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        try
-        {
-            if (ZoomScroll == null) return;
-            var pt = e.GetCurrentPoint(PlayerArea);
-            double delta = pt.Properties.MouseWheelDelta;
-            if (Math.Abs(delta) < 0.1) return;
-            double cur = Math.Max(1.0, ZoomScroll.ZoomFactor);
-            double next = delta > 0 ? Math.Min(8.0, cur * 1.25) : Math.Max(1.0, cur / 1.25);
-            if (Math.Abs(next - cur) < 0.01) { e.Handled = true; return; }
-            ApplyZoomScrollFactor(next);
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    /// <summary>档位按钮:Tag = 百分比(0 = 适应窗口)。</summary>
-    private void ZoomPreset_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (sender is not FrameworkElement fe) return;
-            if (!int.TryParse(fe.Tag?.ToString() ?? "0", out int pct)) return;
-            _zoomPct = pct;
-            if (_zoomPct <= 0) { _zoomPanX = _zoomPanY = 0; }
-            ApplyZoom();
-            Log($"缩放:{(_zoomPct <= 0 ? "适应窗口" : _zoomPct + "%" + (_zoomPct == 100 ? "(1:1 原生像素)" : ""))}");
-        }
-        catch { }
-    }
-
-    /// <summary>放大后拖动画面 = 平移(两层画面一起动 ⇒ 对比时两侧永远是同一区域 ✔)。</summary>
-    private void ZoomClip_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        return;   // 实时缩放已撤销:不再拖拽平移
-        if (_zoomPct <= 0 || _zoomScale <= 1.001) return;      // 适应窗口时没有可平移的余量
-        try
-        {
-            var p = e.GetCurrentPoint(PlayerArea).Position;
-            _panDragging = true;
-            _panStartX = p.X; _panStartY = p.Y;
-            _panOrigX = _zoomPanX; _panOrigY = _zoomPanY;
-            // (无缩放层可捕获)
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private void ZoomClip_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_zmOn) { BothZoom_PointerMoved(e); return; }
-        if (!_panDragging) return;
-        try
-        {
-            var p = e.GetCurrentPoint(PlayerArea).Position;
-            _zoomPanX = _panOrigX + (p.X - _panStartX);
-            _zoomPanY = _panOrigY + (p.Y - _panStartY);
-            ApplyZoom();
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private void ZoomClip_PointerReleased(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_zmOn) { BothZoom_PointerReleased(e); return; }
-        if (!_panDragging) return;
-        _panDragging = false;
-        // (无缩放层可释放)
-    }
-
-    private bool _zoomUiSync;
-    private bool _loopSeg = true;
-
-    private void ResetZoom()
-    {
-        _zoomPct = 0; _zoomScale = 1.0; _zoomPanX = 0; _zoomPanY = 0;
-        ApplyZoom();
-        ApplyZoomScrollFactor(1.0);
-    }
-
-    private void LayoutZoomPane()
-    {
-        try
-        {
-            if (ZoomPane == null || PlayerArea == null) return;
-            double aw = PlayerArea.ActualWidth, ah = PlayerArea.ActualHeight;
-            if (aw < 8 || ah < 8) return;
-            if (Math.Abs(ZoomPane.Width - aw) > 0.5) ZoomPane.Width = aw;
-            if (Math.Abs(ZoomPane.Height - ah) > 0.5) ZoomPane.Height = ah;
-        }
-        catch { }
-    }
-
-    private void ApplyZoomScrollFactor(double factor)
-    {
-        try
-        {
-            double z = Math.Clamp(factor, 1.0, 8.0);
-            if (ZoomScroll != null && ZoomScroll.Visibility == Visibility.Visible)
-            {
-                double vw = ZoomScroll.ViewportWidth;
-                double vh = ZoomScroll.ViewportHeight;
-                double cx = (z <= 1.01) ? 0.0 : Math.Max(0.0, (ZoomPane.ActualWidth * z - vw) * 0.5);
-                double cy = (z <= 1.01) ? 0.0 : Math.Max(0.0, (ZoomPane.ActualHeight * z - vh) * 0.5);
-                ZoomScroll.ChangeView(cx, cy, (float)z, disableAnimation: true);
-            }
-            UpdateZoomUi(z);
-        }
-        catch { }
-    }
-
-    private void UpdateZoomUi(double z)
-    {
-        _zoomUiSync = true;
-        try
-        {
-            int pct = (int)Math.Round(Math.Clamp(z, 1.0, 8.0) * 100.0);
-            if (ZoomSlider != null) ZoomSlider.Value = pct;
-            if (ZoomLabel != null) ZoomLabel.Text = $"{pct}%";
-            if (ZoomResetBtn != null) ZoomResetBtn.IsEnabled = pct > 101;
-        }
-        finally { _zoomUiSync = false; }
-    }
-
-    private void ZoomScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
-    {
-        // 严禁在此回调内修改 ZoomPane 尺寸（防 LayoutCycleException）
-        if (!e.IsIntermediate && ZoomScroll != null)
-        {
-            UpdateZoomUi(ZoomScroll.ZoomFactor);
-        }
-    }
-
-    private void ZoomSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
-    {
-        if (_zoomUiSync || ZoomScroll == null) return;
-        ApplyZoomScrollFactor(e.NewValue / 100.0);
-    }
-
-    private void ZoomResetBtn_Click(object sender, RoutedEventArgs e)
-    {
-        ApplyZoomScrollFactor(1.0);
-    }
-
-    private void SegViewBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement fe) return;
-        if (!int.TryParse(fe.Tag?.ToString(), out int idx)) return;
-        if (PreviewViewRadios != null && PreviewViewRadios.SelectedIndex != idx)
-        {
-            PreviewViewRadios.SelectedIndex = idx;
-        }
-        SyncSegViewVisual(idx);
-    }
-
-    private void SyncSegViewVisual(int activeIdx)
-    {
-        try
-        {
-            var btns = new[] { SegViewOriginalBtn, SegViewEffectBtn, SegViewBothBtn, SegViewSplitBtn };
-            var activeBg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 59, 130, 246));
-            var idleBg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            var activeFg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White);
-            var idleFg = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 184, 192, 204));
-            for (int i = 0; i < btns.Length; i++)
-            {
-                if (btns[i] == null) continue;
-                bool on = (i == activeIdx);
-                btns[i].Background = on ? activeBg : idleBg;
-                btns[i].Foreground = on ? activeFg : idleFg;
-            }
-        }
-        catch { }
-    }
-
-    private void SyncEffectPendingCard()
-    {
-        try
-        {
-            if (EffectPendingCard == null) return;
-            int mode = PreviewViewRadios?.SelectedIndex ?? ViewOriginal;
-            bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
-            bool show = !_trimMode && mode != ViewOriginal && !hasResult && !_effBusy;
-            EffectPendingCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        }
-        catch { }
-    }
-
-    private void CmpStepBack_Click(object sender, RoutedEventArgs e) => StepPreviewFrame(-1);
-
-    private void CmpStepFwd_Click(object sender, RoutedEventArgs e) => StepPreviewFrame(1);
-
-    private void StepPreviewFrame(int dir)
-    {
-        try
-        {
-            double fps = (_previewItem != null && _previewItem.ContentFps > 1.0) ? _previewItem.ContentFps : 30.0;
-            double delta = dir / fps;
-            if (TlActive && _tlCtrl != null)
-            {
-                _tlCtrl.Pause();
-                double next = Math.Max(0.0, _tlCtrl.Position.TotalSeconds + delta);
-                _tlCtrl.Position = TimeSpan.FromSeconds(next);
-            }
-            else
-            {
-                var mp = (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
-                if (mp != null)
-                {
-                    mp.Pause();
-                    double next = Math.Max(0.0, mp.PlaybackSession.Position.TotalSeconds + delta);
-                    mp.PlaybackSession.Position = TimeSpan.FromSeconds(next);
-                }
-            }
-            RefreshCompareBar();
-        }
-        catch { }
-    }
-
-    private void LoopSeg_Click(object sender, RoutedEventArgs e)
-    {
-        _loopSeg = LoopSegBtn?.IsChecked == true;
-        try
-        {
-            if (PreviewPlayer?.MediaPlayer != null) PreviewPlayer.MediaPlayer.IsLoopingEnabled = _loopSeg;
-            if (EffectPlayer?.MediaPlayer != null) EffectPlayer.MediaPlayer.IsLoopingEnabled = _loopSeg;
-            if (CmpPlayerTop?.MediaPlayer != null) CmpPlayerTop.MediaPlayer.IsLoopingEnabled = _loopSeg;
-            if (CmpPlayerBottom?.MediaPlayer != null) CmpPlayerBottom.MediaPlayer.IsLoopingEnabled = _loopSeg;
-        }
-        catch { }
-    }
-
-    /// <summary>适应窗口时"一个视频像素占几个屏幕像素" —— 有了它,百分比档位才有意义(100% = 1:1)。
-    ///   · 对比/遮罩形态:播放器放的是**并排合成片**(两幅并排),我们看到的是其中**一幅**
-    ///     ⇒ 自然宽 = 合成片宽 ÷ 2,显示宽 = _maskVw(单幅在画面框里的宽度)
-    ///   · 单播放器形态:自然宽 = 该视频的像素宽,显示宽 = Uniform 贴进画面框后的宽
-    /// 自然尺寸直接从播放器读(NaturalVideoWidth/Height),不额外探测文件 ✔</summary>
-    private double ComputeFitScale()
-    {
-        try
-        {
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            if (aw < 8 || ah < 8) return 0;
-            var mp = (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
-            double natW = 0, natH = 0;
-            try { natW = mp?.PlaybackSession?.NaturalVideoWidth ?? 0; natH = mp?.PlaybackSession?.NaturalVideoHeight ?? 0; } catch { }
-            if (natW <= 0 || natH <= 0) { natW = _cmpLoadedW > 0 ? _cmpLoadedW : 1920; natH = _cmpLoadedH > 0 ? _cmpLoadedH : 1080; }
-            if (_maskSplitActive && _maskVw > 20)
-            {
-                double perFrameW = natW / 2.0;                  // 并排合成片:一幅的像素宽
-                return perFrameW > 0 ? _maskVw / perFrameW : 0;
-            }
-            double ar = natW / Math.Max(1.0, natH);
-            double dispW = aw / ah > ar ? ah * ar : aw;          // Uniform:按较小的那个贴进去
-            return dispW / natW;
-        }
-        catch { return 0; }
-    }
-
-    /// <summary>把缩放落到界面上:先由档位算出真实倍数,再把平移钳进"画面始终铺满框"的范围。</summary>
-    private void ApplyZoom()
-    {
-        if (_compareMode && !_zmOn)
-        {
-            // 对比视图(左右对比)不走单画面缩放:保持恒等,裁切归遮罩逻辑 ✔
-            _zoomScale = 1.0; _zoomPanX = 0; _zoomPanY = 0;
-            try
-            {
-// [已删除的缩放元素引用 · 结构还原]                 if (ZoomScale != null) { ZoomScale.ScaleX = 1; ZoomScale.ScaleY = 1; }
-// [已删除的缩放元素引用 · 结构还原]                 if (ZoomPan != null) { ZoomPan.X = 0; ZoomPan.Y = 0; }
-                RefreshSplitterPlacement();
-            }
-            catch { }
-            return;
-        }
-        try
-        {
-            double fit = ComputeFitScale();
-            if (_zoomPct <= 0 || fit <= 0)
-            {
-                _zoomScale = 1.0; _zoomPanX = 0; _zoomPanY = 0;    // 适应窗口 = 当前布局的自然状态
-            }
-            else
-            {
-                _zoomScale = Math.Clamp((_zoomPct / 100.0) / fit, 0.02, 64);
-                double aw2 = PlayerArea?.ActualWidth ?? 0, ah2 = PlayerArea?.ActualHeight ?? 0;
-                if (aw2 > 1 && ah2 > 1)
-                {
-                    // 铺满:平移范围 = [宽 − 宽×缩放, 0](画面永远盖住整框 ⇒ 不露底、不越界)
-                    _zoomPanX = Math.Clamp(_zoomPanX, aw2 - aw2 * _zoomScale, 0);
-                    _zoomPanY = Math.Clamp(_zoomPanY, ah2 - ah2 * _zoomScale, 0);
-                }
-            }
-            // (缩放层已从界面移除:不再写变换)
-            //
-            // (回退后界面上没有档位文字;做"两侧各自缩放"时再加回来)
-            // ① 外层裁切框(不越界)
-            // ② 主机级裁切(这台机器上验证过"裁得住视频面"的那一层)
-            RefreshSplitterPlacement();      // 线跟着新的缩放落位(它自己不变大)✔
-            LogZoomGeometry("缩放");
-        }
-        catch { }
-    }
-
-    /// <summary>主机级裁切:矩形经缩放后正好等于画面框 ⇒ local = (框 − 平移) ÷ 缩放。
-    /// 【为什么还要这一层】用户实测:只在外层加裁切框时**画面仍然越界** ✗(视频面是独立合成层,
-    /// 不是所有祖先裁切都吃)。而"裁在主机上"是这台机器上验证过的机制 —— 遮罩左右对比就靠它 ✔</summary>
-    private void ApplyHostClips()
-    {
-        if (_compareMode) return;   // 对比视图的裁切归遮罩/两者同区域逻辑管,这里不碰
-        try
-        {
-            double s = _zoomScale <= 0.0001 ? 1 : _zoomScale;
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            if (aw < 2 || ah < 2) return;
-            var pane = new Windows.Foundation.Rect((0 - _zoomPanX) / s, (0 - _zoomPanY) / s, aw / s, ah / s);
-            if (EffectPlayerHost != null)
-                EffectPlayerHost.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry { Rect = pane };
-            if (PreviewPlayerHost != null)
-            {
-                // 【关键修法】基准裁切(遮罩/半幅逻辑算出来的)**单独记账**,不是读"当前"那个 ——
-                // 否则交集会像棘轮一样越缩越小,缩放回适应也回不来 ✗→✔
-                var r = _baseClipPrev ?? new Windows.Foundation.Rect(0, 0, double.MaxValue, double.MaxValue);
-                double x1 = Math.Max(r.X, pane.X), y1 = Math.Max(r.Y, pane.Y);
-                double x2 = Math.Min(r.X + r.Width, pane.X + pane.Width);
-                double y2 = Math.Min(r.Y + r.Height, pane.Y + pane.Height);
-                PreviewPlayerHost.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
-                {
-                    Rect = new Windows.Foundation.Rect(x1, y1, Math.Max(0, x2 - x1), Math.Max(0, y2 - y1)),
-                };
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>画面区坐标 → 缩放层内坐标(拖分割线必须用这个:线/裁切都在缩放层里算)。</summary>
-    private double ToZoomLocalX(double x) => (x - _zoomPanX) / (_zoomScale <= 0 ? 1 : _zoomScale);
-    private double ToZoomLocalY(double y) => (y - _zoomPanY) / (_zoomScale <= 0 ? 1 : _zoomScale);
-
-    // ==================== 「1:1 对比」已于 2026-09-23 按用户要求整套删除 ====================
-    // 【为什么删】用户实测觉得没用(原话:「1:1对比这个功能简直没有用 删掉他」)。复盘它为什么没用:
-    //   ① 必须先跑过一次预览才有内容(否则只能提示"还没有处理结果");
-    //   ② 正在处理时会被直接挡回来("等这一段跑完再来做");
-    //   ③ 面板只有约 900px 宽 ⇒ 只能做静止帧,还得手动点「取当前帧」—— 摩擦力比收益大。
-    // 【删了什么】按钮 PixelCmpBtn + 整屏面板 PixelCmpPanel(XAML),以及这里的 _pxOpen/_pxCx… 字段、
-    //   OpenPixelCompareAsync / ClosePixelCompare / RefreshPixelCompareAsync / PixelCmp*_Click /
-    //   PixelCmpCell_SizeChanged / PixelCmp_PointerPressed / PixelCmpCurrentAbsSeconds / CropOrigin,
-    //   还有只被它调用的 CropFrameAsync 与 LoadPngAsync(私有助手,一并删);
-    //   另外 4 处指向该功能的提示文案也改了(否则会叫人去点一个不存在的按钮)。
-    // 【别再加回来】用户已两次点名(先加后删);「两者同时 / 左右对比 / 慢放」三个对比模式不受影响。
-    // ========================================================================================
-    // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
-// 真正的实现挪到 EffectRunBtn_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
-private async void EffectRunBtn_Click(object sender, RoutedEventArgs e)
-{
-    try
-    {
-        await EffectRunBtn_ClickImpl(sender, e);
-    }
-    catch (Exception ex)
-    {
-        AppLogger.Error("界面操作失败(VideoView.xaml.cs::EffectRunBtn_Click)", ex);
-    }
-}
-
-private async Task EffectRunBtn_ClickImpl(object sender, RoutedEventArgs e)
-    {
-        Crumb("视频预览页 · 点「开始预览」(真跑一小段)");
-        if (_effBusy) return;
-        if (EffectVideoCombo.SelectedItem is not VideoItem item) return;
-        await StartEffectPreviewAsync(item, _effStart, _effRealLen);
-    }
-
-    /// <summary>真跑这一小段:经 RunPreviewAsync → RunBatchAsync(与「开始处理」同一条流水线)。</summary>
-    private async Task StartEffectPreviewAsync(VideoItem item, double startSec, double lenSec)
-    {
-        CleanupEffectResult();   // 先收掉上一次的临时成片(不堆积)
-        Log($"========== 预览处理 开始 ==========");
-        Log($"预览:{item.Name} · {EffTime(startSec)} 起 {lenSec:0.#} 秒(用左侧当前参数真跑)");
-        _effBusy = true;
-        _effCts = new CancellationTokenSource();
-        EffectCancelBtn.IsEnabled = true;
-        EffectRunBtn.IsEnabled = false;
-        EffectProgress.Value = 0;
-        PreviewDeckStatus($"正在生成预览({EffTime(startSec)} 起 {lenSec:0.#} 秒)…");
-        EffectPlayerHint.Text = "正在生成预览…";
-        EffectPlayerHint.Visibility = Visibility.Visible;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var prog = new Progress<(int pct, string msg)>(t =>
-        {
-            try { EffectProgress.Value = Math.Clamp(t.pct, 0, 100); PreviewDeckStatus(t.msg); }
-            catch { }
-        });
-        try
-        {
-            var outPath = await RunPreviewAsync(item, startSec, lenSec, prog, _effCts.Token);
-            if (outPath == null)
-            {
-                // 没跑起来:参数校验没通过(超分/补帧都没开、引擎缺失、帧率框空…)或被取消 —— 具体原因在左下角日志
-                // 【2026-09-23 修 B2】还要区分"正在处理中"这一种:它跟参数无关,提示不该叫用户去查参数。
-                bool busy = _running || _runItems != null;
-                PreviewDeckStatus((_effCts?.IsCancellationRequested ?? false)
-                    ? "已取消预览。"
-                    : busy
-                        ? "现在正在处理别的任务(或上一次刚跑完还没收尾)—— 等它结束再点「开始预览」。"
-                        : "预览没有生成 —— 请检查左侧参数(超分/补帧是否已启用、引擎是否完整),原因见左下角日志。");
-                EffectPlayerHint.Text = "点「开始预览」,处理结果会在这里播放";
-            }
-            else
-            {
-                _effOutPath = outPath;
-                _effHasResult = true;
-                _effDirty = false;
-                EffectProgress.Value = 100;
-                double mb = 0;
-                try { mb = new FileInfo(outPath).Length / 1048576.0; } catch { }
-                PreviewDeckStatus($"✓ 预览已就绪({mb:0.##} MB · 用时 {sw.Elapsed.TotalSeconds:0} 秒)"
-                    + (_effRealLen < lenSec - 0.05 ? "(已按素材剩余长度截短)" : ""));
-                // 【对比片】在这里后台开合成(用户要求:预览的合成放后台跑,主观等待 0 —— 不 await)。
-                // 用 lenSec(这次真正用的长度)而不是滑块当前值:滑块可能已经被拖到别处了。
-                StartCompareClipBuild(item.Path, outPath, startSec, lenSec);
-                WarmResultPlayer(outPath);   // 【倒装】顺手预装"看处理效果"那条 ⇒ 之后切过去零装载、不黑屏
-                PlayEffectResult(outPath);
-                // 【2026-09-18 用户明确要求:"处理完两视频都应该是开头的位置"】
-                // 实测(目标轮次3):预览刚完成时读数 = 00:02.0/00:02.0 —— 因为预览会自动播到底 ✗。
-                // 这里在合成就绪后**统一把对比播放器拉回开头并暂停** ✔(左右对比/两者同时都从 0 开始 ✓)。
-                _ = ResetCompareToStartWhenReadyAsync();
-            }
-        }
-        catch (OperationCanceledException) { PreviewDeckStatus("已取消预览。"); }
-        catch (Exception ex)
-        {
-            AppLogger.Error("处理效果预览失败", ex);
-            PreviewDeckStatus("✗ 预览失败:" + ex.Message);
-            EffectPlayerHint.Text = "预览失败(详见左下角日志)";
-        }
-        finally
-        {
-            _effBusy = false;
-            EffectCancelBtn.IsEnabled = false;
-            try { _effCts?.Dispose(); } catch { }
-            _effCts = null;
-            Log($"========== 预览处理 结束(用时 {sw.Elapsed.TotalSeconds:0} 秒)==========");   // 与上面那条配对,把本次预览的日志包起来
-            UpdatePreviewDeck();   // 恢复「开始预览/重新预览」的可用状态与文案
-        }
-    }
-
-    /// <summary>
-    /// 「对比片还在后台合成」那句提示的**唯一出处**(2026-09-22 用户原话:「生成50画面的提示词该更新了」)。
-    ///
-    /// 【旧文案的两个毛病】`正在生成 {50}% 处的对比画面 {37}%`:
-    ///   ① 说的是"**生成画面**",可后台合成的其实是一条**对比片**(左原片 + 右处理后并排),
-    ///      用户看到会以为"画面本身在生成"、像是画质过程(用户就是把它读成"生成 50% 画面"的 ✗);
-    ///   ② 两个百分号紧挨着 —— `50%` 是**分界位置**、`37%` 是**合成进度**,分不清谁是谁 ✗。
-    ///
-    /// 【新文案的两条规矩】
-    ///   · 说清"给**哪个视角**合成的":整幅并排片只服务「两者同时」;分割片只在旧路径(遮罩没顶上)才需要;
-    ///   · 只留**一个**百分号(进度);"分界 50%"改成带单位的括号注解,不再和进度混在一起。
-    ///
-    /// 【为什么会有"左右对比片"这一支】正常路径下 `左右对比` 用**两个播放器实时裁切**,
-    ///   压根不需要合成片(见 StartCompareClipBuild 里 `if (false)` 那段留档);只有遮罩模式顶不上时
-    ///   才回退到"单播放器 + 分割合成片",那一支才需要这句文案 ⇒ 保留,但必须说清是它。
-    /// </summary>
-    private static string CompareBuildText(bool splitUi, double splitPct, int pct)
-        => splitUi
-            ? $"正在后台合成左右对比片(分界 {splitPct * 100:0}%)· 进度 {pct}%"
-            : $"正在后台合成「两者同时」的对比片 · 进度 {pct}%";
-
-    /// <summary>
-    /// 后台合成对比片。
-    /// 【2026-09-22 按代码改正了这段说明】原文写的是"两种布局都是'一条片 + 单播放器'…先合左右对比(50%)
-    /// 再合两者同时",**与代码已经不符**了(会误导后来人,也会让上面那句提示文案看起来"该有 50%"):
-    ///   · 「左右对比」现在用**两个播放器实时裁切**(遮罩),**不需要**任何合成片 ⇒ 默认**只合一条**:
-    ///   · 合的是 **整幅并排**(左原片 + 右处理后并排),只服务 **「两者同时」**(单播放器、一条时钟)。
-    ///   · "分割片(按 50% 分界烘焙)"是**旧路径**的产物,只在遮罩顶不上时才需要 ——
-    ///     合成循环里那段 `if (false)` 就是它,保留调用形态便于一行打开(见 §③ 的常驻循环)。
-    /// 【为什么不 await】用户明确要求"预览的合成放后台跑,主观等待 0":预览一跑完就照旧播成片,
-    /// 合成好了再无缝换成合成片。合成片**不在**预览/正式处理的耗时里(实测:预览"结束"那条日志之后才开始跑)。
-    /// 【代数 _cmpClipGen】换预览/离开页面后旧任务必须作废:迟到的结果会把新一次的对比片覆盖掉。
-    /// </summary>
-    private void StartCompareClipBuild(string srcPath, string outClipPath, double startSec, double lenSec)
-    {
-        try { _cmpCts?.Cancel(); } catch { }
-        try { _cmpCts?.Dispose(); } catch { }
-        _cmpCts = new CancellationTokenSource();
-        var ct = _cmpCts.Token;
-        long gen = ++_cmpClipGen;
-        _uiQueue = DispatcherQueue;   // 【线程】必须在 UI 线程抓下来给后台合成线程用(后台线程读控件属性会抛线程编组异常)
-        _cmpClipPath = null; _cmpClipReady = false;
-        _cmpSplitPath = null; _cmpSplitReady = false; _cmpSplitBaked = _compareSplit;
-        _cmpSplitWantPct = (int)Math.Round(Math.Clamp(_compareSplit, 0.03, 0.97) * 100);
-        _cmpClipRendering = true;
-        _cmpClipPct = 0;
-        lock (_cmpBakeLock) { _cmpBakePendingPct = -1; }
-        Log($"对比片:开始后台合成({EffTime(startSec)} 起 {lenSec:0.#} 秒,左原片 + 右处理后 · 整幅并排(「左右对比」用两个播放器实时裁切,不需要合成片))");
-        // 【2026-10-15 · "预览卡"留痕】播放中跑合成 = 播放(Media Foundation 解码)与合成(ffmpeg 解码+编码)
-        // 抢同一块 GPU。弱卡上这就是"一进对比就卡"的一个合理解释 ⇒ 留一行痕,好把用户说的"卡"和
-        // "合成正在跑"在时间上对上。只写日志,不改合成时机(用户明确要求合成放后台、主观等待 0)。
-        try
-        {
-            if (FindPlayingPlayer().el != null)
-                AppLogger.Info("[预览卡顿] 对比片将在预览播放期间合成(合成要一整条解码+编码,会和播放抢资源;这时若卡,先暂停播放等它合完)");
-        }
-        catch { }
-        // 【2026-09-22 删掉一段死代码】这里原来还有一个 `var prog = new Progress<...>` 回调,里面写着
-        // `正在生成 {(…):0}% 处的对比画面 {…}%` —— 实测**它从来没被用**(真正的回调在 BakeCompareClipAsync 里
-        // 自己建),留着只会让"那句旧文案"随时被复制回来 ✗。文案现在只从 CompareBuildText 一处出 ✔
-        _ = Task.Run(async () =>
-        {
-            try { Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "ALHPro", "preview")); } catch { }
-            // 标签要用的规格(原片 / 处理后各自的分辨率与帧率):顺手探一次,失败不影响合成
-            try
-            {
-                var (sw2, sh2) = await VideoService.ProbeSizeAsync(srcPath);
-                var sfps = VideoService.ProbeFps(srcPath);
-                var (pw2, ph2) = await VideoService.ProbeSizeAsync(outClipPath);
-                var pfps = VideoService.ProbeFps(outClipPath);
-                string s1 = sw2 > 0 ? $"{sw2}×{sh2}" : "";
-                string s2 = pw2 > 0 ? $"{pw2}×{ph2}" : "";
-                if (!string.IsNullOrEmpty(sfps)) s1 += (s1.Length > 0 ? " · " : "") + sfps + "fps";
-                if (!string.IsNullOrEmpty(pfps)) s2 += (s2.Length > 0 ? " · " : "") + pfps + "fps";
-                // 【线程】这里在后台线程上:必须经 UI 线程抓好的 DispatcherQueue 回 UI,不能直接碰控件
-                try
-                {
-                    if (_uiQueue == null || _uiQueue.HasThreadAccess)
-                    { if (gen == _cmpClipGen) { _cmpSrcSpec = s1; _cmpOutSpec = s2; UpdateCompareLabels(); } }
-                    else _uiQueue.TryEnqueue(() =>
-                    {
-                        if (gen != _cmpClipGen) return;
-                        _cmpSrcSpec = s1; _cmpOutSpec = s2;
-                        UpdateCompareLabels();
-                    });
-                }
-                catch { }
-            }
-            catch { }
-            await VideoService.EnsureHwProbeReadyAsync(ct);   // 挑编码器要用它(已探过则是空操作)
-            // ① 整幅并排片(「两者同时」用:单播放器、一条时钟)
-            await BakeCompareClipAsync(gen, srcPath, outClipPath, startSec, lenSec,
-                                       VideoService.CompareLayout.WholeFrames, 0.5, ct);
-            // ② 【2026-09-18 · 用户截图证据】遮罩模式(左右对比)只用**并排合成片**就够了(两半都在里面)✔
-            //    ——"分割片"只有旧的烘焙方案才需要 ✗。所以这里**不再合成分割片**:
-            //    拖线时不会再出现任何"正在生成"(用户截图里那条蓝色进度)✔
-            //    退回旧路径时最多看到"并排片按 50% 分界"(不完美但可用)✔
-            if (false)   // 保留调用形态与参数,便于以后需要时一行打开
-            {
-                await BakeCompareClipAsync(gen, srcPath, outClipPath, startSec, lenSec,
-                                           VideoService.CompareLayout.SplitLine, _compareSplit, ct);
-            }
-            // ③ 常驻:等"松手后按新位置重合成"的请求(仅旧的烘焙方案会用;遮罩模式下不会有请求)
-            while (!ct.IsCancellationRequested)
-            {
-                int pct;
-                lock (_cmpBakeLock) { pct = _cmpBakePendingPct; _cmpBakePendingPct = -1; }
-                if (pct < 0) { try { await Task.Delay(200, ct); } catch { break; } continue; }
-                // 遮罩模式下拖线**不需要重合成**(线只是裁切)—— 直接丢弃请求,确保"零生成" ✔
-                if (_maskSplitActive) continue;
-                await BakeCompareClipAsync(gen, srcPath, outClipPath, startSec, lenSec,
-                                           VideoService.CompareLayout.SplitLine, pct / 100.0, ct);
-            }
-        });
-    }
-
-    /// <summary>[已停用,2026-09-18] 旧的"拖完分割线重合成"入口。
-    /// 左右对比改成两个播放器实时裁切后,拖线不再需要重新合成;保留此方法只为万一要回退。
-    /// </summary>
-    /// <summary>请求按新的分割位置重合成一条(命中缓存直接切,不重算)。
-    /// 【为什么这里要把 _cmpSplitReady 置 false】广播含义是"当前那条分割片已经不是用户要的位置了":
-    /// 于是 ApplyPreviewView 会让"实时双播放器"先顶着(用户看到的分界就是手松开的那个位置 ✓,线与画面一致),
-    /// 等新片合好(_cmpSplitReady 再置 true)自动无缝换成单片播放 ✓ —— 全程不需要额外的状态字段 ✓。</summary>
-    /// <summary>【2026-09-18 修 · 用户:"为什么每动一下都要重新生成"】根因:`_cmpSplitDebounce`
-    /// 这个"拖完线等 350ms 再重合成"的计时器**只被 Stop/清理,从来没被创建和启动** ⇒ 死代码 ✗,
-    /// 于是每松一次手就立刻重合成一条 ⇒ 连续微调时连着做 N 条 ✗。
-    /// 现在真正接上:350ms 内又拖了 → 重新计时;只在**停手**后合一次 ✔
-    /// (再加既有的位置缓存 `_cmpSplitCache`:拖回相同位置直接秒切,不重算 ✔)。</summary>
-    private void ScheduleSplitRebake()
-    {
-        try
-        {
-            // 【2026-09-27】左右对比 = 两文件 + 纯裁切:两幅可见宽度在拖动中已经实时改完 ⇒ 这条"停手 350ms 后
-            // 按新位置烘一条分割片"的路在本形态下**一次都不许发**(它会换片、会闪、4K 上还要几秒)✔
-            if (_twoFileBoth) return;
-            if (_cmpSplitDebounce == null)
-            {
-                _cmpSplitDebounce = DispatcherQueue.CreateTimer();
-                _cmpSplitDebounce.Interval = TimeSpan.FromMilliseconds(350);
-                _cmpSplitDebounce.IsRepeating = false;
-                _cmpSplitDebounce.Tick += (_, _) => { try { RequestSplitBake(_compareSplit); } catch { } };
-            }
-            _cmpSplitDebounce.Stop();
-            _cmpSplitDebounce.Start();
-        }
-        catch { RequestSplitBake(_compareSplit); }   // 定时器创建失败:退回立即合(行为不比以前差)
-    }
-
-    private void RequestSplitBake(double splitPct)
-    {
-        // 【2026-09-18 用户:"为什么一松手就重新刷新了"】遮罩模式下**不需要任何重合成**(线只是裁切)✔
-        // 直接返回,并把裁切/线按当前位置确认一次 —— 这样松手不会有任何可见刷新 ✔
-        if (_maskSplitActive) { ApplyMaskSplitClipOnly(); return; }
-        // 【定稿】旧的烘焙方案:左右对比 = 单播放器播"分割合成片" → 分界线**烘焙在画面里** ✗
-        // 拖完线松手必须按新位置重合成一条(1080p 实测约 1.1 秒,4K 视长度几秒)✔
-        // 这是为了换取用户明确要求的**结构性同步**(起点同/播放同/结束同)所做的取舍 ✔
-        int pct = (int)Math.Round(Math.Clamp(splitPct, 0.03, 0.97) * 100);
-        _splitBakeReqTick = Environment.TickCount64;   // 【跟手】记下"这次合成是几点请求的",用于和用户拖动时间戳比较 ✓
-        _cmpSplitWantPct = pct;
-        string? cached;
-        lock (_cmpBakeLock) _cmpSplitCache.TryGetValue(pct, out cached);
-        if (!string.IsNullOrEmpty(cached) && File.Exists(cached))
-        {
-            _cmpSplitPath = cached; _cmpSplitReady = true; _cmpSplitBaked = pct / 100.0;
-            Log($"对比片:分割线 {pct}% 命中缓存,直接切换");
-            ApplyPreviewView();
-            return;
-        }
-        _cmpSplitReady = false;   // 旧的那条已不是当前位置 → 先让实时视图顶住(不再显示旧分界)
-        lock (_cmpBakeLock) { _cmpBakePendingPct = pct; }
-        try { DispatcherQueue.TryEnqueue(() => ApplyPreviewView()); } catch { }
-    }
-
-    /// <summary>合成一条对比片(按布局),成功后登记并让界面无缝切过去。串行调用(由上面的后台循环驱动)。</summary>
-    private async Task BakeCompareClipAsync(long gen, string srcPath, string outClipPath,
-        double startSec, double lenSec, VideoService.CompareLayout layout, double splitPct, CancellationToken ct)
-    {
-        if (gen != _cmpClipGen || ct.IsCancellationRequested) return;
-        string kind = layout == VideoService.CompareLayout.SplitLine
-            ? $"分割线{(int)Math.Round(splitPct * 100)}%" : "整幅并排";
-        string dst = Path.Combine(Path.GetTempPath(), "ALHPro", "preview", $"cmp_{Guid.NewGuid():N}.mp4");
-        // 【线程】本方法跑在后台线程上(合成循环里),**绝不能直接碰控件**:
-        // 真机实测过一次 —— 在后台线程读 `PreviewViewRadios.SelectedIndex` 抛
-        // "应用程序调用一个已为另一线程整理的接口"(get_SelectedIndex 是 UI 线程编组的),
-        // 异常从 Progress 回调里冒出去直接把整个进程带崩(软件直接消失)。
-        // 所以:在 UI 线程先抓好 DispatcherQueue,回调里一律 dq.TryEnqueue 回 UI 线程再碰界面。
-        // 另外 Progress<T> 在后台线程创建时不会捕获 SynchronizationContext(回调就在调用线程上跑),
-        // 所以这里**不能**指望它替你切线程。
-        var dq = _uiQueue;   // 由 StartCompareClipBuild 在 UI 线程抓好
-        void UiUpdate(Action a) { try { if (dq == null || dq.HasThreadAccess) a(); else dq.TryEnqueue(() => { try { a(); } catch { } }); } catch { } }
-        var prog = new Progress<(int pct, string msg)>(t => UiUpdate(() =>
-        {
-            if (gen != _cmpClipGen) return;
-            _cmpClipPct = Math.Clamp(t.pct, 0, 100);
-            if (_compareMode && !_cmpSingle && CmpBuildingLabel != null)
-            {
-                bool splitUi = (PreviewViewRadios?.SelectedIndex ?? 0) == ViewSplit;
-                if (layout == VideoService.CompareLayout.SplitLine && splitUi)
-                    CmpBuildingLabel.Text = CompareBuildText(true, splitPct, _cmpClipPct);
-                else if (layout == VideoService.CompareLayout.WholeFrames && !splitUi)
-                    CmpBuildingLabel.Text = CompareBuildText(false, splitPct, _cmpClipPct);
-                if (CmpBuildingText != null) CmpBuildingText.Visibility = Visibility.Visible;
-            }
-        }));
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = new VideoService.CompareClipResult(false, "", 0, 0);
-        try
-        {
-            UiUpdate(() => { _cmpClipRendering = true; _cmpClipPct = 0; });
-            r = await VideoService.BuildCompareClipAsync(srcPath, outClipPath, startSec, lenSec, dst, prog, ct,
-                                                        layout, splitPct);
-        }
-        catch (Exception ex) { r = new VideoService.CompareClipResult(false, ex.Message, 0, 0); }
-        sw.Stop();
-        UiUpdate(() =>
-        {
-            bool stale = gen != _cmpClipGen;
-            if (!stale) _cmpClipRendering = false;   // 无论成败都要收掉"正在生成"的提示
-            if (stale || !r.Ok)
-            {
-                try { if (File.Exists(dst)) File.Delete(dst); } catch { }
-                if (stale) return;   // 已经不是这一次的对比片了:静默丢掉(日志由新的那次负责)
-                Log($"对比片:合成失败({kind} · {r.Detail})—— 该视图继续用双播放器(功能不变,但两边时间/流畅度不如合成片)");
-                return;
-            }
-            _cmpClipPct = 100;
-            if (layout == VideoService.CompareLayout.SplitLine)
-            {
-                int pct = (int)Math.Round(splitPct * 100);
-                lock (_cmpBakeLock)
-                {
-                    _cmpSplitCache[pct] = dst;
-                    CmpCacheTrim();
-                }
-                // 【迟到的合成片不许把线拽回去】用户可能在这次合成期间又拖到了别处;
-                // 只有"这就是当前要的位置"才登记成在用,否则只留在缓存里等用户再拖回来。
-                if (pct == _cmpSplitWantPct)
-                {
-                    _cmpSplitPath = dst; _cmpSplitReady = true; _cmpSplitBaked = pct / 100.0;
-                    _cmpSplitW = r.Width; _cmpSplitH = r.Height;   // ← 这两个漏过一次:漏了分界线就按"容器宽度"定位,
-                                                                   //    与画面里的真实分界差几十像素(真机实测 47px)
-                    // 【跟手】只有当"用户在本次合成请求之后没有再拖"时,才把线挪到烘焙位置;
-                    // 否则(用户已经又拖走了)保持用户手的位置 ✗→✓ —— 这就是"线被拽回去/不跟手"的根治 ✔
-                    if (_splitDragTick <= _splitBakeReqTick) _compareSplit = pct / 100.0;
-                }
-            }
-            else
-            {
-                _cmpClipPath = dst; _cmpClipReady = true;
-                _cmpClipW = r.Width; _cmpClipH = r.Height;
-            }
-            Log($"对比片:合成完成({kind} · 用时 {sw.Elapsed.TotalSeconds:0.#} 秒 · {r.Detail})");
-            Crumb("视频预览页 · 对比片合成完成(切单播放器)");
-            ApplyPreviewView();   // 若此刻正在看这一档 → 无缝换成单播放器(位置与播放状态都续上)
-        });
-    }
-
-    /// <summary>分割片缓存最多留 4 条(拖回常用位置秒出;多出来的删掉,不留垃圾)。调用方持锁。</summary>
-    private void CmpCacheTrim()
-    {
-        try
-        {
-            while (_cmpSplitCache.Count > 4)
-            {
-                int victimKey = int.MinValue; string? victimPath = null;
-                foreach (var kv in _cmpSplitCache)
-                {
-                    if (kv.Value == _cmpSplitPath) continue;   // 当前正在用的那条不删
-                    victimKey = kv.Key; victimPath = kv.Value; break;
-                }
-                if (victimPath == null) break;
-                _cmpSplitCache.Remove(victimKey);
-                try { if (File.Exists(victimPath)) File.Delete(victimPath); } catch { }
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>播放预览成片:自动切到「左右对比」(分割线),等媒资打开后起播。</summary>
-    private void PlayEffectResult(string path)
-    {
-        try
-        {
-            _viewSyncing = true;
-            // 预览跑完默认给「左右对比」:左边原片、右边处理后,中间一条线 —— 与用户一直看的观感一致;
-            // 「两者同时」(整幅并排)在它旁边一个单选里。
-            try { if (PreviewViewRadios != null) PreviewViewRadios.SelectedIndex = ViewSplit; } catch { }
-            _viewSyncing = false;
-            EffectPlayerHint.Visibility = Visibility.Collapsed;
-            _effAutoPlay = true;   // 新结果:装好后自动从头播
-            // 对比片此时可能还没合好(后台在跑)→ 先按双播放器路径播成片,合好了 ApplyPreviewView 会无缝换成合成片
-            ApplyPreviewView();   // 装片 + 让结果画面显示出来(对比模式下也走这里)
-        }
-        catch (Exception ex) { PreviewDeckStatus("预览已生成,但播放失败:" + ex.Message); }
-    }
-
-    /// <summary>空格 = 播放/暂停(用户反馈"部分情况下空格播放暂停没有用")。
-    /// 原因:以前只有 MediaPlayerElement **自带**的控件吃空格,而对比模式把自带控件关掉了(AreTransportControlsEnabled=false)
-    /// → 在对比视图里按空格毫无反应。现在做成加速键:任何视图都响应,播放状态与倍率口径和「点画面」完全一致。
-    /// 例外:焦点在输入框里(比如帧率/尺寸框)时不抢空格 —— 那时用户是在打字。</summary>
-    private void PreviewSpaceAccel_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender,
-        Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        DoPreviewSpaceToggle();
-    }
-
-    /// <summary>【2026-09-19 用户实测:"处理期间按空格键就取消了 —— 不要选中取消按钮"】
-    /// 根因:只要焦点落在某个按钮上(比如刚点过「开始预览」,或处理期间「取消」可用),XAML 会**先把空格
-    /// 当成"按下这个按钮"** —— 加速键根本轮不到 ✗。所以这里在**隧道阶段**(PreviewKeyDown:从根往下走,
-    /// 比焦点元素的 KeyDown 更早)就把空格截下来,统一改道到"播放/暂停" ✔
-    /// 作用域只有预览/裁剪页这一层(处理器挂在 VideoPreviewOverlay 上);输入框里照旧是打字 ✔</summary>
-    private void VideoPreviewOverlay_PreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
-    {
-        try
-        {
-            if (e.Key != Windows.System.VirtualKey.Space) return;
-            if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement() is TextBox) return;   // 正在输入框里打字:把空格还给它
-            e.Handled = true;          // ← 关键:吃掉,按钮就收不到"空格=点击"了(不会误触发取消/开始/退出)
-            DoPreviewSpaceToggle();
-        }
-        catch { }
-    }
-
-    /// <summary>空格键的真正动作(两个入口共用:PreviewKeyDown 抢到的那次 + 加速键那条兜底)。
-    /// 【防重复】两条入口理论上只有一条生效,但若框架把空格的加速键也送到(不同版本行为有差异),
-    /// 就会"按一下切两次 = 等于没切"。所以 150ms 内的第二次调用直接忽略(人不可能故意连按两次)✔</summary>
-    private long _spaceToggleAt;
-
-    private void DoPreviewSpaceToggle()
-    {
-        try
-        {
-            long now = Environment.TickCount64;
-            if (now - _spaceToggleAt < 150) return;
-            _spaceToggleAt = now;
-            if (VideoPreviewOverlay?.Visibility != Visibility.Visible) return;  // 预览/裁剪页没开就不管
-            if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement() is TextBox) return;   // 正在输入框里打字
-            // 裁剪页只有一个播放器(原片),交给通用那条(它按 _barOnOriginal 选播放器)
-            if (!_trimMode && _compareMode) { CmpPlayBtn_Click(this, new RoutedEventArgs()); return; }   // 对比视图:自绘播放键那套
-            // 看原片 / 看处理效果:切当前可见的那条(倍率一并补回)
-            bool origView = _trimMode || (PreviewViewRadios?.SelectedIndex ?? ViewOriginal) == ViewOriginal;
-            var mp = (origView ? _srcPlayer : _resPlayer)?.MediaPlayer;
-            if (mp == null) return;
-            var se = mp.PlaybackSession;
-            if (se == null) return;
-            if (se.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing) mp.Pause();
-            else
-            {
-                if (se.NaturalDuration.TotalSeconds > 0.05 && se.Position >= se.NaturalDuration - TimeSpan.FromMilliseconds(80))
-                    try { se.Position = TimeSpan.Zero; } catch { }
-                ApplyCmpRateToAll(false);
-                mp.Play();
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>慢动作:原速1× / 慢动作2× / 慢动作4× / 慢动作8×(补帧后的片段用来看补出来的中间帧)。
-    /// 单播放器直接改 PlaybackRate —— 一条时钟,慢放不会像两个播放器那样各慢各的。</summary>
-    private void CmpRate_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (sender is not Microsoft.UI.Xaml.Controls.Primitives.ToggleButton tb) return;
-            double rate = 1.0;
-            if (tb.Tag is string ts) double.TryParse(ts, NumberStyles.Float, CultureInfo.InvariantCulture, out rate);
-            if (rate <= 0) rate = 1.0;
-            // 【用户报的 问题:还没处理(没有结果/播放器还没建)时倍速键能勾出多个】
-            // 根因:老代码 `var se = EffectPlayer.MediaPlayer?.PlaybackSession; if (se == null) return;` ——
-            //   提前 return 了,而 ToggleButton 点击时**自己已经把勾选切了**,于是我那句"只留一个勾"的
-            //   UpdateRateButtons() 从没执行 → 多个按钮同时呈选中态。而且它只往"结果播放器"上设速率,
-            //   在「看原片」里本该设到原片上。
-            // 现在的口径:倍率是**观看偏好** —— 先记下来(没有媒资也记),再对"当前在看的那个"尽力应用,
-            //   最后**无条件**校正勾选(任何提前退出路径都不会再出现多选)。
-            _cmpRate = rate;
-            UpdateRateButtons();
-            // 【问题 修复:用户"偶现左边不生效变速"】根因:老代码只把速率设到**一个**播放器上
-            // (结果播放器,或者"当前在看的那个")—— 而「左右对比」是**两个播放器**(左原片 + 右处理片段),
-            // 原片那条**从来没被设过** → 左边一直是原速。现在:对比模式下**两条都设**,一个都不能漏。
-            ApplyCmpRateToAll(force: true);
-            // 【倒装】"当前在看的那个" = 这个视图的角色播放器(看原片 = 源文件条 / 看处理效果 = 成片条)
-            var mp = (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
-            var se = mp?.PlaybackSession;
-            if (mp == null || se == null)
-            {
-                Log($"对比:倍率记下 {CmpRateLabel(rate)}(当前还没装载媒资,装好后自动生效)");
-                return;
-            }
-            bool supported = true;
-            try { supported = se.IsSupportedPlaybackRateRange(rate, rate); } catch { }
-            if (!supported)
-            {
-                PreviewDeckStatus($"这个片段不支持 {CmpRateLabel(rate)} —— 播放器报告该速率不可用(已保持原速)。");
-                Log($"对比:{CmpRateLabel(rate)} 不被当前片段支持(IsSupportedPlaybackRateRange=false),已保持原速");
-                UpdateRateButtons();
-                return;
-            }
-            ApplyMuteState();   // 慢动作自动静音(见 ApplyMuteState 的说明)
-            ShowCompareBarTemporarily();
-            Log($"对比:慢放切到 {CmpRateLabel(rate)}(PlaybackRate={rate},左右两条都设)");
-            // 【2026-09-23 加 · 证据】用户日志里换倍率那一刻的读数:`片段[播 0.515] · 原片[播 0.723] · 漂移 208ms`
-            // —— 写 PlaybackRate 会让**各条播放器各自**重新配置播放管线(本文件实测"换一次倍率画面冻结 ~455ms"),
-            // 两条重配完成时刻不同 ⇒ 换完倍率就多出一个几百毫秒的固定偏差,而 ±2% 的微调要十几秒才追平。
-            // 所以换倍率之后(遮罩模式)主动对齐一次:两条都到同一时刻,再按原状态继续播。
-            if (_maskSplitActive) _ = AlignMaskPairAsync(toMin: true, thenPlay: false, "换倍率后");
-        }
-        catch { }
-    }
-
-    private static string CmpRateLabel(double rate) => rate >= 0.999 ? "原速1×" : $"慢动作{1.0 / rate:0}×";
-
-    /// <summary>把用户选的倍率落到某个播放器上(单播放器路径的对比片、以及「看原片」那条都要一致:
-    /// 两条时间线统一之后,慢放也该是同一个速度,否则切过去就"变快/变慢"了)。
-    /// 播放器/轨道不支持该速率时静默保持原速(按钮状态由 UpdateRateButtons 校正)。</summary>
-    /// <summary>把倍率/静音落到**所有**相关播放器上。
-    /// 【为什么要有这个】「左右对比」是两个播放器(左原片 + 右处理片段),倍速和静音必须两条一起设,
-    /// 否则就出现用户报的"偶现左边不生效变速"(老代码只设了一条)。</summary>
-    private void ApplyCmpRateToAll(bool force)
-    {
-        // 【埋点】实测:切视图每 12 次用了 10.9 秒(每次 ~0.9 秒 ✗),而对齐成本已是 0 ms ✓ ——
-        // 说明那 0.9 秒在别处。给 MediaPlayer 写一次 PlaybackRate 会让它**重新配置播放管线**,
-        // 而切视图这条路上每次都调本方法 ✗ —— 所以先把它计时,让日志说话(不猜)。
-        var swRate = System.Diagnostics.Stopwatch.StartNew();
-        // 【控制器生效时(左右对比双播放器)】倍率一律走**控制器的 ClockRate** —— 一个值同控两条 ✓
-        // (关联了控制器的 MediaPlayer,自身的 PlaybackRate 根本不起作用,所以这里必须走时钟 ✗→✓)
-        if (TlActive && _tlCtrl != null)
-        {
-            try
-            {
-                double r = _cmpRate > 0 ? _cmpRate : 1.0;
-                if (Math.Abs(_tlCtrl.ClockRate - r) > 0.0005) _tlCtrl.ClockRate = r;
-            }
-            catch (Exception ex) { AppLogger.Warn("控制器倍率设置异常:" + ex.Message); }
-            ApplyMuteState();
-            return;
-        }
-        // 【2026-09-18 响应优化】只设"这次真正相关的播放器":给 MediaPlayer 设 PlaybackRate 会让它
-        // **重新配置播放管线**,而隐藏的那条本来是暂停的 → 设它纯粹是白顿一下 ✗。
-        // 四个视图各自需要谁:左右对比 = 两条都要(要同步);两者同时 = 只有合成片那条(原片是收起的);
-        // 看原片 = 只有原片;看处理效果 = 只有结果片。切视图时会再调一次,所以另一条到时候自会补上 ✓。
-        if (_compareMode)
-        {
-            if (_cmpSingle)
-            {
-                // 单播放器(并排合成片):只有一条,顺序下发即可 ✓
-                ApplyCmpRate(EffectPlayer?.MediaPlayer, force);
-            }
-            else
-            {
-                // 【2026-09-18 目标轮次11 · 压缩换倍率冻结】实测换一次倍率画面冻结 ~455 ms ✗。
-                // 根因:两个解码器**顺序**做管线重定时(每个约 225 ms)✗ —— 两者互不依赖 → **并行下发** ✔
-                // (MediaPlayer 允许从后台线程访问:应用自己就在媒体线程读它的 PlaybackRate ✔;
-                //  万一某环境不允许,异常被捕获后退回顺序下发,行为不会更差 ✔)
-                var swRateAll = System.Diagnostics.Stopwatch.StartNew();
-                bool done = false;
-                try
-                {
-                    var m1 = PreviewPlayer?.MediaPlayer;
-                    var m2 = EffectPlayer?.MediaPlayer;
-                    var t1 = System.Threading.Tasks.Task.Run(() => ApplyCmpRate(m1, force));
-                    var t2 = System.Threading.Tasks.Task.Run(() => ApplyCmpRate(m2, force));
-                    System.Threading.Tasks.Task.WaitAll(new[] { t1, t2 }, 3000);
-                    swRateAll.Stop();
-                    done = true;
-                    if (swRateAll.ElapsedMilliseconds > 60)
-                        AppLogger.Info($"[性能] 倍率并行下发耗时 {swRateAll.ElapsedMilliseconds} ms(两条同时重定时;顺序约为其两倍)");
-                }
-                catch { done = false; }
-                if (!done)
-                {
-                    ApplyCmpRate(PreviewPlayer?.MediaPlayer, force);   // 兜底:退回顺序下发
-                    ApplyCmpRate(EffectPlayer?.MediaPlayer, force);
-                }
-            }
-        }
-        else
-        {
-            // 【倒装】单视图:用**这个视图的字段**(看原片 = 源文件那条 / 看处理效果 = 成片那条)
-            var one = _barOnOriginal ? _srcPlayer : _resPlayer;
-            ApplyCmpRate(one?.MediaPlayer, force);
-        }
-        ApplyMuteState();
-        // 【证据】用户报过"偶现左边不生效变速" —— 每次是他亲手点倍速键(force)就把相关播放器**读回来**记一行,
-        // 以后再有"左边没变"的反馈,直接看这行就知道是不是真没设上。
-        if (force)
-        {
-            double r1 = -1, r2 = -1;
-            try { r1 = _srcPlayer?.MediaPlayer?.PlaybackSession?.PlaybackRate ?? -1; } catch { }
-            try { r2 = _resPlayer?.MediaPlayer?.PlaybackSession?.PlaybackRate ?? -1; } catch { }
-            double rc = -1;
-            try { rc = EffectPlayer?.MediaPlayer?.PlaybackSession?.PlaybackRate ?? -1; } catch { }
-            AppLogger.Info($"[性能] 倍率落地:源文件条({ElName(_srcPlayer)})={r1:0.###} 成片条({ElName(_resPlayer)})={r2:0.###} "
-                         + $"合成片条={rc:0.###}(目标 {_cmpRate:0.###};视图={_lastViewMode};静音={_previewMuted})");
-        }
-        // 【埋点】把"应用倍率/静音"这一步的耗时记下来:如果它在切视图那条路上是几百毫秒,它就是那 0.9 秒的真凶
-        swRate.Stop();
-        if (swRate.ElapsedMilliseconds > 30)
-            AppLogger.Info($"[性能] 应用倍率+静音耗时 {swRate.ElapsedMilliseconds} ms(切视图路上调用;写 PlaybackRate 会让管线重配置)");
-    }
-
-    /// <summary>静音状态。**默认静音**(用户 2026-09-18:"我要默认关")。
-    /// 【上一版的 问题】原来写成 `wantMute = _previewMuted || 慢动作` —— 把"用户开关"和"慢动作自动静音"
-    /// 混成了一个状态,于是慢动作下 wantMute 恒为 true,**按钮怎么点都关不掉**(用户报"静音键不可关")。
-    /// 现在:按钮是唯一真相,点了就生效;慢动作"声音变调"交给**默认静音**兜住
-    /// (想听就自己打开,那时听到变调是用户的选择,不再由软件替他决定)。</summary>
-    private void ApplyMuteState()
-    {
-        bool wantMute = _previewMuted;
-        // 【倒装 · 静音纪律只有这一处】倒装后共有四个播放器,而且"不在这个视图里的那一对"仍在继续播
-        // (只暂停"另一对";同一对里藏起来的那条继续播以保持时间线一致)⇒ 必须保证**只有一条出声**:
-        //   · 出声的那条 = 当前视图的"主那条":看原片→源文件那条、看处理效果→成片那条、
-        //     两者同时/左右对比→合成片那条(EffectPlayer)、裁剪页→PreviewPlayer;
-        //   · 其余三条一律静音 ✔(老代码用 mode==ViewOriginal / else 两分支手工静音,倒装后按"主那条"统一收口)
-        MediaPlayerElement? audioEl = _trimMode
-            ? PreviewPlayer
-            : (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer));
-        foreach (var el in new[] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom })
-        {
-            if (el == null) continue;
-            try
-            {
-                var mp = el.MediaPlayer;
-                if (mp == null) continue;
-                bool isAudio = ReferenceEquals(el, audioEl);
-                mp.IsMuted = isAudio ? wantMute : true;
-            }
-            catch { }
-        }
-        try
-        {
-            if (CmpMuteIcon != null)
-                CmpMuteIcon.Glyph = wantMute ? "\uE74F" : "\uE767";   // 静音 / 有声
-            if (CmpMuteBtn != null)
-            {
-                CmpMuteBtn.IsChecked = wantMute;
-                Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(CmpMuteBtn, wantMute
-                    ? "当前:静音(预览默认静音)。点一下打开声音 —— 注意慢动作下打开会听到变调"
-                    : "当前:有声音。点一下静音");
-            }
-        }
-        catch { }
-    }
-
-    private void CmpMute_Click(object sender, RoutedEventArgs e)
-    {
-        _previewMuted = !_previewMuted;   // 按钮说了算:任何倍率下都点得动、都生效
-        ApplyMuteState();
-        ShowCompareBarTemporarily();
-        Log(_previewMuted
-            ? "预览:静音"
-            : "预览:打开声音" + (_cmpRate < 0.999 ? "(当前是慢动作,声音会变调 —— 播放器把音频重采样,官方没有保音高开关)" : ""));
-    }
-
-    /// <summary>把用户选的倍率落到某个播放器上(单播放器路径的对比片、以及「看原片」那条都要一致:
-    /// 两条时间线统一之后,慢放也该是同一个速度,否则切过去就"变快/变慢"了)。
-    /// 播放器/轨道不支持该速率时静默保持原速(按钮状态由 UpdateRateButtons 校正)。
-    /// 【用户反馈"点播放要等一会才开始"】关键:**值没变就绝不重设** —— 给 MediaPlayer 设 PlaybackRate
-    /// 会让它重新配置播放管线(重新预滚),老代码每次点播放都无条件设一遍,于是每次都要等一下才出画面。
-    /// <param name="force">true = 用户刚点了倍速键,即使值相同也落一次(极少数情况下播放器自己把速率复位了)。</param></summary>
-    private void ApplyCmpRate(Windows.Media.Playback.MediaPlayer? mp, bool force = false)
-    {
-        long t0 = Environment.TickCount64;
-        try
-        {
-            var se = mp?.PlaybackSession;
-            if (se == null) return;
-            double now = 1.0;
-            try { now = se.PlaybackRate; } catch { }
-            if (!force && Math.Abs(now - _cmpRate) < 0.001)
-            {
-                // 【2026-09-21 埋点】"跳过"也要记一笔:否则日志里看不出"这条路到底有没有写速率",
-                // 而"起播时写一次速率的代价"正是本轮"按下播放要等一下画面才动"的首要嫌疑(见下)。
-                _rateSkip++;
-                return;   // 已经是这个速率:什么都不做(快就是靠这一条)
-            }
-            // 【2026-09-21 埋点:把"写速率"这一下的代价量出来】
-            // 已知事实(本文件多处记过、也实测过):**给 MediaPlayer 设 PlaybackRate 会让它重新配置播放管线**,
-            // 换一次倍率画面冻结实测 ~455 ms(两条顺序下发时每条约 225 ms)。而起播路上每一支都先调
-            // ApplyCmpRateToAll(false) 再 Play() ⇒ 一旦这里真的写了一次,那一下**就发生在 Play() 之前**,
-            // 表现就是用户说的"按下播放要等一下画面才动",而且四个视图都有(因为四支都调它)。
-            // 所以这一行日志要回答的就是:起播路上**写没写**、**写了几毫秒**。
-            double before = now;
-            if (Math.Abs(_cmpRate - 1.0) < 0.001) se.PlaybackRate = 1.0;
-            else if (se.IsSupportedPlaybackRateRange(_cmpRate, _cmpRate)) se.PlaybackRate = _cmpRate;
-            else return;   // 不支持该速率:不算写入
-            _rateWrites++;
-            AppLogger.Info($"[性能] 倍率写入 {MpName(mp)} {before:0.###}→{_cmpRate:0.###} · 写耗时 "
-                + $"{Environment.TickCount64 - t0} ms · 起播累计 {(_playWatch ? Environment.TickCount64 - _playT0 : -1)} ms"
-                + $" ← 这一下会让媒体管线重定时(实测换倍率冻结 ~455ms);若它落在起播路上,就是「要等一下」的来源");
-        }
-        catch { }
-    }
-
-    /// <summary>四个倍速按钮:只让当前那个是按下态(用 ToggleButton 自带的视觉,不覆盖主题画刷)。</summary>
-    private void UpdateRateButtons()
-    {
-        try
-        {
-            void Set(Microsoft.UI.Xaml.Controls.Primitives.ToggleButton? b, double r)
-            { if (b != null) b.IsChecked = Math.Abs(_cmpRate - r) < 0.001; }
-            Set(CmpRate1Btn, 1.0);
-            Set(CmpRate2Btn, 0.5);
-            Set(CmpRate4Btn, 0.25);
-            Set(CmpRate8Btn, 0.125);
-        }
-        catch { }
-    }
-
-    /// <summary>
-    /// 【倒装】装片后的"等媒资打开"机械化处理 —— 给单视图那对专用播放器(CmpPlayerTop/Bottom)用。
-    /// 【真机踩坑】自动切视图时播放器可能还没被创建出来(`MediaPlayerElement.MediaPlayer` 为 null),
-    /// 老代码直接 return ⇒ 表现就是"装了却没播 / 画面一直不动"。这里轮询等它建出来(最多约 2 秒)。
-    /// 【为什么不在这里 seek/播】位置与播放状态**统一由 TransferTimelineAcrossViewSwitchAsync 负责** ——
-    /// 单一机制,才不会出现"两处各 seek 一次、互相打架"(那正是老代码里 3559 ms 那一类问题的温床)。
-    /// </summary>
-    private void StartPlaybackWhenReady(MediaPlayerElement el, string path, int tries, long gen)
-    {
-        try
-        {
-            if (gen != _viewGen) return;      // 连点视图切换:上一轮一律作废
-            var mp = el.MediaPlayer;
-            if (mp == null)
-            {
-                if (tries < 14)
-                {
-                    var t = DispatcherQueue.CreateTimer();
-                    t.Interval = TimeSpan.FromMilliseconds(150);
-                    t.IsRepeating = false;
-                    t.Tick += (_, _) => StartPlaybackWhenReady(el, path, tries + 1, gen);
-                    t.Start();
-                }
-                return;
-            }
-            Windows.Foundation.TypedEventHandler<Windows.Media.Playback.MediaPlayer, object>? h = null;
-            h = (_, _) =>
-            {
-                try { if (h != null) mp.MediaOpened -= h; } catch { }
-                try
-                {
-                    if (gen != _viewGen) return;
-                    ApplyCmpRateToAll(false);   // 换片后播放器速率会复位成 1.0 ⇒ 把用户选的那档补回 ✔
-                    EnsureBarSync();            // 新的 PlaybackSession 要重订,否则播放条停在 0:00
-                    Log($"[倒装] {ElName(el)} 已打开媒体:{Path.GetFileName(path)}");
-                }
-                catch { }
-            };
-            mp.MediaOpened += h;
-            try { mp.MediaFailed -= EffMediaFailed; mp.MediaFailed += EffMediaFailed; } catch { }
-            EnsureBarSync();   // MediaPlayer 现在才存在 ⇒ 补订播放条回调(否则播放条永远不刷新)
-        }
-        catch { }
-    }
-
-    /// <summary>
-    /// 【倒装 · 关键】预览一跑出结果就**顺手把成片预装**到「看处理效果」那条专用播放器上(隐藏、暂停)。
-    /// 为什么必须预装:否则用户第一次切到「看处理效果」时那条播放器才去开媒体 ⇒ 又变成
-    /// "切过去黑屏卡 3.5 秒"(那正是用户报的那个症状)。预装发生在后台合成/播放对比片的同时,
-    /// 用户看到的是"切过去立刻就有画面" ✔
-    /// </summary>
-    private void WarmResultPlayer(string? path)
-    {
-        try
-        {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
-            if (string.Equals(_resLoadedPath, path, StringComparison.OrdinalIgnoreCase)) return;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            CmpPlayerBottom.Source = MediaSource.CreateFromUri(new Uri(path));
-            _resLoadedPath = path;
-            StartPlaybackWhenReady(CmpPlayerBottom, path, 0, _viewGen);
-            sw.Stop();
-            Log($"[性能] 预装结果播放器(看处理效果专用)耗时 {sw.ElapsedMilliseconds} ms —— 目的:切「看处理效果」零装载");
-        }
-        catch (Exception ex) { AppLogger.Warn("预装结果播放器失败(切过去会按需再装):" + ex.Message); }
-    }
-
-    /// <summary>
-    /// 等结果画面真正可用再起播。
-    /// 【真机踩坑】自动切到对比模式时,结果区是刚从 Collapsed 变可见的,MediaPlayer 还没被创建出来
-    /// (`MediaPlayerElement.MediaPlayer` 为 null)—— 原来这里直接 return,表现为"预览完不播、播放条停在 0:00/0:00"。
-    /// 所以这里轮询等它建出来(最多约 2 秒),再订阅 MediaOpened 起播。
-    /// </summary>
-    private void StartEffectPlaybackWhenReady(string path, int tries, long gen = -1)
-    {
-        try
-        {
-            if (gen >= 0 && gen != _effGen) return;   // 连点视图切换:上次装片的等待/回调一律作废
-            var mp = EffectPlayer.MediaPlayer;
-            if (mp == null)
-            {
-                if (tries < 14)
-                {
-                    var t = DispatcherQueue.CreateTimer();
-                    t.Interval = TimeSpan.FromMilliseconds(150);
-                    t.IsRepeating = false;
-                    t.Tick += (_, _) => StartEffectPlaybackWhenReady(path, tries + 1, gen);
-                    t.Start();
-                }
-                return;
-            }
-            if (_effOpenedHandler != null) { try { mp.MediaOpened -= _effOpenedHandler; } catch { } }
-            // 【2026-09-18 修 · 用户:"播放期间会闪动一下 然后我的倍数就没了"】
-            // 闪那一一下 = **后台合成片落地触发了一次"换片"** ✗(并排片/分割片先后落盘 ✗);
-            // 而新装上的播放器**速率默认回到 1.0** ✗ ⇒ 用户选的倍率就"没了" ✓。
-            // 所以在**每一次装片完成**时都补一次倍率+静音 —— 这是所有换片路径的公共出口 ✔
-            // (上一步只在 StartBothPlayers 里补,覆盖不到"装完不自动起播"的那条路 ✗)
-            _effOpenedHandler = (s, _) =>
-            {
-                if (gen < 0 || gen == _effGen)
-                {
-                    try { ApplyCmpRateToAll(false); } catch { }   // 【倍率必须穿过换片活下来】✔
-                    StartBothPlayers(path);
-                }
-            };
-            mp.MediaOpened += _effOpenedHandler;
-            try
-            {
-                mp.MediaFailed -= EffMediaFailed;
-                mp.MediaFailed += EffMediaFailed;
-            }
-            catch { }
-            SetCompareSync(_compareMode);   // MediaPlayer 现在才存在,这里补订位置/状态同步(否则播放条永远不刷新)
-            StartBothPlayers(path);   // 兜底:MediaOpened 可能已经过去了
-        }
-        catch { }
-    }
-
-    private void EffMediaFailed(Windows.Media.Playback.MediaPlayer sender, Windows.Media.Playback.MediaPlayerFailedEventArgs args)
-        => AppLogger.Info($"[cmp] MediaFailed: {args.Error} {args.ErrorMessage} ext={args.ExtendedErrorCode?.Message}");
-
-    /// <summary>
-    /// 起播(对比模式)= 对齐后再同时播:暂停两个 → 各自定位 → 等 seek 真正落地 → 一起播。
-    /// 【真机踩坑】直接"设位置然后立刻 Play"会从旧位置起步(seek 还没落地),表现为左边比右边超前 1 秒多;
-    /// 暂停状态下连续 seek 也会被播放器吞掉(试过,画面压根不动),所以必须用这个序列。
-    /// </summary>
-    /// <summary>
-    /// 定位并【确认真的落地】:反复设位置,直到读回的 Position 与目标相差 &lt; 60ms(最多约 1 秒)。
-    /// 【2026-09-17 用户反馈:左边比右边早 0.几秒】根因就是原来"设一次位置 + 死等 350ms 就播",
-    /// 那次 seek 没落地就播起来了 → 留下一个恒定偏移。这里改成"读回来确认到位"再继续,偏移就没有了。
-    /// </summary>
-    /// <summary>重播:两条都定位到 0 并**校验**落地后,再一起起播。
-    /// 【为什么不能裸设 Position】2026-09-19 用户报"重播后偶尔不协调",日志证据:
-    /// 紧跟着出现"漂移 -1282 ms"(片段总长才 2 秒)⇒ seek 未落地就 Play,一条从头、另一条还在片尾 ✗</summary>
-    private async Task ReplayFromStartAsync()
-    {
-        try
-        {
-            var e = EffectPlayer?.MediaPlayer;
-            var o = PreviewPlayer?.MediaPlayer;
-            try { e?.Pause(); } catch { }
-            try { o?.Pause(); } catch { }
-            // 【2026-09-23 并行归零】原来是"先 e 再 o"两条**串行**带校验定位 ⇒ 两次定位的等待叠加,
-            // 期间一条已经在 0、另一条还在片尾 = 屏幕上那半是"上一帧"、这半是"第一帧"(实测地面数据
-            // 抓到过 片段[停 0/3s] vs 原片[停 3/3s] = 3000ms 的瞬时错位)。
-            // 两条播放器互不相干 ⇒ 并行发起、一起等,可见窗口直接砍半(失败语义不变:各自最多重试 6 次)。
-            var seekE = SeekAndVerifyAsync(e, 0, 6);
-            var seekO = SeekAndVerifyAsync(o, 0, 6);
-            await Task.WhenAll(seekE, seekO).ConfigureAwait(true);
-            ApplyCmpRateToAll(false);            // 起播前把用户倍率补到两条(同一个值)✔
-            SetCmpPlayGlyph(true);
-            try { o?.Play(); } catch { }
-            try { e?.Play(); } catch { }
-            Log("[对比] 片尾点播放:两条已归零并校验落地,一起重播 ✔");
-            PlayWatchAfterApiCall();
-            ShowCompareBarTemporarily();
-        }
-        catch (Exception ex) { Log($"重播失败:{ex.Message}"); }
-    }
-
-    /// <summary>高分辨率素材的预览负载提示(红字,用户要求)。
-    /// 【为什么值得提示】预览同时要"大分辨率解码"(合成片/成片可达 4K~8K),分辨率越大越容易掉帧卡顿,
-    /// 用户会把"卡"当成软件坏了 ✗ —— 说清楚"为什么卡 + 怎么办"比让用户猜强 ✔
-    /// 判定用**源素材分辨率**(列表项里已经带着,不必再探测文件);处理成片是 8K 时也单独提示 ✔
-    /// 只提示、不弹窗、不挡操作、不改任何处理行为 ✔</summary>
-    private void UpdatePreviewLoadWarn()
-    {
-        try
-        {
-            if (PreviewLoadWarn == null) return;
-            int w = 0, h = 0;
-            var m = System.Text.RegularExpressions.Regex.Match(_previewItem?.BaseInfo ?? "", @"(\d{3,5})\s*[×x]\s*(\d{3,5})");
-            if (m.Success)
-            {
-                int.TryParse(m.Groups[1].Value, out w);
-                int.TryParse(m.Groups[2].Value, out h);
-            }
-            string? txt = null;
-            // 【2026-09-23】这三条提示原来都在末尾推荐用那个已删除的对比功能 —— 功能没了还留着指引
-            // 就是叫人去点一个不存在的按钮 ⇒ 只保留"降低预览倍率"这条可执行的建议。
-            if (w >= 3840)
-                txt = $"⚠ 素材 {w}×{h}(4K 以上):预览要解码这么大的画面,容易掉帧/卡顿(慢放、4x 超分时更明显)。建议用 2x 预览";
-            else if (w >= 2560)
-                txt = $"⚠ 素材 {w}×{h} 分辨率偏高:预览解码负载较高,慢放时可能卡顿。建议用 2x 预览";
-            else if ((_cmpOutSpec ?? "").Contains("7680"))
-                txt = "⚠ 处理后是 8K(7680 宽):解码负载很高,可能卡顿。建议预览用 2x";
-            // 【2026-09-19 · 审计落地】HDR/10bit 素材:让用户在界面上就知道"会被转成 SDR(有损)"✔
-            try
-            {
-                var csum = VideoService.LastSourceColorSummary;
-                if (!string.IsNullOrEmpty(csum))
-                {
-                    string hdr = $"⚠ 本素材是 {csum} —— 成片与预览会转成 SDR 8bit(自动色调映射,这一步是有损的):颜色/亮度看起来会与源不同,属预期行为";
-                    txt = string.IsNullOrEmpty(txt) ? hdr : hdr + "；" + txt;
-                }
-            }
-            catch { }
-            // 【2026-10-15 · 反馈"预览界面会启动即退出/无响应退出"】显存偏小的机器上,「两者同时 / 左右对比」
-            // 要**同时解码两条片**(页面上最多四条播放器都装着源),4K 原生解码时最吃紧,而用户的要求是
-            // "处理后的画面不降采样"(见 XAML 里 CmpPlayerBottom 的硬规矩)⇒ 这里只把"怎么办"写清楚,
-            // **不改任何解码/播放行为**、不弹窗、不挡操作(与上面几条红字提示同一口径)。
-            try
-            {
-                int vmode = PreviewViewRadios?.SelectedIndex ?? _lastViewMode;
-                if ((vmode == ViewBoth || vmode == ViewSplit)
-                    && SafeRender.TotalVramGB > 0 && SafeRender.TotalVramGB < 6.5)
-                {
-                    string vw = $"⚠ 本机显存 {SafeRender.TotalVramGB:0.#}GB:「{ViewModeName(vmode)}」要同时解码两条片(4K 素材更吃紧),比单视图更容易掉帧甚至停住 —— 卡的话先切回「看原片 / 看处理效果」,或把预览倍率降到 2x";
-                    txt = string.IsNullOrEmpty(txt) ? vw : txt + "；" + vw;
-                }
-            }
-            catch { }
-            PreviewLoadWarn.Text = txt ?? "";
-            PreviewLoadWarn.Visibility = string.IsNullOrEmpty(txt) ? Visibility.Collapsed : Visibility.Visible;
-        }
-        catch { }
-    }
-
-    // ==================== 方案 B = 两个播放器各播各的文件(左 = 源文件 / 右 = 处理成片) ====================
-    // 【与旧做法的区别】旧的是一条**烘焙好的并排合成片**(处理后那侧被重采样+重编码一代 ✗);
-    // 现在:左 = **原片文件**、右 = **处理成片**,各自原生像素、各自解码 ⇒ 省掉那一代损失 ✔
-    // 【2026-09-27 · 这条路现在服务的是「左右对比」】(用户反馈「左边原视频没了…左边显示的是处理后的画面」)
-    //   · 「两者同时」= 保持原来那条**烘焙并排合成片**(单播放器、一条时钟;方案 B 早前在它上面被用户实测撤回)⇒ 一字不改;
-    //   · 「左右对比」= 本形态 + **纯裁切**分割线(见 ApplyTwoFileSplitLayout):左幅 = 源文件、右幅 = 处理成片,
-    //     拖线只改两个裁切矩形 ⇒ 零重烘焙、零换片、手到线到 ✔
-    // 【必须说清的边界(已跟用户讲过)】两幅是**两个解码器两个时钟**(与遮罩版式"同一条片零漂移"不同)⇒
-    //   同一时刻靠 `_effStart` 绝对轴换算 + 位置回调里的速率微调/硬对齐 + 150ms 看门狗兜住,
-    //   漂移是**可能**出现的(有兜底,但不是结构保证)。
-    private bool _twoFileBoth;                  // 当前是否处于"两个文件"形态(左右对比=纯裁切;两者同时=各占半幅)
-    private bool _twoFileWant;
-    private string? _twoFileSrc, _twoFileProc;
-    // 【2026-09-27 · 单一映射的记账】"视频框"(去掉 Uniform 黑边后的真实显示矩形)在播放区里的**左距与宽度**。
-    // 分割线落位、上层裁切、下层裁切、以及"屏幕 x → 比例"的逆运算,**四处共用这一组数** ——
-    // 本文件记过一次事故:线按"视频框"画、裁切按"播放区留白"算 ⇒ 中心重合、越靠边越偏 ✗ ⇒ 别再引入第二套映射。
-    private double _splitFramePadX, _splitFrameVw;
-    private Microsoft.UI.Xaml.Media.RectangleGeometry? _splitClipTop, _splitClipBottom;
-
-    private void SetTwoFileBoth(bool on)
-    {
-        try
-        {
-            if (!on)
-            {
-                if (!_twoFileBoth) return;
-                _twoFileBoth = false;
-                _splitFramePadX = _splitFrameVw = 0;
-                try
-                {
-                    // 【2026-09-27 · 离开视图必须复位几何】一律走既有的两个"归零"函数:
-                    // 它们是 ClearValue(回到布局默认)+ 恢复 Stretch/对齐 ⇒ 不会留下脏 Width/Height/Margin/Clip。
-                    // (旧写法手工赋 NaN 只是"看着一样",配合 NormalizeHostGeometry 的纪律才是收口 ✔)
-                    NormalizeHostGeometry(PreviewPlayerHost);  NormalizePlayerElement(PreviewPlayer);
-                    NormalizeHostGeometry(EffectPlayerHost);   NormalizePlayerElement(EffectPlayer);
-                    if (PlayerArea != null) PlayerArea.Clip = null;   // 遮罩版式曾给播放区加过的裁切一并对掉
-                }
-                catch { }
-                ApplyPlayerClip();     // 交回原有逻辑
-                return;
-            }
-            if (string.IsNullOrEmpty(_twoFileSrc) || string.IsNullOrEmpty(_twoFileProc)) return;
-            if (!File.Exists(_twoFileSrc) || !File.Exists(_twoFileProc)) return;
-            // 【2026-09-27】换片前先记下"片段条"此刻的时刻与播放状态:给元素换 MediaSource 会把位置打回 0 ✗,
-            // 而用户切进/切回「左右对比」时要的是"接着看"(旧写法写死 seekTo=0/play=false ⇒ 一进对比就跳回开头)
-            double keepClip = 0; bool wasPlaying = false;
-            try
-            {
-                var sesNow = EffectPlayer.MediaPlayer?.PlaybackSession;
-                if (sesNow != null)
-                {
-                    keepClip = sesNow.Position.TotalSeconds;
-                    wasPlaying = sesNow.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-                }
-            }
-            catch { }
-            bool split = (PreviewViewRadios?.SelectedIndex ?? -1) == ViewSplit;
-            bool loadedNow = false;
-            // 装载(只在"源真的不同"时装,避免每次布局刷新都重装 → 那正是之前卡 1 秒的原因 ✗→✔)
-            if (!string.Equals(_previewLoadedPath, _twoFileSrc, StringComparison.OrdinalIgnoreCase))
-            {
-                PreviewPlayer.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(_twoFileSrc));
-                _previewLoadedPath = _twoFileSrc;
-                RecacheMediaRefs("两文件并排装上原片后");   // 装片会换掉元素里的 MediaPlayer ⇒ 媒体回调的缓存引用必须重抓
-                // (理由串沿用原字面量:「两文件并排」是这条路的**形态名**,现在同时服务「左右对比」的纯裁切版式;
-                //  改它会动到 PreviewPairSyncTests 里"每个装片入口后面都必须跟一次重抓"那条契约的锚点,没必要)✔
-                loadedNow = true;
-            }
-            if (!string.Equals(_effLoadedPath, _twoFileProc, StringComparison.OrdinalIgnoreCase))
-            {
-                LoadEffectSource(_twoFileProc, keepClip, wasPlaying);
-                _effLoadedPath = _twoFileProc;
-                loadedNow = true;
-            }
-            try
-            {
-                PreviewPlayerHost.Visibility = Visibility.Visible;
-                EffectPlayerHost.Visibility = Visibility.Visible;
-                foreach (var pl in new[] { PreviewPlayer, EffectPlayer })
-                {
-                    pl.ClearValue(Microsoft.UI.Xaml.FrameworkElement.WidthProperty);
-                    pl.ClearValue(Microsoft.UI.Xaml.FrameworkElement.HeightProperty);
-                    pl.Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform;   // 各自在自己的幅面里完整显示 ✔
-                }
-            }
-            catch { }
-            _twoFileBoth = true;
-            ApplyTwoFileLayout();
-            // 【2026-09-27】两文件形态下"两条同一时刻"由 `TransferTimelineAcrossViewSwitchAsync` 里的
-            // `_twoFileBoth` 分支负责(它把下层带校验定位到上一刻,再让上层跟着下层的**真实位置**走)。
-            // 为什么不在这个方法里再对一次:换源发生在 ApplyPreviewView 更早的位置(line 6615 那条),
-            // 两条对齐要求"先下层、后上层"的确定顺序 —— 那条路已经保证了,这里再插一脚只会两个 seek 抢同一个目标 ✗
-            Log($"[{(split ? "左右对比" : "两者同时")}·两文件] 左=原片({Path.GetFileName(_twoFileSrc)}) 右=处理后({Path.GetFileName(_twoFileProc)})"
-                + $" —— 各自原生像素、各自解码(本次换源={loadedNow})");
-        }
-        catch (Exception ex) { Log($"两文件形态启用失败,退回合成片:{ex.Message}"); _twoFileBoth = false; }
-    }
-
-    /// <summary>「左右对比·两文件」:把**上层(源文件那条)**对到目标**绝对秒**(= 源文件时间轴上的时刻)
-    /// 并按需补上播放状态。用于"装片后 / 暂停之后"这一类单点场景(见 AlignSplitSourceToClipAsync 与 ToggleComparePlayback)。
-    /// 【为什么必须带校验定位】本文件多处实测:裸设 Position + 立刻返回,那次 seek 没落地就会留下恒定偏移
-    /// ("左边比右边早 0.几秒")⇒ 一律走 SeekAndVerifyAsync(它内部按 15ms 轮询回读确认)✔
-    /// 【为什么容差 0.12 秒】与 AlignAndPlayAsync 同一口径(肉眼不可辨的起始帧差,不值得再花一次定位)。
-    /// UI 线程调用(SeekAndVerifyAsync 内部只碰媒体 API,不碰控件)✔</summary>
-    private async Task AlignSplitSourceAsync(double absSec, bool play)
-    {
-        try
-        {
-            var mp = PreviewPlayer?.MediaPlayer;
-            var se = mp?.PlaybackSession;
-            if (mp == null || se == null || !_twoFileBoth) return;
-            double cur = -999;
-            try { cur = se.Position.TotalSeconds; } catch { }
-            if (Math.Abs(cur - Math.Max(0, absSec)) > 0.12)
-                await SeekAndVerifyAsync(mp, Math.Max(0, absSec), 2);
-            if (!_twoFileBoth) return;      // 等待期间可能已经切走:过期就不再动播放状态
-            ApplyCmpRateToAll(false);       // 倍率/静音在"定位/换片后"都要补回(两条一起)
-            if (play) { try { mp.Play(); } catch { } } else { try { mp.Pause(); } catch { } }
-        }
-        catch { }
-    }
-
-    /// <summary>两个文件的版式。
-    /// · 「两者同时」= 各占半幅(用**布局**:主机宽 = 画面区宽 ÷ 2)⇒ 不碰任何裁切路径 ✔(该形态当前未启用,保留原实现);
-    /// · 「左右对比」= **纯裁切**分割线(见 ApplyTwoFileSplitLayout)✔</summary>
-    private void ApplyTwoFileLayout()
-    {
-        if (!_twoFileBoth) return;
-        try
-        {
-            double aw = PlayerArea?.ActualWidth ?? 0, ah = PlayerArea?.ActualHeight ?? 0;
-            if (aw < 80 || ah < 40) return;   // 布局还没测量出来:尺寸变化时会再进来一次(见 PlayerArea_SizeChanged)
-            if ((PreviewViewRadios?.SelectedIndex ?? -1) == ViewSplit)
-            {
-                ApplyTwoFileSplitLayout(aw, ah);
-                return;
-            }
-            double half = Math.Floor(aw / 2);
-            if (PreviewPlayerHost != null)
-            {
-                PreviewPlayerHost.Width = half; PreviewPlayerHost.Height = ah;
-                PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
-                PreviewPlayerHost.VerticalAlignment = VerticalAlignment.Top;
-                PreviewPlayerHost.Margin = new Thickness(0);
-                PreviewPlayerHost.Clip = null;      // 不裁切(宽度已限定在半幅内)✔
-            }
-            if (EffectPlayerHost != null)
-            {
-                EffectPlayerHost.Width = half; EffectPlayerHost.Height = ah;
-                EffectPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
-                EffectPlayerHost.VerticalAlignment = VerticalAlignment.Top;
-                EffectPlayerHost.Margin = new Thickness(half, 0, 0, 0);   // 靠右半幅
-                EffectPlayerHost.Clip = null;
-            }
-            // 中缝那条线 = 边界(固定,不参与任何缩放/拖动)✔
-            if (CompareSplitter != null)
-            {
-                CompareSplitter.Visibility = Visibility.Visible;
-                CompareSplitter.Margin = new Thickness(Math.Round(half) - (CompareSplitter.Width / 2), 0, 0, 0);
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>【2026-09-27 · 左右对比 = 两文件 + 纯裁切】
-    /// 两个主机都**铺满整个画面区**(几何完全相同 ⇒ Uniform 之后的缩放也完全相同,两幅像素一一对应),
-    /// 各自只露出分割线**一侧**:
-    ///   上层 `PreviewPlayerHost`(装**用户的源文件**)⇒ `Clip = (0, 0, x, ah)`:左边是**原视频整幅画面** ✔
-    ///   下层 `EffectPlayerHost` (装**处理后成片**)  ⇒ `Clip = (x, 0, aw−x, ah)`:右边是处理后 ✔
-    /// 拖动只改这两个矩形 + 挪线 —— **不解码、不换片、不重烘焙** ⇒ 手到线到 ✔
-    /// 【为什么用"两条都铺满 + 各裁一半",而不是"把两半的宽度直接改小"】改宽度会让 Uniform 把画面重新缩进那一半
-    /// ⇒ 拖动时两幅**各自在缩放**(一边缩一边放、比例还不一样),那是"擦除比较"里最刺眼的假象;裁切则两幅缩放恒定、
-    /// 只有**可见范围**在变 ✔(这也是 遮罩式擦除比较的标准做法)。
-    /// 【单一映射】分界 x 由"视频框"推出:**线、上层裁切、下层裁切、逆运算**四处共用同一个 x ✔
-    /// (本文件记过那次事故:线用视频框、裁切用播放区留白 ⇒ 中心重合、越靠边越偏 ✗)</summary>
-    private void ApplyTwoFileSplitLayout(double aw, double ah)
-    {
-        try
-        {
-            // ① 视频框 = Uniform 之后的真实显示矩形。以**上层(源文件)**回报的自然尺寸为准 ——
-            //    它才是用户要看的"整幅原视频";取不到再问下层;两条都取不到就按"无黑边"退化。
-            double nw = 0, nh = 0;
-            try
-            {
-                var pse = PreviewPlayer?.MediaPlayer?.PlaybackSession;
-                if (pse != null && pse.NaturalVideoWidth > 16 && pse.NaturalVideoHeight > 16)
-                { nw = pse.NaturalVideoWidth; nh = pse.NaturalVideoHeight; }
-            }
-            catch { }
-            if (nw <= 16 || nh <= 16)
-            {
-                try
-                {
-                    var nse = EffectPlayer?.MediaPlayer?.PlaybackSession;
-                    if (nse != null && nse.NaturalVideoWidth > 16 && nse.NaturalVideoHeight > 16)
-                    { nw = nse.NaturalVideoWidth; nh = nse.NaturalVideoHeight; }
-                }
-                catch { }
-            }
-            double ar = (nw > 16 && nh > 16) ? nw / nh : (ah > 8 ? aw / ah : 16.0 / 9.0);
-            if (ar <= 0.05) ar = 16.0 / 9.0;
-            double vw = ah * ar, vh = ah;
-            if (vw > aw) { vw = aw; vh = vw / ar; }
-            if (vw < 40 || vh < 30) return;
-            _splitFramePadX = (aw - vw) / 2.0; _splitFrameVw = vw;   // 记下视频框(线/裁切/逆运算共用这一组数)
-            // ② 分界 = 视频框内比例 → 屏幕 x(取整像素:半像素会让视频面反复重采样,看着像在缩放 —— 本文件记过这个坑)
-            double x = Math.Round(_splitFramePadX + _splitFrameVw * Math.Clamp(_compareSplit, 0.02, 0.98));
-            double awR = Math.Round(aw), ahR = Math.Round(ah);
-            // ③ 两个主机都铺满画面区(相同几何 ⇒ 相同缩放),各自只露一侧
-            if (PreviewPlayerHost != null)
-            {
-                PreviewPlayerHost.ClearValue(Microsoft.UI.Xaml.FrameworkElement.WidthProperty);
-                PreviewPlayerHost.ClearValue(Microsoft.UI.Xaml.FrameworkElement.HeightProperty);
-                PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
-                PreviewPlayerHost.VerticalAlignment = VerticalAlignment.Stretch;
-                PreviewPlayerHost.Margin = new Thickness(0);
-                _splitClipTop ??= new Microsoft.UI.Xaml.Media.RectangleGeometry();
-                _splitClipTop.Rect = new Windows.Foundation.Rect(0, 0, Math.Max(1, x), ahR);
-                PreviewPlayerHost.Clip = _splitClipTop;
-            }
-            if (EffectPlayerHost != null)
-            {
-                EffectPlayerHost.ClearValue(Microsoft.UI.Xaml.FrameworkElement.WidthProperty);
-                EffectPlayerHost.ClearValue(Microsoft.UI.Xaml.FrameworkElement.HeightProperty);
-                EffectPlayerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
-                EffectPlayerHost.VerticalAlignment = VerticalAlignment.Stretch;
-                EffectPlayerHost.Margin = new Thickness(0);
-                _splitClipBottom ??= new Microsoft.UI.Xaml.Media.RectangleGeometry();
-                _splitClipBottom.Rect = new Windows.Foundation.Rect(Math.Max(0, x), 0, Math.Max(1, awR - x), ahR);
-                EffectPlayerHost.Clip = _splitClipBottom;
-            }
-            if (PlayerArea != null) PlayerArea.Clip = null;   // 本形态不靠播放区裁切(主机没有超框几何)
-            // ④ 线 = 同一个 x(线宽/把手不随任何缩放变化)
-            if (CompareSplitter != null)
-            {
-                CompareSplitter.Visibility = Visibility.Visible;
-                CompareSplitter.Margin = new Thickness(x - (CompareSplitter.Width / 2), 0, 0, 0);
-            }
-            // ⑤ 【2026-09-27 · 自查发现的坑】上面如果走的是"自然尺寸还没回报"的退化分支(ar = 画面区比例),
-            // 这一遍版式就是**错的**(视频框与真实画面框不一致 ⇒ 非 50% 的分割位越靠边越偏),而且
-            // **没有任何东西会再算一次**(只有拖动分割线/改窗口尺寸才自愈)✗
-            // ⇒ 轮询到自然尺寸可用就重摆一次(只补一次;期间离开这个形态就放弃)✔
-            if (nw <= 16 || nh <= 16) _ = EnsureSplitFrameReadyAsync();
-        }
-        catch { }
-    }
-
-    /// <summary>【2026-09-27】"自然尺寸还没回报"时的补算:等到播放器报出自然尺寸就**重摆一次**两文件版式。
-    /// 【为什么要它】分割线位置、上层裁切、下层裁切、逆运算**全部**由"视频框"推出,而视频框的宽高比只能从
-    /// 自然尺寸得到;媒体还没打开时只能退化成"按画面区比例、无黑边" ⇒ 与真实画面框不一致时线/裁切就落偏,
-    /// 且没有任何东西会重算(见 ApplyTwoFileSplitLayout ⑤)✗。
-    /// 【线程】只从 UI 线程发起(ApplyTwoFileSplitLayout);`await Task.Delay` 之后仍在 UI 线程 ⇒ 读控件属性安全 ✔
-    /// 【防重入】已经在等就直接返回(尺寸变化会反复进来,不能每次都起一个轮询)✔</summary>
-    private bool _splitFrameWaitBusy;
-    private async Task EnsureSplitFrameReadyAsync()
-    {
-        if (_splitFrameWaitBusy) return;
-        _splitFrameWaitBusy = true;
-        try
-        {
-            for (int i = 0; i < 12; i++)   // 最多约 1.8 秒
-            {
-                await Task.Delay(150);
-                if (!_twoFileBoth) return;   // 已经离开这个形态:不用补了
-                double nw = 0, nh = 0;
-                try
-                {
-                    var pse = PreviewPlayer?.MediaPlayer?.PlaybackSession;
-                    if (pse != null) { nw = pse.NaturalVideoWidth; nh = pse.NaturalVideoHeight; }
-                }
-                catch { }
-                if (nw <= 16 || nh <= 16)
-                {
-                    try
-                    {
-                        var nse = EffectPlayer?.MediaPlayer?.PlaybackSession;
-                        if (nse != null) { nw = nse.NaturalVideoWidth; nh = nse.NaturalVideoHeight; }
-                    }
-                    catch { }
-                }
-                if (nw > 16 && nh > 16)
-                {
-                    ApplyTwoFileLayout();   // 尺寸可用了 → 按真实画面框重摆一次(线/两个裁切一起纠正)
-                    return;
-                }
-            }
-        }
-        catch { }
-        finally { _splitFrameWaitBusy = false; }
-    }
-
-    private void ApplyWantedSeek() => FlushPendingSeeks();
-
-    /// <summary>把"裁切"按当前分割比例落到两个主机上(遮罩模式:上层露左半,下层露右半)。</summary>
-    private static async Task SeekAndVerifyAsync(Windows.Media.Playback.MediaPlayer? mp, double seconds, int maxTries = 8)
-    {
-        if (mp == null) return;
-        try
-        {
-            var se = mp.PlaybackSession;
-            // 【2026-09-22 自测逮到:这里原来每轮固定 `await Task.Delay(120)` ✗】
-            // ⇒ **每一次"校验式定位"都至少 120 ms**,哪怕它 5 ms 就落地了。两个后果:
-            //   ① 片尾重播 = 两次顺序校验 ⇒ 理论 ≥240 ms,与实测 **235 ms 吻合** ⇒ 用户感觉到的
-            //      "按下播放要等一下"主要就是**这个睡眠**,不是定位本身慢;
-            //   ② 更糟的是它**污染了所有测量**:日志里 `切视图对齐 … 耗时 120/121 ms`、以及我上一份报告里
-            //      "一次定位约 120ms" 的结论,量到的都是这个常数 ✗ —— 真实定位耗时从来没被测到过。
-            // 现在改成**短轮询 15 ms**:落地就立刻返回;重新下发 Position 的节奏仍是每 120 ms(与改前一致,
-            // 避免疯狂重设位置刷爆管线);总预算 maxTries × 120 ms 逐字不变 ⇒ **最坏情况与改前一样,只快不慢**。
-            for (int i = 0; i < maxTries; i++)
-            {
-                try { se.Position = TimeSpan.FromSeconds(Math.Max(0, seconds)); } catch { }
-                for (int p = 0; p < 8; p++)   // 15ms × 8 = 120ms(与改前每轮的总等待逐字相同)
-                {
-                    await Task.Delay(15);
-                    try { if (Math.Abs(se.Position.TotalSeconds - seconds) < 0.06) return; } catch { }
-                }
-            }
-        }
-        catch { }
-    }
-
-    private async Task AlignAndPlayAsync()
-    {
-        try
-        {
-            var eff = EffectPlayer.MediaPlayer;
-            var se = eff?.PlaybackSession;
-            var om = PreviewPlayer.MediaPlayer;
-            var os = om?.PlaybackSession;
-            if (eff == null || se == null || om == null || os == null) return;
-            eff.Pause();
-            om.Pause();
-            // 【2026-09-17 用户反馈:不要回到视频开头】片段是"主":**绝不重置片段时间**,
-            // 只把原片对到"预览起点 + 片段当前位置",然后两边同时播 —— 这样从中间接着播也不会跳回开头。
-            double clipNow = 0;
-            try { clipNow = se.Position.TotalSeconds; } catch { }
-            // 【响应优化】已经对齐就别再 seek:每次定位都会让播放管线重新配置 → 起播"顿一下"。
-            // 只有偏差超过 ~0.12 秒才真的去对(顺带把 SeekAndVerify 的重试也省掉)。
-            double want = _effStart + clipNow, cur = -999;
-            try { cur = os.Position.TotalSeconds; } catch { }
-            if (Math.Abs(cur - want) > 0.12)
-                await SeekAndVerifyAsync(om, want, 2);
-            ApplyCmpRateToAll(false);   // 【左右两条都要】倍率/静音一起落(否则出现"左边不生效变速")
-            eff.Play();
-            if (_compareMode) om.Play();
-            PlayWatchAfterApiCall();    // 诊断:①点下去→API 返回(含前面这次对齐定位)
-            OnUiThread(() => SetCmpPlayGlyph(true));
-        }
-        catch { }
-    }
-
-    /// <summary>起播:结果从头播;对比模式下与对齐序列一起走。</summary>
-    private void StartBothPlayers(string path)
-    {
-        if (_effStarted == path) return;   // 避免 MediaOpened 与兜底各起播一次(会看到开头突然重来一下)
-        _effStarted = path;
-        // 【2026-09-18 修 · 用户:"倍率要选择了就一直是这个倍率"】根因:这里是**装片后统一起播的唯一入口**,
-        // 却没有重新应用倍率 ✗ → 每次换片/切视图/重播,播放器都回到默认 1.0,用户选的倍率就丢了 ✓。
-        // 在这里补一次:之后无论哪条路径装片起播,倍率都自动跟着用户的选择 ✔(静音状态一并补,同一个道理)。
-        try { ApplyCmpRateToAll(false); } catch { }
-        // 单播放器对比:装片完成后才定位/起播(装的同时 seek 会被播放器吞掉)
-        if (_cmpSingle) { _ = PositionEffectAndPlayAsync(); return; }
-        if (_compareMode)
-        {
-            // 【2026-09-27 · 左右对比两文件形态】"换源"不等于"用户点了播放":`_cmpPendingPlay` 是这次装片登记的
-            // **真实意图**(预览刚跑完 / 换源前就在播 → true)。为假时**保持暂停**,不自己播起来 ——
-            // 否则"从别的视图切进左右对比"会莫名其妙开始播放(用户没按过播放键)。
-            // 这一支的对齐由 SetTwoFileBoth → AlignSplitSourceToClipAsync(UI 线程)负责:它会等媒体打开,
-            // 再把上层(源文件)对到下层此刻的真实位置换算出的绝对秒 ✔
-            // 【线程】本方法可能由 MediaOpened(媒体线程)或装片时的同步兜底调进来 ⇒ 这里**只读字段**,不读控件属性。
-            // 【范围】只在两文件形态生效(`_twoFileWant` 在整个「左右对比」进入过程中都为真);「两者同时」原样不动 ✔
-            if (_twoFileWant && !_cmpPendingPlay) return;
-            _ = AlignAndPlayAsync(); return;
-        }
-        // 【倒装】走到这里说明"这条是合成片那条(EffectPlayer),但用户已经切到单视图了" ——
-        // 那一对此刻必须是暂停的(否则四路解码),所以**不要**把藏起来的那条播起来 ✔
-        if (!_compareMode) return;
-        try
-        {
-            var mp = EffectPlayer.MediaPlayer;
-            if (mp != null)
-            {
-                mp.PlaybackSession.Position = TimeSpan.Zero;
-                mp.Play();
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>【用户要求:处理完两条都在开头】等对比片就绪后,把对比播放器拉回 0 秒并暂停 ✔
-    /// 实测:预览会自动播到底 ⇒ 完成后读数是 00:02.0/00:02.0(片尾)✗;这里统一复位到开头 ✓。
-    /// 只动"对比用的那条播放器",不打扰用户正在看的预览成片播放 ✓。</summary>
-    private async Task ResetCompareToStartWhenReadyAsync()
-    {
-        try
-        {
-            for (int i = 0; i < 40; i++)   // 最多等 20 秒(合成片一般 1~3 秒就好)
-            {
-                await Task.Delay(500);
-                if (_cmpClipReady && !string.IsNullOrEmpty(_cmpClipPath) && File.Exists(_cmpClipPath)) break;
-            }
-            OnUiThread(() =>
-            {
-                try
-                {
-                    if (!_compareMode) return;   // 用户已经切走 → 不打扰
-                    var mp = EffectPlayer.MediaPlayer;
-                    var se = mp?.PlaybackSession;
-                    if (mp == null || se == null) return;
-                    mp.Pause();
-                    se.Position = TimeSpan.Zero;
-                    // 【2026-09-23】这里是**直接赋 Position**(不经过合并器)⇒ 把两条的槽位清干净,
-                    // 否则合并器里可能还挂着一条基于旧位置的"在飞",稍后补发出来就把这次的复位拽回去 ✗
-                    _seeks.ClearAll();
-                    try { PreviewPlayer.MediaPlayer?.Pause(); PreviewPlayer.MediaPlayer!.PlaybackSession.Position = TimeSpan.Zero; } catch { }
-                    RefreshCompareBar();
-                    Log("[对比] 预览完成:两条已复位到开头(用户要求)");
-                }
-                catch { }
-            });
-        }
-        catch { }
-    }
-
-    private void EffectCancelBtn_Click(object sender, RoutedEventArgs e)
-    {
-        Crumb("视频预览页 · 点「取消」中止预览");
-        PreviewDeckStatus("正在取消…");
-        try { _effCts?.Cancel(); } catch { }
-    }
-
-    /// <summary>「保存此预览」:把这次的预览成片另存到你选的位置(系统保存窗口)。</summary>
-    private async void SavePreview_Click(object sender, RoutedEventArgs e)
-    {
-        Crumb("视频预览页 · 点「保存此预览」");
-        AppLogger.Info($"[save] 点击进入: hasResult={_effHasResult} outPath={_effOutPath ?? "(null)"}");
-        if (string.IsNullOrEmpty(_effOutPath) || !File.Exists(_effOutPath))
-        {
-            PreviewDeckStatus("还没有可保存的预览 —— 先点「开始预览」跑一段。");
-            return;
-        }
-        try
-        {
-            string srcName = Path.GetFileNameWithoutExtension(_previewItem?.Path ?? "视频");
-            string rangeTxt = EffTime(_effStart).Replace(":", "-").Replace(".", "_");
-            string suggested = $"{srcName}_预览_{rangeTxt}_{_effRealLen:0.#}秒";
-            string ext = Path.GetExtension(_effOutPath);
-            if (string.IsNullOrEmpty(ext)) ext = ".mp4";
-            string typeName = ext.ToLowerInvariant() == ".mkv" ? "MKV 视频" : "MP4 视频";
-            string? destPath = null;
-
-            // ① 新版保存对话框(WinAppSDK 自带,未打包应用可用)。
-            // 【真机踩坑】老版 Windows.Storage.Pickers.FileSavePicker 在未打包应用里会**静默返回 null**
-            // (对话框根本不出现、也不抛异常),所以主用新版;新版不可用时再退回"选文件夹"。
-            try
-            {
-                var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(App.MainWindow.AppWindow.Id)
-                {
-                    SuggestedFileName = suggested,
-                };
-                picker.FileTypeChoices.Add(typeName, new System.Collections.Generic.List<string> { ext });
-                var res = await picker.PickSaveFileAsync();
-                AppLogger.Info("[save] 新版保存框返回: " + (res?.Path ?? "(null)"));
-                if (res != null && !string.IsNullOrEmpty(res.Path)) destPath = res.Path;
-            }
-            catch (Exception ex) { AppLogger.Info("[save] 新版保存框异常: " + ex.GetType().Name + " " + ex.Message); }
-
-            // ② 兜底:选一个文件夹,用建议文件名存进去
-            if (destPath == null)
-            {
-                var folder = new Windows.Storage.Pickers.FolderPicker();
-                folder.FileTypeFilter.Add("*");
-                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-                WinRT.Interop.InitializeWithWindow.Initialize(folder, hwnd);
-                var dir = await folder.PickSingleFolderAsync();
-                AppLogger.Info("[save] 选文件夹返回: " + (dir?.Path ?? "(null)"));
-                if (dir == null) return;   // 用户取消
-                destPath = Path.Combine(dir.Path, suggested + ext);
-                for (int i = 2; File.Exists(destPath) && i < 100; i++)
-                    destPath = Path.Combine(dir.Path, $"{suggested} ({i}){ext}");
-            }
-
-            // 暂停播放再复制:播放器正占着这个临时文件(否则可能复制失败)
-            bool wasPlaying = false;
-            try
-            {
-                var se = EffectPlayer.MediaPlayer?.PlaybackSession;
-                wasPlaying = se != null && se.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing;
-                if (wasPlaying) EffectPlayer.MediaPlayer?.Pause();
-            }
-            catch { }
-            File.Copy(_effOutPath, destPath, true);
-            try { if (wasPlaying) EffectPlayer.MediaPlayer?.Play(); } catch { }
-            PreviewDeckStatus($"✓ 已保存:{destPath}");
-            Log($"预览已保存到:{destPath}");
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("保存预览失败", ex);
-            PreviewDeckStatus("保存失败:" + ex.Message);
-        }
-    }
-
-    /// <summary>收掉预览成片(临时文件,不留残余)并停播。</summary>
-    private void CleanupEffectResult()
-    {
-        try { EffectPlayer.MediaPlayer?.Pause(); } catch { }
-        try { EffectPlayer.Source = null; } catch { }
-        // 【倒装】「看处理效果」那条专用播放器也要松手:成片临时文件马上就被删了(否则播放器占着已删文件)
-        try { CmpPlayerBottom?.MediaPlayer?.Pause(); } catch { }
-        try { if (CmpPlayerBottom != null) CmpPlayerBottom.Source = null; } catch { }
-        _resLoadedPath = null;
-        EffectPlayerHint.Visibility = Visibility.Visible;
-        EffectProgress.Value = 0;
-        _effHasResult = false;
-        _effDirty = false;
-        _effLoadedPath = null;
-        _effAutoPlay = false;
-        var p = _effOutPath;
-        _effOutPath = null;
-        if (!string.IsNullOrEmpty(p))
-        {
-            try { if (File.Exists(p)) File.Delete(p); } catch { }
-        }
-        // 对比片:合成任务取消 + 临时文件删除 + 状态复位(否则会留下一个看不见的后台任务,
-        // 而且迟到的结果会把刚换的那条对比片覆盖掉 —— 代数 _cmpClipGen 一起加,旧任务直接作废)
-        try { _cmpCts?.Cancel(); } catch { }
-        try { _cmpCts?.Dispose(); } catch { }
-        _cmpCts = null;
-        try { _cmpSplitDebounce?.Stop(); } catch { }
-        _cmpClipGen++;
-        lock (_cmpBakeLock) { _cmpBakePendingPct = -1; }
-        _cmpClipRendering = false;
-        _cmpClipReady = false;
-        _cmpSplitReady = false;
-        _cmpSingle = false;
-        _cmpClipPct = 0;
-        _cmpClipW = _cmpClipH = 0;
-        _resNativeW = _resNativeH = 0; _resNativeLogged = "";   // 【清晰度自证】换素材/清结果 ⇒ 上一份成片的原生尺寸作废
-        _cmpSplitW = _cmpSplitH = 0;
-        _cmpLoadedW = _cmpLoadedH = 0;
-        _cmpPendingSeek = 0;
-        _cmpPendingPlay = false;
-        // 【2026-09-18 用户反馈:选了倍率以后"重新播放倍率就没了"】倍率是用户选的**观看偏好**,不是一次性的:
-        // 这里**不复位**(换预览、换片段、清结果都保持),只把按钮状态刷新成它。
-        UpdateRateButtons();
-        _cmpSrcSpec = ""; _cmpOutSpec = "";
-        UpdateCompareLabels();
-        var cp = _cmpClipPath;
-        _cmpClipPath = null;
-        if (!string.IsNullOrEmpty(cp))
-        {
-            try { if (File.Exists(cp)) File.Delete(cp); } catch { }
-        }
-        var sp = _cmpSplitPath;
-        _cmpSplitPath = null;
-        if (!string.IsNullOrEmpty(sp))
-        {
-            try { if (File.Exists(sp)) File.Delete(sp); } catch { }
-        }
-        // 缓存过的分割片一并删掉(拖过的每个位置都留一个文件,不删就是一堆垃圾)
-        try
-        {
-            lock (_cmpBakeLock)
-            {
-                foreach (var v in _cmpSplitCache.Values)
-                {
-                    try { if (File.Exists(v)) File.Delete(v); } catch { }
-                }
-                _cmpSplitCache.Clear();
-            }
-        }
-        catch { }
-        if (CmpBuildingText != null) CmpBuildingText.Visibility = Visibility.Collapsed;
-        _compareMode = false;
-        SetCompareSync(false);
-        if (CompareSplitter != null) CompareSplitter.Visibility = Visibility.Collapsed;
-        ApplyPlayerClip();
-    }
-
-    // 兼容旧名(关闭页面时调用)
-    private void CleanupEffectOutput() => CleanupEffectResult();
-
-    /// <summary>左侧参数改过:现有预览结果已过期 → 提示「重新预览」(由 OnOptionChanged 调用)。</summary>
-    private void MarkPreviewDirty()
-    {
-        if (_effBusy || !_effHasResult) return;
-        _effDirty = true;
-        UpdatePreviewDeck();
-    }
-
-    private void PreviewDeckStatus(string text)
-    {
-        try { if (EffectStatusText != null) EffectStatusText.Text = text; } catch { }
-    }
-
-    /// <summary>
-    /// 清掉上次异常退出(被强杀/断电)留下的预览临时文件 —— 正常路径由 CleanupEffectResult 删除,
-    /// 但进程没走到那里时文件会一直躺在 %TEMP% 里。只删 2 小时前的:万一真有第二个实例在播它的预览,也不会被误删。
-    /// </summary>
-    private static void PruneStalePreviewFiles()
-    {
-        try
-        {
-            var dir = Path.Combine(Path.GetTempPath(), "ALHPro", "preview");
-            if (!Directory.Exists(dir)) return;
-            // preview_* = 预览成片;cmp_* = 对比片(左原片+右处理后并排,后台合出来的那条)
-            foreach (var pat in new[] { "preview_*", "cmp_*" })
-            {
-                foreach (var f in Directory.EnumerateFiles(dir, pat))
-                {
-                    try { if (DateTime.Now - File.GetLastWriteTime(f) > TimeSpan.FromHours(2)) File.Delete(f); } catch { }
-                }
-            }
-        }
-        catch { }
-    }
-
-    // 播放器自带的传输条:**预览页和裁剪页都不再使用**(用户截图反馈"老播放器为什么还在")。
-    // 统一用自绘那条播放控件;这里只保留一个"确保它一直是收起"的兜底方法。
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _previewCtrlTimer;
-
-    /// <summary>把两个播放器自带的传输条彻底收起来。任何可能让它冒出来的路径都调一次。
-    /// 【为什么以前的写法漏了】只设 `AreTransportControlsEnabled=false` 并**不会**收起已经显示出来的控件,
-    /// 而 PreviewPlayerHost_PointerMoved 里那句"鼠标移入就 Visibility=Visible"会把它们重新点亮 ——
-    /// 于是预览页上出现两条播放条叠在一起(用户截图里那条带 ▶/🔊 的就是自带控件)。</summary>
-    private void HideBuiltInTransportControls()
-    {
-        try { PreviewPlayer.AreTransportControlsEnabled = false; } catch { }
-        try { EffectPlayer.AreTransportControlsEnabled = false; } catch { }
-        try { CmpPlayerTop.AreTransportControlsEnabled = false; } catch { }
-        try { CmpPlayerBottom.AreTransportControlsEnabled = false; } catch { }
-        try { PreviewPlayer.TransportControls.Visibility = Visibility.Collapsed; } catch { }
-        try { EffectPlayer.TransportControls.Visibility = Visibility.Collapsed; } catch { }
-        try { CmpPlayerTop.TransportControls.Visibility = Visibility.Collapsed; } catch { }
-        try { CmpPlayerBottom.TransportControls.Visibility = Visibility.Collapsed; } catch { }
-        try { _previewCtrlTimer?.Stop(); } catch { }
-    }
-
-    private void PreviewPlayerHost_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        // 旧行为:把自带控件显示出来(2 秒后自动隐藏)—— 现在一律不显示,只把自绘播放条唤出来
-        HideBuiltInTransportControls();
-        ShowCompareBarTemporarily();
-    }
-
-    private void PreviewPlayerHost_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-        => HideBuiltInTransportControls();
-
-    // ---------- 时间线裁剪(裁剪页:只有裁剪,首尾两个把手都能拖,拖动时画面实时跟着跳) ----------
-    private double _trimStart;
-    private double _trimEnd;
-    private double _duration;
-    private int _trimDrag;      // 0=没拖 1=拖入点 2=拖出点
-    private bool _dupOpen;      // 裁剪页底部的「重复帧」工具行是否展开(默认收起)
-
-    private void TrimTimeline_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        BuildTrimTicks();
-        UpdateTrimUI();
-    }
-
-    /// <summary>时间→像素(裁剪时间线)。</summary>
-    private double TrimX(double t)
-    {
-        double w = TrimTimeline.ActualWidth - EffTimelinePad * 2;
-        if (w <= 4 || _duration <= 0.1) return EffTimelinePad;
-        return EffTimelinePad + Math.Clamp(t, 0, _duration) / _duration * w;
-    }
-
-    /// <summary>像素→时间(裁剪时间线)。</summary>
-    private double TrimTimeAt(double x)
-    {
-        double w = TrimTimeline.ActualWidth - EffTimelinePad * 2;
-        if (w <= 4 || _duration <= 0.1) return 0;
-        return Math.Clamp((x - EffTimelinePad) / w * _duration, 0, _duration);
-    }
-
-    private void TrimTimeline_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (TrimTimeline == null || _duration <= 0.1) return;
-        try
-        {
-            double x = e.GetCurrentPoint(TrimTimeline).Position.X;
-            // 离哪个把手近就抓哪个(手抓把手的手感);两个都远时按点击位置就近选一个并直接拖过去(点哪跳哪)
-            _trimDrag = Math.Abs(x - TrimX(_trimStart)) <= Math.Abs(x - TrimX(_trimEnd)) ? 1 : 2;
-            TrimTimeline.CapturePointer(e.Pointer);
-            TrimTimeline.Focus(FocusState.Pointer);
-            UpdateTrimFromPointer(e);
-            e.Handled = true;
-        }
-        catch { }
-    }
-
-    private void TrimTimeline_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_trimDrag == 0) return;
-        UpdateTrimFromPointer(e);
-        e.Handled = true;
-    }
-
-    private void TrimTimeline_PointerReleased(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_trimDrag == 1) SeekSourceTo(_trimStart, true);
-        else if (_trimDrag == 2) SeekSourceTo(Math.Max(0, _trimEnd - 0.05), true);
-        _trimDrag = 0;
-        try { TrimTimeline?.ReleasePointerCapture(e.Pointer); } catch { }
-    }
-
-    /// <summary>拖动中:更新入/出点,并让原片跟着跳到刚拖到的那个点(用户要的"拖动时画面跟着走")。</summary>
-    private void UpdateTrimFromPointer(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
-    {
-        if (_duration <= 0.1) return;
-        double sec = TrimTimeAt(e.GetCurrentPoint(TrimTimeline).Position.X);
-        if (_trimDrag == 1)
-        {
-            _trimStart = Math.Min(sec, Math.Max(0, _trimEnd - 0.1));
-            SeekSourceTo(_trimStart, false);
-        }
-        else if (_trimDrag == 2)
-        {
-            _trimEnd = Math.Max(sec, Math.Min(_duration, _trimStart + 0.1));
-            SeekSourceTo(Math.Max(_trimStart, _trimEnd - 0.05), false);
-        }
-        UpdateTrimUI();
-    }
-
-    private void UpdateTrimUI()
-    {
-        if (TrimTimeline == null) return;
-        if (_duration <= 0.1 || TrimTimeline.ActualWidth <= 4)
-        {
-            if (TrimInfo != null && _duration <= 0.1) TrimInfo.Text = "加载时长...";
-            return;
-        }
-        double sx = TrimX(_trimStart), ex = TrimX(_trimEnd);
-        TrimStartThumb.Margin = new Thickness(sx - 8, 15, 0, 0);
-        TrimEndThumb.Margin = new Thickness(ex - 8, 15, 0, 0);
-        TrimRange.Margin = new Thickness(sx, 20, 0, 0);
-        TrimRange.Width = Math.Max(0, ex - sx);
-        var trimmed = _trimStart > 0.1 || _trimEnd < _duration - 0.1;
-        TrimInfo.Text = trimmed
-            ? $"保留 {FormatTime(_trimStart)} ~ {FormatTime(_trimEnd)}(共 {_trimEnd - _trimStart:0.#} 秒)· 总长 {FormatTime(_duration)}"
-            : $"未裁剪 · 总长 {FormatTime(_duration)} · 整段保留";
-    }
-
-    /// <summary>裁剪时间线的刻度(与预览时间线同一套铺法)。</summary>
-    private void BuildTrimTicks()
-    {
-        if (TrimTimeline == null || TrimTicks == null) return;
-        BuildTicksInto(TrimTicks, TrimTimeline.ActualWidth, _duration > 0.1 ? _duration : 30);
-    }
-
-    private void ClearTrim_Click(object sender, RoutedEventArgs e)
-    {
-        _trimStart = 0;
-        _trimEnd = _duration;
-        UpdateTrimUI();
-        SeekSourceTo(0, true);
-    }
-
-    /// <summary>「重复帧」工具行(裁剪页最下面一行,默认收起 —— 它必须有入口,否则这功能就没人找得到了)。</summary>
-    private void ToggleDup_Click(object sender, RoutedEventArgs e)
-    {
-        _dupOpen = !_dupOpen;
-        ApplyDeckVisibility();
-    }
-
-    // 应用裁剪:软件内生效(列表标记 + 预览播放裁剪段),不生成文件;导出时输出裁剪后的视频
-    private void ApplyTrim_Click(object sender, RoutedEventArgs e)
-    {
-        if (_previewItem == null || _duration <= 0) return;
-        if (_trimStart <= 0.1 && _trimEnd >= _duration - 0.1)
-        {
-            _previewItem.TrimStart = 0;
-            _previewItem.TrimEnd = 0;
-            Log($"已清除裁剪:{_previewItem.Name}");
-            return;
-        }
-        _previewItem.TrimStart = _trimStart;
-        _previewItem.TrimEnd = _trimEnd;
-        Log($"已应用裁剪 {FormatTime(_trimStart)} ~ {FormatTime(_trimEnd)} → {_previewItem.Name}");
-        // 画面立即跳到裁剪起点
-        SeekSourceTo(_trimStart, true);
-    }
-
+	private void ShowOverlayShell(VideoItem item)
+	{
+		_previewItem = item;
+		PreviewName.Text = item.Name;
+		if (_trimMode)
+		{
+			PreviewBusy(on: true, "ShowOverlayShell");
+			PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(item.Path));
+			ResetZoomForNewContent();
+			_previewLoadedPath = item.Path;
+			RecacheMediaRefs("裁剪页装原片后");
+		}
+		else
+		{
+			PreviewBusy(on: true, "ShowOverlayShell");
+			CmpPlayerTop.Source = MediaSource.CreateFromUri(new Uri(item.Path));
+			ResetZoomForNewContent();
+			_srcLoadedPath = item.Path;
+		}
+		try
+		{
+			if (PreviewPlayerHost != null)
+			{
+				PreviewPlayerHost.Visibility = ((!_trimMode) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (CmpPlayerHostTop != null)
+			{
+				CmpPlayerHostTop.Visibility = (_trimMode ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (CmpPlayerHostBottom != null)
+			{
+				CmpPlayerHostBottom.Visibility = Visibility.Collapsed;
+			}
+			if (EffectPlayerHost != null)
+			{
+				EffectPlayerHost.Visibility = Visibility.Collapsed;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#90", ex);
+		}
+		ResetZoom();
+		_compareMode = false;
+		_cmpSingle = false;
+		_twoFileWant = false;
+		_dividerDrag = false;
+		VideoPreviewOverlay.Visibility = Visibility.Visible;
+		LayoutZoomPane();
+		try
+		{
+			base.DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, LayoutZoomPane);
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#layoutZoomPaneDefer", ex2);
+		}
+		try
+		{
+			if (VideoLogPanel != null)
+			{
+				VideoLogPanel.Visibility = Visibility.Collapsed;
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#91", ex3);
+		}
+		ApplyPlayerClip();
+		if (CompareSplitter != null)
+		{
+			CompareSplitter.Visibility = Visibility.Collapsed;
+		}
+		SetCompareSync(on: false);
+		_previewViewMode = 2;
+		if (PreviewViewRadios != null)
+		{
+			_viewSyncing = true;
+			try
+			{
+				PreviewViewRadios.SelectedIndex = 2;
+			}
+			finally
+			{
+				_viewSyncing = false;
+			}
+		}
+		_lastViewMode = 2;
+		HookSeekSliderPointer();
+		try
+		{
+			PreviewPlayer.AreTransportControlsEnabled = false;
+		}
+		catch (Exception ex4)
+		{
+			QuietWarn("VideoView.xaml.cs#92", ex4);
+		}
+		try
+		{
+			PreviewPlayer.TransportControls.Visibility = Visibility.Collapsed;
+		}
+		catch (Exception ex5)
+		{
+			QuietWarn("VideoView.xaml.cs#93", ex5);
+		}
+		try
+		{
+			EffectPlayer.AreTransportControlsEnabled = false;
+		}
+		catch (Exception ex6)
+		{
+			QuietWarn("VideoView.xaml.cs#94", ex6);
+		}
+		try
+		{
+			EffectPlayer.TransportControls.Visibility = Visibility.Collapsed;
+		}
+		catch (Exception ex7)
+		{
+			QuietWarn("VideoView.xaml.cs#95", ex7);
+		}
+		_previewCtrlTimer?.Stop();
+		DupSummaryText.Text = (string.IsNullOrEmpty(item.DupSummary) ? "" : item.DupSummary);
+		RenderDupStrip(item);
+	}
+
+	private void OpenTrimPage(VideoItem item)
+	{
+		_trimMode = true;
+		ShowOverlayShell(item);
+		_compareMode = false;
+		_dividerDrag = false;
+		SetCompareSync(on: false);
+		ApplyPlayerClip();
+		if (CompareSplitter != null)
+		{
+			CompareSplitter.Visibility = Visibility.Collapsed;
+		}
+		HideBuiltInTransportControls();
+		_barOnOriginal = true;
+		BindViewPlayers(0);
+		_barSession = _srcPlayer?.MediaPlayer?.PlaybackSession;
+		CacheBarPlayer(_srcPlayer?.MediaPlayer);
+		_origMpCache = PreviewPlayer.MediaPlayer;
+		_origSessionCache = _origMpCache?.PlaybackSession;
+		EnsureBarSync();
+		if (CompareBar != null)
+		{
+			ShowCompareBarTemporarily();
+		}
+		RefreshCompareBar();
+		_dupOpen = false;
+		ApplyDeckVisibility();
+		try
+		{
+			EffectPlayer.MediaPlayer?.Pause();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#96", ex);
+		}
+		EffectPlayerHost.Visibility = Visibility.Collapsed;
+		if (EffectPlayerHint != null)
+		{
+			EffectPlayerHint.Visibility = Visibility.Collapsed;
+		}
+		_trimStart = item.TrimStart;
+		_trimEnd = ((item.TrimEnd > 0.0) ? item.TrimEnd : item.Duration);
+		_duration = item.Duration;
+		if (_duration <= 0.0)
+		{
+			TrimInfo.Text = "加载时长...";
+			LoadDurationAsync(item);
+		}
+		else
+		{
+			BuildTrimTicks();
+			UpdateTrimUI();
+			SeekSourceTo(_trimStart, force: true);
+		}
+	}
+
+	private async Task OpenPreviewPageAsync(VideoItem item)
+	{
+		_trimMode = false;
+		try
+		{
+			string text = Environment.GetEnvironmentVariable("ALH_TEST_SPLIT");
+			if (string.IsNullOrWhiteSpace(text))
+			{
+				try
+				{
+					string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "alh_test_split.txt");
+					if (File.Exists(path))
+					{
+						text = File.ReadAllText(path).Trim();
+						try
+						{
+							File.Delete(path);
+						}
+						catch (Exception ex)
+						{
+							QuietWarn("VideoView.xaml.cs#97", ex);
+						}
+						_seamFromFileUsed = true;
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#98", ex2);
+				}
+			}
+			if (!string.IsNullOrWhiteSpace(text) && (!_seamFromFileUsed || !_seamAppliedOnce) && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var result))
+			{
+				_seamAppliedOnce = true;
+				_compareSplit = Math.Clamp(result, 0.05, 0.95);
+				AppLogger.Info($"[测试缝] 分割比例设为 {_compareSplit:0.###}(仅测试用)");
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#99", ex3);
+		}
+		// 【P2-1】打开预览页初始化时顺手做一次轻量清理（不只依赖点「生成预览」时才清 2 小时前的残留）。
+		PruneStalePreviewFiles();
+		ShowOverlayShell(item);
+		// 【2026-11-23 自检修复】原来这里拿 _previewItem.Path 跟 item.Path 比,可 _previewItem
+		// 在进这个方法的第一步(ShowOverlayShell 里)就已经被赋成 item 了,这个比较恒为真 ——
+		// 等于只判断"成片文件还在不在"。于是在 A 视频上跑过预览、再双击 B 视频进来,
+		// 右半显示的还是 A 的成片,点"保存此预览"存下来的也是 A。
+		// 现在认 _effForPath(生成成片时记下的素材路径),换素材就必然不匹配,走正常清理。
+		bool num = _effHasResult && !string.IsNullOrEmpty(_effOutPath) && File.Exists(_effOutPath) && _effForPath != null && string.Equals(_effForPath, item.Path, StringComparison.OrdinalIgnoreCase);
+		if (num)
+		{
+			_previewViewMode = Math.Clamp(_lastViewMode, 0, 3);
+			if (PreviewViewRadios != null)
+			{
+				_viewSyncing = true;
+				try
+				{
+					PreviewViewRadios.SelectedIndex = _previewViewMode;
+				}
+				finally
+				{
+					_viewSyncing = false;
+				}
+			}
+			WarmResultPlayer(_effOutPath);
+		}
+		else
+		{
+			CleanupEffectResult();
+		}
+		_dupOpen = false;
+		ApplyDeckVisibility();
+		if (!num)
+		{
+			EffectPlayerHost.Visibility = Visibility.Collapsed;
+			if (EffectPlayerHint != null)
+			{
+				EffectPlayerHint.Visibility = Visibility.Collapsed;
+			}
+		}
+		await InitEffectForAsync(item);
+		ApplyPreviewView();
+		// 【2026-11-20 用户报「预览效果」页打开就崩坏,而日志无异常 ⇒ 布局/状态类问题】
+		// 打开后把关键布局状态写进日志:覆盖层可见性、当前视图档、各播放器宿主可见性、
+		// 画面区与播放器的实测尺寸、源是否装上。用户再点一次即可定位是"没装源""尺寸为 0"还是"宿主全被折叠"。
+		try
+		{
+			string diagHost = "top=" + CmpPlayerHostTop?.Visibility + "/" + CmpPlayerHostBottom?.Visibility
+				+ " prev=" + PreviewPlayerHost?.Visibility + " eff=" + EffectPlayerHost?.Visibility;
+			string diagSize = "area=" + (PlayerArea?.ActualWidth ?? -1.0).ToString("0") + "x" + (PlayerArea?.ActualHeight ?? -1.0).ToString("0")
+				+ " topEl=" + (CmpPlayerTop?.ActualWidth ?? -1.0).ToString("0") + "x" + (CmpPlayerTop?.ActualHeight ?? -1.0).ToString("0")
+				+ " prevEl=" + (PreviewPlayer?.ActualWidth ?? -1.0).ToString("0") + "x" + (PreviewPlayer?.ActualHeight ?? -1.0).ToString("0");
+			AppLogger.Info($"预览页状态:overlay={VideoPreviewOverlay?.Visibility} trim={_trimMode} view={PreviewViewRadios?.SelectedIndex} cmp={_compareMode} 有结果={_effHasResult} 宿主[{diagHost}] 尺寸[{diagSize}] 源top={(CmpPlayerTop?.Source != null)}");
+			base.DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, delegate
+			{
+				AppLogger.Info($"预览页状态(布局稳定后):area={(PlayerArea?.ActualWidth ?? -1.0).ToString("0")}x{(PlayerArea?.ActualHeight ?? -1.0).ToString("0")} topEl={(CmpPlayerTop?.ActualWidth ?? -1.0).ToString("0")}x{(CmpPlayerTop?.ActualHeight ?? -1.0).ToString("0")} 宿主[{diagHost}]");
+			});
+		}
+		catch (Exception exPreviewDiag)
+		{
+			QuietWarn("VideoView.xaml.cs#previewDiag", exPreviewDiag);
+		}
+	}
+
+	private async Task LoadDurationAsync(VideoItem item)
+	{
+		double num = await VideoService.ProbeDurationSeconds(item.Path);
+		if (!(num <= 0.0))
+		{
+			item.Duration = num;
+			_duration = num;
+			if (_trimEnd <= 0.1 || _trimEnd > num)
+			{
+				_trimEnd = num;
+			}
+			BuildTrimTicks();
+			UpdateTrimUI();
+		}
+	}
+
+	private void PreviewClose_Click(object sender, RoutedEventArgs e)
+	{
+		// 【P2-2】关闭预览时先清空全部 Seek 合并槽位，再做暂停/切源/脱离，旧播放器不再被强引用或收到延迟 seek。
+		try { _seeks.ClearAll(); } catch { }
+		try { _seekTimer?.Stop(); } catch { }
+		MediaPlayerElement[] array = new MediaPlayerElement[4] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom };
+		foreach (MediaPlayerElement mediaPlayerElement in array)
+		{
+			try
+			{
+				mediaPlayerElement?.MediaPlayer?.Pause();
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#100", ex);
+			}
+			try
+			{
+				if (mediaPlayerElement != null)
+				{
+					mediaPlayerElement.Source = null;
+				}
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#101", ex2);
+			}
+		}
+		_srcLoadedPath = null;
+		_resLoadedPath = null;
+		_previewLoadedPath = null;
+		_effLoadedPath = null;
+		ApplyPlayerClip();
+		VideoPreviewOverlay.Visibility = Visibility.Collapsed;
+		try
+		{
+			if (VideoLogPanel != null)
+			{
+				VideoLogPanel.Visibility = Visibility.Collapsed;
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#102", ex3);
+		}
+		_previewCtrlTimer?.Stop();
+		DupStrip.Children.Clear();
+		DupSummaryText.Text = "";
+		if (_effBusy)
+		{
+			try
+			{
+				_effCts?.Cancel();
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#103", ex4);
+			}
+		}
+		ResetZoom();
+		_dupOpen = false;
+		// 【2026-11-23 自检修复】上面那个循环只暂停/清空了四个"单视图"播放器。
+		// 双视口(BothPlayerL/R)和左右对比(CmpPlayerTop/Bottom 的裁剪版式)是另外的播放器
+		// 加另外的定时器,走这条路退出时没有任何人停它们 —— 右路的 IsLoopingEnabled 还是 true,
+		// 于是画面已经关了、后台还在循环解码,GPU 一直有负载,进度对账日志也一直在写。
+		ApplyBothMode(on: false);
+		ApplySplitMode(on: false);
+		StopBothSync();
+		StopSplitSync();
+		EnsureCompareWatchdog(on: false);
+		_compareMode = false;
+		_dividerDrag = false;
+		SetCompareSync(on: false);
+		ReleaseBarSync();
+		try { _bothTimer?.Stop(); } catch { }
+		try { _splitTimer?.Stop(); } catch { }
+		try { _autoPreviewTimer?.Stop(); } catch { }
+		try { _cmpTimer?.Stop(); } catch { }
+		string? origClipOnClose = _effOrigClipPath;
+		_effOrigClipPath = null;
+		if (!string.IsNullOrEmpty(origClipOnClose))
+		{
+			try { if (File.Exists(origClipOnClose)) File.Delete(origClipOnClose); } catch { }
+		}
+		if (CompareSplitter != null)
+		{
+			CompareSplitter.Visibility = Visibility.Collapsed;
+		}
+		PreviewDeckStatus("");
+	}
+
+	private void EnableBothZoom(bool on)
+	{
+		try
+		{
+			if (!on)
+			{
+				if (!_zmOn)
+				{
+					return;
+				}
+				_zmOn = false;
+				try
+				{
+					PreviewPlayerHost.RenderTransform = null;
+					EffectPlayerHost.RenderTransform = null;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#104", ex);
+				}
+				try
+				{
+					if (CompareSplitter != null)
+					{
+						CompareSplitter.Visibility = Visibility.Collapsed;
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#105", ex2);
+				}
+				_zmLoadedPath = null;
+				ApplyPlayerClip();
+				return;
+			}
+			string cmpClipPath = _cmpClipPath;
+			if (string.IsNullOrEmpty(cmpClipPath) || !File.Exists(cmpClipPath) || PlayerArea == null || PlayerArea.ActualWidth < 80.0 || string.IsNullOrEmpty(_effOutPath))
+			{
+				return;
+			}
+			if (!string.Equals(_zmLoadedPath, cmpClipPath, StringComparison.OrdinalIgnoreCase))
+			{
+				ApplyTimelineController(on: false);
+				LoadEffectSource(cmpClipPath, 0.0, play: false);
+				_effLoadedPath = cmpClipPath;
+				PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(cmpClipPath));
+				_previewLoadedPath = cmpClipPath;
+				_zmLoadedPath = cmpClipPath;
+				RecacheMediaRefs("对比片装进上层后");
+				try
+				{
+					ApplyCmpRateToAll(force: false);
+				}
+				catch (Exception ex3)
+				{
+					QuietWarn("VideoView.xaml.cs#106", ex3);
+				}
+				Log("[两者同时] 两侧同源装载(同一条合成片,各自缩放):" + System.IO.Path.GetFileName(cmpClipPath));
+			}
+			try
+			{
+				PreviewPlayerHost.Visibility = Visibility.Visible;
+				EffectPlayerHost.Visibility = Visibility.Visible;
+				Grid[] array = new Grid[2] { PreviewPlayerHost, EffectPlayerHost };
+				foreach (Grid obj in array)
+				{
+					obj.Width = double.NaN;
+					obj.Height = double.NaN;
+					obj.HorizontalAlignment = HorizontalAlignment.Stretch;
+					obj.VerticalAlignment = VerticalAlignment.Stretch;
+					obj.Margin = new Thickness(0.0);
+				}
+				MediaPlayerElement[] array2 = new MediaPlayerElement[2] { PreviewPlayer, EffectPlayer };
+				foreach (MediaPlayerElement obj2 in array2)
+				{
+					obj2.Width = double.NaN;
+					obj2.Height = double.NaN;
+					obj2.Stretch = Stretch.Uniform;
+				}
+				if (CompareSplitter != null)
+				{
+					CompareSplitter.Visibility = Visibility.Visible;
+				}
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#107", ex4);
+			}
+			_zmOn = true;
+			_zmScale = 1.0;
+			_zmCx = 0.5;
+			_zmCy = 0.5;
+			ApplyBothZoom("进入");
+		}
+		catch (Exception ex5)
+		{
+			Log("两者同时-同区域缩放启用失败:" + ex5.Message);
+		}
+	}
+
+	private void ApplyBothZoom(string why)
+	{
+		if (!_zmOn)
+		{
+			return;
+		}
+		try
+		{
+			double num = PlayerArea?.ActualWidth ?? 0.0;
+			double num2 = PlayerArea?.ActualHeight ?? 0.0;
+			if (num < 40.0 || num2 < 40.0)
+			{
+				return;
+			}
+			double num3 = num / 2.0;
+			double num4 = num2;
+			_zmScale = Math.Clamp(_zmScale, 1.0, 16.0);
+			_zmCx = Math.Clamp(_zmCx, 0.0, 1.0);
+			_zmCy = Math.Clamp(_zmCy, 0.0, 1.0);
+			Grid[] array = new Grid[2] { PreviewPlayerHost, EffectPlayerHost };
+			for (int i = 0; i < array.Length; i++)
+			{
+				Grid grid = array[i];
+				if (!(grid == null))
+				{
+					double num5 = num3 * (_zmCx + (double)i);
+					double num6 = num4 * _zmCy;
+					double num7 = num * (0.25 + 0.5 * (double)i);
+					double num8 = num2 / 2.0;
+					double num9 = num7 - num5 * _zmScale;
+					double num10 = num8 - num6 * _zmScale;
+					TransformGroup transformGroup = new TransformGroup();
+					transformGroup.Children.Add(new CompositeTransform
+					{
+						ScaleX = _zmScale,
+						ScaleY = _zmScale,
+						TranslateX = num9,
+						TranslateY = num10
+					});
+					grid.RenderTransform = transformGroup;
+					double num11 = ((i == 0) ? 0.0 : num3);
+					double num12 = num3;
+					double x = (num11 - num9) / _zmScale;
+					double y = (0.0 - num10) / _zmScale;
+					double val = num12 / _zmScale;
+					double val2 = num2 / _zmScale;
+					grid.Clip = new RectangleGeometry
+					{
+						Rect = new Rect(x, y, Math.Max(1.0, val), Math.Max(1.0, val2))
+					};
+				}
+			}
+			if (CompareSplitter != null)
+			{
+				CompareSplitter.Visibility = Visibility.Visible;
+				// 【2026-11-24】统一走 MoveSplitVisual:位置只由 TranslateTransform.X 决定,
+				// 不再动 Margin / HorizontalAlignment —— 那套在窗口缩放时会把旧绝对值留在原地。
+				MoveSplitVisual(num3);
+			}
+			if (why != "")
+			{
+				Log($"[两者同时] 同区域缩放:{_zmScale:0.##}× 中心({_zmCx:0.###},{_zmCy:0.###}) · 画面区 {num:0}x{num2:0}");
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#108", ex);
+		}
+	}
+
+	private void BothZoom_Wheel(PointerRoutedEventArgs e)
+	{
+		try
+		{
+			PointerPoint currentPoint = e.GetCurrentPoint(PlayerArea);
+			double num = currentPoint.Properties.MouseWheelDelta;
+			if (Math.Abs(num) < 0.1)
+			{
+				return;
+			}
+			double actualWidth = PlayerArea.ActualWidth;
+			double actualHeight = PlayerArea.ActualHeight;
+			if (!(actualWidth < 40.0) && !(actualHeight < 40.0))
+			{
+				double num2 = actualWidth / 2.0;
+				int num3 = ((!(currentPoint.Position.X < num2)) ? 1 : 0);
+				double num4 = _zmCx + (double)num3 + (currentPoint.Position.X - actualWidth * (0.25 + 0.5 * (double)num3)) / (_zmScale * num2);
+				double num5 = _zmCy + (currentPoint.Position.Y - actualHeight / 2.0) / (_zmScale * actualHeight);
+				double zmScale = _zmScale;
+				double num6 = Math.Clamp((num > 0.0) ? (_zmScale * 1.25) : (_zmScale / 1.25), 1.0, 16.0);
+				if (Math.Abs(num6 - zmScale) < 0.001)
+				{
+					e.Handled = true;
+					return;
+				}
+				double num7 = num6 / zmScale;
+				_zmCx = num4 - (num4 - _zmCx) / num7 - (double)num3 * (1.0 - 1.0 / num7) * 0.0;
+				_zmCy = num5 - (num5 - _zmCy) / num7;
+				_zmCx = Math.Clamp(_zmCx, 0.0, 1.0);
+				_zmScale = num6;
+				ApplyBothZoom("");
+				e.Handled = true;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#109", ex);
+		}
+	}
+
+	private void BothZoomFit_Click(object sender, RoutedEventArgs e)
+	{
+		_zmScale = 1.0;
+		_zmCx = 0.5;
+		_zmCy = 0.5;
+		ApplyBothZoom("适应");
+		Log("两者同时-同区域缩放:已回到适应(两侧锁定画面中心)");
+	}
+
+	private void ZoomFit_Click(object sender, RoutedEventArgs e)
+	{
+		ResetZoom();
+		Log("画面缩放:已回到适应(整幅)");
+	}
+
+	private void BothZoom_PointerPressed(PointerRoutedEventArgs e)
+	{
+		if (!_zmOn || _zmScale <= 1.001)
+		{
+			return;
+		}
+		try
+		{
+			PointerPoint currentPoint = e.GetCurrentPoint(PlayerArea);
+			_zmDragging = true;
+			_zmDragX = currentPoint.Position.X;
+			_zmDragY = currentPoint.Position.Y;
+			_zmOrigCx = _zmCx;
+			_zmOrigCy = _zmCy;
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#110", ex);
+		}
+	}
+
+	private void BothZoom_PointerMoved(PointerRoutedEventArgs e)
+	{
+		if (!_zmDragging)
+		{
+			return;
+		}
+		try
+		{
+			PointerPoint currentPoint = e.GetCurrentPoint(PlayerArea);
+			double actualWidth = PlayerArea.ActualWidth;
+			double actualHeight = PlayerArea.ActualHeight;
+			if (!(actualWidth < 40.0) && !(actualHeight < 40.0))
+			{
+				_zmCx = Math.Clamp(_zmOrigCx - (currentPoint.Position.X - _zmDragX) / (_zmScale * actualWidth / 2.0), 0.0, 1.0);
+				_zmCy = Math.Clamp(_zmOrigCy - (currentPoint.Position.Y - _zmDragY) / (_zmScale * actualHeight), 0.0, 1.0);
+				ApplyBothZoom("");
+				e.Handled = true;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#111", ex);
+		}
+	}
+
+	private void BothZoom_PointerReleased(PointerRoutedEventArgs e)
+	{
+		if (_zmDragging)
+		{
+			_zmDragging = false;
+		}
+	}
+
+	private void ViewPlayersOf(int mode, out MediaPlayerElement? src, out MediaPlayerElement? res)
+	{
+		if (_trimMode)
+		{
+			src = PreviewPlayer;
+			res = EffectPlayer;
+		}
+		else
+		{
+			bool flag = mode == 2 || mode == 3;
+			src = (flag ? PreviewPlayer : CmpPlayerTop);
+			res = (flag ? EffectPlayer : CmpPlayerBottom);
+		}
+	}
+
+	private void PauseInactivePreviewPlayers(int activeMode, bool hasResult)
+	{
+		try
+		{
+			MediaPlayerElement? keepA = null;
+			MediaPlayerElement? keepB = null;
+			if (_trimMode)
+			{
+				keepA = PreviewPlayer;
+			}
+			else if (activeMode == 2 && hasResult)
+			{
+				keepA = BothPlayerL;
+				keepB = BothPlayerR;
+			}
+			else if (_instantPairActive && hasResult && (activeMode == 0 || activeMode == 1 || activeMode == 3))
+			{
+				// 常驻同步双流瞬切：原片/效果/左右共享 PreviewPlayer + EffectPlayer，绝不互相暂停
+				keepA = PreviewPlayer;
+				keepB = EffectPlayer;
+			}
+			else if (activeMode == 3 && hasResult)
+			{
+				keepA = CmpPlayerTop;
+				keepB = CmpPlayerBottom;
+			}
+			else if (activeMode == 1 && hasResult)
+			{
+				keepA = CmpPlayerBottom;
+			}
+			else if (activeMode == 0)
+			{
+				keepA = CmpPlayerTop;
+			}
+			else
+			{
+				keepA = PreviewPlayer;
+				keepB = EffectPlayer;
+			}
+
+			MediaPlayerElement?[] all = { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom, BothPlayerL, BothPlayerR };
+			foreach (MediaPlayerElement? el in all)
+			{
+				if (el == null || ReferenceEquals(el, keepA) || ReferenceEquals(el, keepB))
+				{
+					continue;
+				}
+				try
+				{
+					MediaPlayer? mp = el.MediaPlayer;
+					if (mp != null)
+					{
+						mp.IsMuted = true;
+						if (mp.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing)
+						{
+							mp.Pause();
+						}
+					}
+				}
+				catch (Exception exPause)
+				{
+					QuietWarn("VideoView.xaml.cs#pauseInactive", exPause);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#pauseInactiveAll", ex);
+		}
+	}
+
+	/// <summary>
+	/// 【2026-12-08 修复 P1-3】离开视频页(切到其它功能页)时,把预览用到的所有播放器与预览定时器停掉。
+	/// 换页只是把本页从可视树里摘掉,MediaPlayer 不在树里 —— 不断开就会继续出声、继续解码,
+	/// 双视口/对比那两条 50~200ms 定时器也会继续对着已卸载的控件做同步与进度计算。
+	/// 只暂停、不改位置、不销毁,用户回到本页点播放即可原地继续。
+	/// </summary>
+	internal void PauseAllForPageLeave()
+	{
+		try
+		{
+			App.UiBreadcrumb = "视频页离开:暂停全部预览播放器";
+			_cmpUserPlaying = false;
+			_bothUserPlaying = false;
+			_zoomPanning = false;
+			_bothPanning = false;
+			_splitHandleDrag = false;
+			_dividerDrag = false;
+			// 左右对比的 50ms 定时器也必须停，否则离页后它会按 _splitUserPlaying
+			// 再次调用两条播放器的 Play()，在后台继续解码/出声。
+			_splitUserPlaying = false;
+			try
+			{
+				_splitTimer?.Stop();
+			}
+			catch (Exception exSplitTimer)
+			{
+				QuietWarn("VideoView.xaml.cs#leaveSplitTimer", exSplitTimer);
+			}
+			_cmpWatchdog?.Stop();
+			try
+			{
+				_cmpTimer?.Stop();
+			}
+			catch (Exception exTimer)
+			{
+				QuietWarn("VideoView.xaml.cs#leaveCmpTimer", exTimer);
+			}
+			StopBothSync();
+			MediaPlayerElement?[] all = { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom, BothPlayerL, BothPlayerR };
+			foreach (MediaPlayerElement? el in all)
+			{
+				try
+				{
+					MediaPlayer? mp = el?.MediaPlayer;
+					if (mp != null && mp.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing)
+					{
+						mp.Pause();
+					}
+				}
+				catch (Exception exPause)
+				{
+					QuietWarn("VideoView.xaml.cs#leavePause", exPause);
+				}
+			}
+			// 离开页面时播放意图已全部复位；同步把播放图标切回「播放」态，避免返回后图标与实际暂停态不一致。
+			SetCmpPlayGlyph(playing: false);
+			AppLogger.Info("视频页离开:已暂停全部预览播放器并停止预览定时器(声音与解码不再在后台跑)");
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#pauseOnLeave", ex);
+		}
+	}
+
+	/// <summary>
+	/// 【2026-12-08 修复 P1-3】页面被重新加回可视树时,把预览定时器与进度条接线恢复回来。
+	/// 离开时停了 _cmpTimer/_bothTimer,这里按当前视图幂等重建:两者态用 StartBothSync,
+	/// 其余态用 EnsureCmpTimer(CmpTick 在不归它管的模式下会自己早退,重复启动无副作用)。
+	/// </summary>
+	private void ReArmPreviewTimersAfterPageReturn()
+	{
+		try
+		{
+			if (_trimMode || VideoPreviewOverlay == null || VideoPreviewOverlay.Visibility != Visibility.Visible)
+			{
+				return;
+			}
+			EnsureBarSync();
+			if (_bothMode)
+			{
+				if (_bothTimer == null || !_bothTimer.IsEnabled)
+				{
+					StartBothSync();
+				}
+			}
+			else if (_splitMode)
+			{
+				// 左右对比由 _splitTimer 独占同步/回绕/进度条；跨页返回必须重新拉起它，
+				// 不走 EnsureCmpTimer（CmpTick 在 _splitMode 下不接管）。
+				if (_splitTimer == null || !_splitTimer.IsEnabled)
+				{
+					StartSplitSync();
+				}
+			}
+			else
+			{
+				EnsureCmpTimer();
+			}
+			RefreshCompareBar();
+			AppLogger.Info("[视图] 回到视频页:预览定时器与进度条接线已恢复");
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#rearmPreview", ex);
+		}
+	}
+
+	/// <summary>
+	/// 【2026-12-08 修复 P1-4】元素自身或任一祖先不是 Visible 时返回 true。
+	/// WinUI 的 Visibility 不继承:父容器 Collapsed 时子控件的 Visibility 仍是 Visible,
+	/// 只能沿可视树往上找,才能判断"这块日志面板其实已经被折叠了"。
+	/// </summary>
+	internal static bool IsHiddenByAncestor(DependencyObject? element)
+	{
+		try
+		{
+			DependencyObject? cur = element;
+			for (int depth = 0; cur != null && depth < 32; depth++)
+			{
+				if (cur is FrameworkElement fe && fe.Visibility != Visibility.Visible)
+				{
+					return true;
+				}
+				cur = VisualTreeHelper.GetParent(cur);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#hiddenByAncestor", ex);
+		}
+		return false;
+	}
+
+	/// <summary>
+	/// 【2026-12-08 修复 P1-4】黑框日志面板是否处于折叠状态(自身或任一祖先 Collapsed)。
+	/// 折叠时一律不写 UI 文本、不调 ScrollViewer.ChangeView —— 那正是布局循环的诱因。
+	/// </summary>
+	internal static bool LogPanelHidden(FrameworkElement? logHost)
+	{
+		return logHost == null || IsHiddenByAncestor(logHost);
+	}
+
+	private void BindViewPlayers(int mode)
+	{
+		ViewPlayersOf(mode, out MediaPlayerElement src, out MediaPlayerElement res);
+		_srcPlayer = src;
+		_resPlayer = res;
+		_srcHost = (((object)src == PreviewPlayer) ? PreviewPlayerHost : CmpPlayerHostTop);
+		_resHost = (((object)res == EffectPlayer) ? EffectPlayerHost : CmpPlayerHostBottom);
+	}
+
+	private void CacheBarPlayer(MediaPlayer? mp)
+	{
+		_barMpCache = mp;
+	}
+
+	private void RecacheMediaRefs(string why)
+	{
+		try
+		{
+			MediaPlayer mediaPlayer = (_compareMode ? PreviewPlayer : _srcPlayer)?.MediaPlayer;
+			MediaPlayer mediaPlayer2 = EffectPlayer.MediaPlayer;
+			MediaPlayer mediaPlayer3 = (_trimMode ? PreviewPlayer.MediaPlayer : (_compareMode ? EffectPlayer.MediaPlayer : ((!_barOnOriginal) ? _resPlayer?.MediaPlayer : _srcPlayer?.MediaPlayer)));
+			double num = 0.0;
+			try
+			{
+				num = _origSessionCache?.NaturalDuration.TotalSeconds ?? 0.0;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#112", ex);
+			}
+			double num2 = 0.0;
+			try
+			{
+				num2 = mediaPlayer?.PlaybackSession.NaturalDuration.TotalSeconds ?? 0.0;
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#113", ex2);
+			}
+			bool num3 = (object)_origMpCache != mediaPlayer || (object)_cmpPosMpCache != mediaPlayer2 || (object)_barMpCache != mediaPlayer3 || _origSessionCache == null || (num2 > 0.05 && num <= 0.05);
+			_origMpCache = mediaPlayer;
+			_origSessionCache = mediaPlayer?.PlaybackSession;
+			_cmpPosMpCache = mediaPlayer2;
+			CacheBarPlayer(mediaPlayer3);
+			_barSession = mediaPlayer3?.PlaybackSession;
+			if (num3)
+			{
+				AppLogger.Info($"[播放器引用] 重新抓取({why}):原片={MpName(mediaPlayer)}(活体时长 {num2:0.###}s,此前缓存读回 {num:0.###}s) 成片={MpName(mediaPlayer2)} 播放条={MpName(mediaPlayer3)}");
+				SetCompareSync(on: false);
+				if (_compareMode)
+				{
+					SetCompareSync(on: true);
+				}
+				EnsureBarSync();
+			}
+		}
+		catch (Exception ex3)
+		{
+			AppLogger.Warn("重新抓取播放器引用失败:" + ex3.Message);
+		}
+	}
+
+	private bool RefsLookStale(MediaPlayer? liveOrig, MediaPlaybackSession? liveOrigSession, MediaPlayer? liveEff, MediaPlaybackSession? liveEffSession, double liveBarDur)
+	{
+		try
+		{
+			if (_origSessionCache == null && liveOrig != null)
+			{
+				return true;
+			}
+			if (_cmpPosMpCache == null && liveEff != null)
+			{
+				return true;
+			}
+			if (_barMpCache == null && liveBarDur > 0.05)
+			{
+				return true;
+			}
+			double num = 0.0;
+			double num2 = 0.0;
+			try
+			{
+				num = liveOrigSession?.NaturalDuration.TotalSeconds ?? 0.0;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#114", ex);
+			}
+			try
+			{
+				num2 = _origSessionCache?.NaturalDuration.TotalSeconds ?? 0.0;
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#115", ex2);
+			}
+			if (num > 0.05 && num2 <= 0.05)
+			{
+				return true;
+			}
+			double num3 = 0.0;
+			double num4 = 0.0;
+			try
+			{
+				num3 = liveEffSession?.NaturalDuration.TotalSeconds ?? 0.0;
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#116", ex3);
+			}
+			try
+			{
+				num4 = _cmpPosMpCache?.PlaybackSession.NaturalDuration.TotalSeconds ?? 0.0;
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#117", ex4);
+			}
+			return num3 > 0.05 && num4 <= 0.05;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private void NormalizeHostGeometry(Grid? h)
+	{
+		if (h == null)
+		{
+			return;
+		}
+		try
+		{
+			h.ClearValue(FrameworkElement.WidthProperty);
+			h.ClearValue(FrameworkElement.HeightProperty);
+			h.HorizontalAlignment = HorizontalAlignment.Stretch;
+			h.VerticalAlignment = VerticalAlignment.Stretch;
+			h.Margin = new Thickness(0.0);
+			h.Clip = null;
+			h.RenderTransform = null;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#118", ex);
+		}
+	}
+
+	// 【硬规矩 · 用户 2026-09-24】预览只要是有关处理后的都不要降采样,不然不好看。
+	// 单视图播放器只许 ClearValue 归零宽高,尺寸一律只写在主机(PreviewPlayerHost / EffectPlayerHost)上;
+	// 给播放器写死宽高 = 渲染面先被改小、再由布局放大 ⇒ 用户看到的就是「看处理效果变糊」。
+	private void NormalizePlayerElement(MediaPlayerElement? el)
+	{
+		if (el == null)
+		{
+			return;
+		}
+		try
+		{
+			el.ClearValue(FrameworkElement.WidthProperty);
+			el.ClearValue(FrameworkElement.HeightProperty);
+			el.HorizontalAlignment = HorizontalAlignment.Stretch;
+			el.VerticalAlignment = VerticalAlignment.Stretch;
+			el.Stretch = Stretch.Uniform;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#119", ex);
+		}
+	}
+
+	private static string ElName(MediaPlayerElement? el)
+	{
+		try
+		{
+			return el?.Name ?? "(无)";
+		}
+		catch
+		{
+			return "(无)";
+		}
+	}
+
+	private void LogResultNativeResolution()
+	{
+		try
+		{
+			double num = 0.0;
+			double num2 = 0.0;
+			try
+			{
+				MediaPlaybackSession mediaPlaybackSession = CmpPlayerBottom?.MediaPlayer?.PlaybackSession;
+				if (mediaPlaybackSession != null)
+				{
+					num = mediaPlaybackSession.NaturalVideoWidth;
+					num2 = mediaPlaybackSession.NaturalVideoHeight;
+				}
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#120", ex);
+			}
+			if (num <= 16.0 || num2 <= 16.0)
+			{
+				num = _resNativeW;
+				num2 = _resNativeH;
+			}
+			if (num > 16.0 && num2 > 16.0)
+			{
+				_resNativeW = (int)num;
+				_resNativeH = (int)num2;
+			}
+			double num3 = PlayerArea?.ActualWidth ?? 0.0;
+			double num4 = PlayerArea?.ActualHeight ?? 0.0;
+			double num5 = ((num2 > 0.0) ? (num / num2) : 0.0);
+			double num6 = ((!(num5 > 0.0) || !(num3 > 0.0) || !(num4 > 0.0)) ? 0.0 : ((num3 / num4 > num5) ? (num4 * num5) : num3));
+			double num7 = ((num > 0.0 && num6 > 0.0) ? (num6 / num) : 0.0);
+			string text = $"{num:0}x{num2:0}|{num3:0}x{num4:0}";
+			if (!(text == _resNativeLogged))
+			{
+				_resNativeLogged = text;
+				string value = ((num7 <= 0.0) ? "画面区尺寸未知" : ((num7 >= 0.999) ? "1:1 或放大 · 全程零降采样" : $"窗口小于成片 ⇒ 只能缩 {1.0 / num7:0.##}× (窗口物理限制,不是软件二次降采样);最大化窗口或全屏即可按原生像素看"));
+				Log($"[清晰度] 看处理效果:成片原生 {((num > 16.0) ? $"{num:0}×{num2:0}" : "未知")} · 画面区 {num3:0}×{num4:0} · 显示 {((num6 > 0.0) ? $"{num6:0}×{num6 / Math.Max(0.001, num5):0}" : "未知")} · 显示倍率 {((num7 > 0.0) ? $"{num7:0.###}" : "未知")} ⇒ {value}");
+			}
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#121", ex2);
+		}
+	}
+
+	private void ApplyDeckVisibility()
+	{
+		try
+		{
+			if (TrimDeck != null)
+			{
+				TrimDeck.Visibility = ((!_trimMode) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			// 【2026-11-24】时间线跟裁剪面板一起开关。它以前没人管 Visibility,
+			// 于是一直挂在预览页顶部(6px 灰线 + 34px 透明层吞点击)。
+			if (TrimTimeline != null)
+			{
+				TrimTimeline.Visibility = ((!_trimMode) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			// 【2026-11-24 用户反馈】「未裁剪 / 清除裁剪 / 应用裁剪」那一排是裁剪页的动作条,
+			// 以前没管 Visibility ⇒ 预览页也挂着一排,纯属冗余。跟裁剪页一起开关。
+			if (TrimActionsBar != null)
+			{
+				TrimActionsBar.Visibility = ((!_trimMode) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (PreviewDeck != null)
+			{
+				PreviewDeck.Visibility = (_trimMode ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (DupToolsPanel != null)
+			{
+				DupToolsPanel.Visibility = ((!_trimMode || !_dupOpen) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (DupToggleBtn != null)
+			{
+				DupToggleBtn.Visibility = ((!_trimMode) ? Visibility.Collapsed : Visibility.Visible);
+				DupToggleBtn.Content = (_dupOpen ? "重复帧 ▴" : "重复帧 ▾");
+			}
+			if (PreviewViewRadios != null)
+			{
+				PreviewViewRadios.Visibility = (_trimMode ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (PreviewSegHost != null)
+			{
+				PreviewSegHost.Visibility = (_trimMode ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (EffectVideoCombo != null)
+			{
+				EffectVideoCombo.Visibility = (_trimMode ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (PreviewName != null)
+			{
+				PreviewName.Visibility = (_trimMode ? Visibility.Visible : Visibility.Collapsed);
+			}
+			SyncPreviewSegmentedUi(_previewViewMode);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#122", ex);
+		}
+	}
+
+	private async void RunPreviewBtn_Click(object sender, RoutedEventArgs e)
+	{
+		try
+		{
+			await RunPreviewBtn_ClickImpl(sender, e);
+		}
+		catch (Exception ex)
+		{
+			AppLogger.Error("界面操作失败(VideoView.xaml.cs::RunPreviewBtn_Click)", ex);
+		}
+	}
+
+	private async Task RunPreviewBtn_ClickImpl(object sender, RoutedEventArgs e)
+	{
+		if (_running || _runItems != null || _effBusy)
+		{
+			await ShowPauseHintAsync("正在处理/预览中 —— 请等这一段跑完再试。");
+			return;
+		}
+		if (_videos.Count == 0)
+		{
+			await ShowPauseHintAsync("右侧还没有视频 —— 请先把要处理的视频拖进来。");
+			return;
+		}
+		VideoItem pick = VideoList.SelectedItems.OfType<VideoItem>().FirstOrDefault() ?? _videos.FirstOrDefault((VideoItem v) => !v.IsDone) ?? _videos[0];
+		PruneStalePreviewFiles();
+		if (EffectVideoCombo.ItemsSource != _videos)
+		{
+			EffectVideoCombo.ItemsSource = _videos;
+		}
+		if (EffectVideoCombo.SelectedItem != pick)
+		{
+			EffectVideoCombo.SelectedItem = pick;
+		}
+		await OpenPreviewPageAsync(pick);
+		Log("已打开预览页:" + pick.Name + " —— 点「开始预览」跑开头几秒看效果");
+	}
+
+	private async void EffectVideoCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	{
+		object selectedItem = EffectVideoCombo.SelectedItem;
+		if (!(selectedItem is VideoItem it) || _trimMode)
+		{
+			return;
+		}
+		bool targetChanged = _previewItem == null || !string.Equals(_previewItem.Path, it.Path, StringComparison.OrdinalIgnoreCase);
+		bool staleResult = (_effHasResult || !string.IsNullOrEmpty(_effOutPath))
+			&& (string.IsNullOrEmpty(_effForPath) || !string.Equals(_effForPath, it.Path, StringComparison.OrdinalIgnoreCase));
+		bool cleaned = targetChanged || staleResult;
+		if (cleaned)
+		{
+			// 【P1-1】预览页内切换素材：先取消在飞预览、停双视口/对比播放器并清掉旧结果（旧成片/旧对齐片/归属记录），
+			// 否则新素材会套用上一素材的成片与原片，保存预览会存错片。
+			AppLogger.Info($"[预览] 切换素材:{_previewItem?.Name ?? "(null)"} → {it.Name}，清理旧预览结果");
+			try { _autoPreviewTimer?.Stop(); } catch { }
+			try { _effCts?.Cancel(); } catch { }
+			try { EnsureCompareWatchdog(on: false); } catch { }
+			ApplyBothMode(on: false);
+			ApplySplitMode(on: false);
+			StopBothSync();
+			StopSplitSync();
+			try { _bothTimer?.Stop(); } catch { }
+			try { _splitTimer?.Stop(); } catch { }
+			try { _cmpTimer?.Stop(); } catch { }
+			// 先把仍可能持有旧对齐片/旧成片的源脱开，再让 CleanupEffectResult 删临时文件。
+			try { PreviewPlayer?.MediaPlayer?.Pause(); } catch { }
+			try { if (PreviewPlayer != null) PreviewPlayer.Source = null; } catch { }
+			try { CmpPlayerTop?.MediaPlayer?.Pause(); } catch { }
+			try { if (CmpPlayerTop != null) CmpPlayerTop.Source = null; } catch { }
+			CleanupEffectResult();
+			_effLoadedPath = null;
+			_resLoadedPath = null;
+			_previewLoadedPath = null;
+			_srcLoadedPath = null;
+		}
+		await InitEffectForAsync(it);
+		bool needsShell = _previewItem == null || !string.Equals(_srcLoadedPath, it.Path, StringComparison.OrdinalIgnoreCase);
+		if (needsShell)
+		{
+			ShowOverlayShell(it);
+			_effLoadedPath = null;
+			_resLoadedPath = null;
+			try
+			{
+				CmpPlayerBottom?.MediaPlayer?.Pause();
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#123", ex);
+			}
+			ApplyPreviewView();
+		}
+	}
+
+	private async Task InitEffectForAsync(VideoItem item)
+	{
+		_effDuration = item.Duration;
+		if (_effDuration <= 0.1)
+		{
+			PreviewDeckStatus("读取素材时长");
+			try
+			{
+				double num = await VideoService.ProbeDurationSeconds(item.Path);
+				if (num > 0.1)
+				{
+					_effDuration = num;
+					if (item.Duration <= 0.1)
+					{
+						item.Duration = num;
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#124", ex);
+			}
+		}
+		_effStart = 0.0;
+		_effLen = 3.0;
+		ClampEffRange();
+		BuildPrevTicks();
+		EnsureTimelineThumbsAsync(item.Path);
+		UpdatePreviewDeck();
+		PreviewDeckStatus(_effTooShort ? $"素材不足 {2.5:0.#} 秒 · 无法生成预览" : "点击「开始预览」生成对比片段");
+	}
+
+	private void ClampEffRange()
+	{
+		double effDuration = _effDuration;
+		_effTimelineSpan = ((effDuration > 0.1) ? effDuration : 30.0);
+		_effTooShort = effDuration > 0.1 && effDuration < 2.5;
+		if (effDuration > 0.1)
+		{
+			_effStart = Math.Clamp(_effStart, 0.0, Math.Max(0.0, effDuration - 2.0));
+		}
+		else
+		{
+			_effStart = Math.Max(0.0, _effStart);
+		}
+		double num = ((effDuration > 0.1) ? Math.Max(0.0, effDuration - _effStart) : double.MaxValue);
+		_effLen = Math.Clamp(_effLen, 2.0, 15.0);
+		if (num < double.MaxValue)
+		{
+			_effLen = Math.Min(_effLen, Math.Max(2.0, num));
+		}
+		_effRealLen = Math.Min(_effLen, num);
+	}
+
+	private void SetEffStart(double seconds, bool seek, bool scrubBoth = false)
+	{
+		double effStart = _effStart;
+		_effStart = seconds;
+		ClampEffRange();
+		if (_effHasResult && !_effBusy && Math.Abs(_effStart - effStart) > 0.001)
+		{
+			_effDirty = true;
+		}
+		UpdatePreviewDeck();
+		if (seek && Math.Abs(_effStart - effStart) > 0.001)
+		{
+			SeekSourceTo(_effStart, force: false, scrubBoth);
+		}
+		if (_bothMode)
+		{
+			MediaPlayer mediaPlayer = BothPlayerL?.MediaPlayer;
+			if ((object)mediaPlayer != null)
+			{
+				mediaPlayer.Position = TimeSpan.FromSeconds(EffectiveOrigStart);
+			}
+			MediaPlayer mediaPlayer2 = BothPlayerR?.MediaPlayer;
+			if ((object)mediaPlayer2 != null)
+			{
+				mediaPlayer2.Position = TimeSpan.Zero;
+			}
+			// 【2026-11-23 自检修复】这里是把进度条归零,属于"程序自己写值"。进度条现在
+			// 终于接上了 ValueChanged(拖动/点击才会 seek),所以这一下必须用 _cmpSeekSync 挡住,
+			// 否则"程序改起点"会被当成"用户把进度条拖到 0"再 seek 一次。
+			_cmpSeekSync = true;
+			try
+			{
+				CmpSeek.Value = 0.0;
+				if (CmpTime != null)
+				{
+					CmpTime.Text = EffTime(_effStart) + " / " + EffTime(_effStart + _effRealLen);
+				}
+			}
+			finally
+			{
+				_cmpSeekSync = false;
+			}
+		}
+		else if (UseSelectedRangeBar && CmpSeek != null)
+		{
+			_cmpSeekSync = true;
+			try
+			{
+				CmpSeek.Value = 0.0;
+				if (CmpTime != null)
+				{
+					CmpTime.Text = EffTime(_effStart) + " / " + EffTime(_effStart + _effRealLen);
+				}
+			}
+			finally
+			{
+				_cmpSeekSync = false;
+			}
+		}
+	}
+
+	private void LayoutPrevTimeline()
+	{
+		try
+		{
+			double span;
+			double pps;
+			if (!(PrevTimeline == null) && !(PrevRangeBar == null) && !(PrevHeadGrip == null) && !(PrevEndGrip == null))
+			{
+				double num = PrevTimeline.ActualWidth - 12.0;
+				if (!(num <= 4.0))
+				{
+					span = Math.Max(0.5, _effTimelineSpan);
+					pps = num / span;
+					double xStart = X(_effStart);
+					double xEnd = X(_effStart + _effRealLen);
+					PrevRangeBar.Margin = new Thickness(xStart, 0.0, 0.0, 0.0);
+					PrevRangeBar.Width = Math.Max(4.0, xEnd - xStart);
+					PrevHeadGrip.Margin = new Thickness(Math.Max(0.0, xStart - 6.0), 0.0, 0.0, 0.0);
+					PrevEndGrip.Margin = new Thickness(Math.Max(0.0, xEnd - 4.0), 0.0, 0.0, 0.0);
+				}
+			}
+			double X(double t)
+			{
+				return 6.0 + Math.Clamp(t, 0.0, span) * pps;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#137", ex);
+		}
+	}
+
+	private async void EnsureTimelineThumbsAsync(string path)
+	{
+		try
+		{
+			if (PrevThumbs == null || string.IsNullOrEmpty(path) || !File.Exists(path))
+			{
+				return;
+			}
+			int token = ++_tlThumbToken;
+			string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ALHPro", "tlthumb", TimelineThumbKey(path));
+			string[] array = (Directory.Exists(dir) ? Directory.GetFiles(dir, "t*.jpg").OrderBy<string, string>((string f) => f, StringComparer.Ordinal).ToArray() : Array.Empty<string>());
+			if (array.Length < TimelineThumbCount)
+			{
+				double effDuration = _effDuration;
+				if (effDuration <= 0.2)
+				{
+					return;
+				}
+				Directory.CreateDirectory(dir);
+				string[] array2 = array;
+				foreach (string path2 in array2)
+				{
+					try
+					{
+						File.Delete(path2);
+					}
+					catch (Exception ex)
+					{
+						QuietWarn("VideoView.xaml.cs#thumbClean", ex);
+					}
+				}
+				if (effDuration <= 20.0)
+				{
+					double num = Math.Max(0.01, TimelineThumbCount / effDuration);
+					string value = System.IO.Path.Combine(dir, "t%02d.jpg");
+					string args = $"-y -loglevel error -i \"{path}\" -vf \"fps={num.ToString("0.####", CultureInfo.InvariantCulture)},scale=-2:64\" -frames:v {TimelineThumbCount} -q:v 5 \"{value}\"";
+					await RunFfmpegQuietAsync(args, 12000);
+				}
+				else
+				{
+					// 长视频（>20s）采用输入前 -ss 快速关键帧定位抽帧，避免全片解码导致预览卡死或超时
+					using SemaphoreSlim gate = new SemaphoreSlim(3, 3);
+					Task[] tasks = new Task[TimelineThumbCount];
+					double step = effDuration / TimelineThumbCount;
+					for (int idx = 0; idx < TimelineThumbCount; idx++)
+					{
+						int captureIdx = idx;
+						double tSec = Math.Clamp((captureIdx + 0.5) * step, 0.0, Math.Max(0.0, effDuration - 0.1));
+						string outFile = System.IO.Path.Combine(dir, $"t{captureIdx + 1:00}.jpg");
+						tasks[idx] = Task.Run(async delegate
+						{
+							if (token != _tlThumbToken)
+							{
+								return;
+							}
+							await gate.WaitAsync();
+							try
+							{
+								if (token != _tlThumbToken)
+								{
+									return;
+								}
+								string tStr = tSec.ToString("0.###", CultureInfo.InvariantCulture);
+								string seekArgs = $"-y -loglevel error -ss {tStr} -i \"{path}\" -frames:v 1 -vf \"scale=-2:64\" -q:v 6 \"{outFile}\"";
+								await RunFfmpegQuietAsync(seekArgs, 4000);
+							}
+							finally
+							{
+								gate.Release();
+							}
+						});
+					}
+					await Task.WhenAll(tasks);
+				}
+				array = (Directory.Exists(dir) ? Directory.GetFiles(dir, "t*.jpg").OrderBy<string, string>((string f) => f, StringComparer.Ordinal).ToArray() : Array.Empty<string>());
+			}
+			if (token == _tlThumbToken && array.Length != 0)
+			{
+				RenderTimelineThumbs(array);
+			}
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#thumbLoad", ex2);
+		}
+	}
+
+	private static string TimelineThumbKey(string path)
+	{
+		try
+		{
+			FileInfo fileInfo = new FileInfo(path);
+			string s = $"{fileInfo.FullName}|{fileInfo.Length}|{fileInfo.LastWriteTimeUtc.Ticks}";
+			return Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(s))).Substring(0, 16);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#thumbKey", ex);
+			return "unknown";
+		}
+	}
+
+	private void RenderTimelineThumbs(string[] files)
+	{
+		if (PrevThumbs == null)
+		{
+			return;
+		}
+		PrevThumbs.Children.Clear();
+		_tlThumbImgs.Clear();
+		foreach (string uriString in files)
+		{
+			BitmapImage bitmapImage = new BitmapImage();
+			try
+			{
+				bitmapImage.UriSource = new Uri(uriString);
+				bitmapImage.DecodePixelHeight = 68;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#thumbBmp", ex);
+			}
+			Image item = new Image
+			{
+				Source = bitmapImage,
+				Stretch = Stretch.UniformToFill,
+				Opacity = 0.82,
+				IsHitTestVisible = false
+			};
+			_tlThumbImgs.Add(item);
+			PrevThumbs.Children.Add(item);
+		}
+		LayoutThumbs();
+	}
+
+	private void LayoutThumbs()
+	{
+		try
+		{
+			if (PrevThumbs == null || PrevTimeline == null || _tlThumbImgs.Count == 0)
+			{
+				return;
+			}
+			double num = PrevTimeline.ActualWidth - 12.0;
+			if (!(num <= 20.0))
+			{
+				double num2 = num / (double)_tlThumbImgs.Count;
+				for (int i = 0; i < _tlThumbImgs.Count; i++)
+				{
+					Image image = _tlThumbImgs[i];
+					image.Width = num2 + 0.8;
+					image.Height = 34.0;
+					Canvas.SetLeft(image, 6.0 + (double)i * num2);
+					Canvas.SetTop(image, 0.0);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#thumbLayout", ex);
+		}
+	}
+
+	private void PrevTimeline_SizeChanged(object sender, SizeChangedEventArgs e)
+	{
+		BuildPrevTicks();
+		LayoutThumbs();
+		LayoutPrevTimeline();
+	}
+
+	private void PrevTimeline_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		if (PrevTimeline == null || _effTooShort)
+		{
+			return;
+		}
+		try
+		{
+			double x = e.GetCurrentPoint(PrevTimeline).Position.X;
+			double num = Math.Max(0.5, _effTimelineSpan);
+			double num2 = PrevTimeline.ActualWidth - 12.0;
+			if (!(num2 <= 4.0))
+			{
+				double num3 = num2 / num;
+				double xStart = 6.0 + _effStart * num3;
+				double xEnd = 6.0 + (_effStart + _effRealLen) * num3;
+				double clickSec = Math.Clamp((x - 6.0) / num3, 0.0, num);
+				// 把手热区控制在 ±10px（窄框时优先保留中间拖拽区），点击框内采用抓点偏移平滑整体拖拽
+				double gripZone = Math.Min(12.0, Math.Max(6.0, (xEnd - xStart) * 0.22));
+				if (Math.Abs(x - xEnd) <= gripZone)
+				{
+					_ptlDrag = 2;
+				}
+				else if (Math.Abs(x - xStart) <= gripZone)
+				{
+					_ptlDrag = 1;
+					_prevDragFixedEndSec = _effStart + _effRealLen;
+				}
+				else if (x > xStart && x < xEnd)
+				{
+					_ptlDrag = 3;
+					_prevDragGrabOffsetSec = clickSec - _effStart;
+				}
+				else
+				{
+					double centeredStart = Math.Clamp(clickSec - _effRealLen * 0.5, 0.0, Math.Max(0.0, num - _effRealLen));
+					SetEffStart(centeredStart, seek: true, scrubBoth: true);
+					_lastPrevScrubSeekAt = Environment.TickCount64;
+					_ptlDrag = 3;
+					_prevDragGrabOffsetSec = Math.Clamp(clickSec - _effStart, 0.0, _effRealLen);
+				}
+				PrevTimeline.CapturePointer(e.Pointer);
+				PrevTimeline.Focus(FocusState.Pointer);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#139", ex);
+		}
+	}
+
+	private void PrevTimeline_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (_ptlDrag == 0)
+		{
+			return;
+		}
+		try
+		{
+			double x = e.GetCurrentPoint(PrevTimeline).Position.X;
+			double num = Math.Max(0.5, _effTimelineSpan);
+			double num2 = PrevTimeline.ActualWidth - 12.0;
+			if (!(num2 <= 4.0))
+			{
+				double sec = Math.Clamp((x - 6.0) / (num2 / num), 0.0, num);
+				long now = Environment.TickCount64;
+				bool allowSeek = now - _lastPrevScrubSeekAt >= 120;
+				if (_ptlDrag == 1)
+				{
+					// 拖左把手时锚定右边界，实时微调段长（夹紧在 2~15 秒）
+					double maxStart = Math.Max(0.0, _prevDragFixedEndSec - 2.0);
+					double minStart = Math.Max(0.0, _prevDragFixedEndSec - 15.0);
+					double newStart = Math.Clamp(sec, minStart, maxStart);
+					double newLen = Math.Round(Math.Clamp(_prevDragFixedEndSec - newStart, 2.0, 15.0) * 10.0) / 10.0;
+					_effLen = newLen;
+					SetEffStart(newStart, seek: allowSeek, scrubBoth: true);
+					if (allowSeek)
+					{
+						_lastPrevScrubSeekAt = now;
+					}
+				}
+				else if (_ptlDrag == 3)
+				{
+					double newStart = sec - _prevDragGrabOffsetSec;
+					SetEffStart(newStart, seek: allowSeek, scrubBoth: true);
+					if (allowSeek)
+					{
+						_lastPrevScrubSeekAt = now;
+					}
+				}
+				else
+				{
+					SetEffLen(Math.Round(Math.Max(2.0, sec - _effStart) * 10.0) / 10.0);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#140", ex);
+		}
+	}
+
+	private void PrevTimeline_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		if (_ptlDrag == 1 || _ptlDrag == 3)
+		{
+			SeekSourceTo(_effStart, force: true, alsoResult: true);
+		}
+		else if (_ptlDrag == 2 && UseSelectedRangeBar)
+		{
+			RefreshCompareBar();
+		}
+		_ptlDrag = 0;
+		try
+		{
+			PrevTimeline?.ReleasePointerCapture(e.Pointer);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#141", ex);
+		}
+	}
+
+	private void SetEffLen(double seconds)
+	{
+		_effLen = seconds;
+		ClampEffRange();
+		if (_effHasResult && !_effBusy)
+		{
+			_effDirty = true;
+		}
+		UpdatePreviewDeck();
+		if (UseSelectedRangeBar)
+		{
+			RefreshCompareBar();
+		}
+	}
+
+	private void SeekSourceTo(double seconds, bool force, bool alsoResult = false)
+	{
+		try
+		{
+			MediaPlayer mediaPlayer = (_compareMode ? PreviewPlayer : (_srcPlayer ?? PreviewPlayer))?.MediaPlayer;
+			if (mediaPlayer != null)
+			{
+				mediaPlayer.Pause();
+				if (force)
+				{
+					ApplySeekNow(mediaPlayer, seconds, verify: true);
+				}
+				else
+				{
+					RequestSeek(mediaPlayer, seconds, verify: true);
+				}
+			}
+			if (!alsoResult || !_effHasResult || string.IsNullOrEmpty(_effOutPath))
+			{
+				return;
+			}
+			MediaPlayer mediaPlayer2 = (_compareMode ? EffectPlayer : _resPlayer)?.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = mediaPlayer2?.PlaybackSession;
+			if (!(mediaPlayer2 != null) || !(mediaPlaybackSession != null) || _cmpSingle)
+			{
+				return;
+			}
+			mediaPlayer2.Pause();
+			double seconds2 = Math.Clamp(seconds - _effStart, 0.0, Math.Max(0.0, _effRealLen));
+			if (force)
+			{
+				ApplySeekNow(mediaPlayer2, seconds2, verify: false);
+			}
+			else
+			{
+				RequestSeek(mediaPlayer2, seconds2, verify: false);
+			}
+			if (!_maskSplitActive)
+			{
+				return;
+			}
+			MediaPlayer mediaPlayer3 = PreviewPlayer?.MediaPlayer;
+			if (mediaPlayer3 != null && (object)mediaPlayer3 != mediaPlayer2)
+			{
+				mediaPlayer3.Pause();
+				if (force)
+				{
+					ApplySeekNow(mediaPlayer3, seconds2, verify: false);
+				}
+				else
+				{
+					RequestSeek(mediaPlayer3, seconds2, verify: false);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#125", ex);
+		}
+	}
+
+	private bool EnforceSegmentBounds(MediaPlayer? mp, MediaPlaybackSession? se, double pos, bool sourceAxis)
+	{
+		if (mp == null || se == null || _trimMode)
+		{
+			return false;
+		}
+		if (se.PlaybackState != MediaPlaybackState.Playing)
+		{
+			return false;
+		}
+		double num = ((_effRealLen > 0.05) ? _effRealLen : 0.0);
+		if (num <= 0.0)
+		{
+			return false;
+		}
+		double segStart = sourceAxis ? _effStart : 0;
+		double segEnd = segStart + num;
+		long now = Environment.TickCount64;
+		if (pos < segStart - 0.35)
+		{
+			if (now - _origSegLastWrapAt >= 500)
+			{
+				_origSegLastWrapAt = now;
+				try
+				{
+					se.Position = TimeSpan.FromSeconds(segStart);
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#segLoopA", ex);
+				}
+			}
+			return true;
+		}
+		if (pos < segEnd - 0.05)
+		{
+			return false;
+		}
+		if (_loopSeg)
+		{
+			if (now - _origSegLastWrapAt >= 700)
+			{
+				_origSegLastWrapAt = now;
+				try
+				{
+					se.Position = TimeSpan.FromSeconds(segStart);
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#segLoopB", ex2);
+				}
+			}
+			return true;
+		}
+		mp.Pause();
+		OnUiThread(delegate
+		{
+			SetCmpPlayGlyph(playing: false);
+		});
+		return true;
+	}
+
+	private void LoopSeg_Click(object sender, RoutedEventArgs e)
+	{
+		_loopSeg = LoopSegBtn?.IsChecked == true;
+		// 【2026-11-23 自检修复】双视口由同步时钟统一驱动回卷，禁止独立 IsLoopingEnabled 抢跑导致频闪
+		try
+		{
+			if (BothPlayerR?.MediaPlayer != null)
+			{
+				BothPlayerR.MediaPlayer.IsLoopingEnabled = _loopSeg;
+			}
+			if (BothPlayerL?.MediaPlayer != null)
+			{
+				BothPlayerL.MediaPlayer.IsLoopingEnabled = _loopSeg;
+			}
+			if (CmpPlayerBottom?.MediaPlayer != null)
+			{
+				CmpPlayerBottom.MediaPlayer.IsLoopingEnabled = _loopSeg;
+			}
+			// 【2026-12-04 · 阶段6】单 owner：上面三行保留契约接线语义，但原生循环立即关闭。
+			// 否则左栏/底栏先原生回绕，lNativeWrapped / bottomNativeWrapped 分支会绕过等待逻辑，
+			// 右栏/顶栏被提前 0.1~0.5s 归零（10:21 复核 76 轮里 46 轮）。
+			if (BothPlayerL?.MediaPlayer != null) BothPlayerL.MediaPlayer.IsLoopingEnabled = false;
+			if (BothPlayerR?.MediaPlayer != null) BothPlayerR.MediaPlayer.IsLoopingEnabled = false;
+			if (CmpPlayerBottom?.MediaPlayer != null) CmpPlayerBottom.MediaPlayer.IsLoopingEnabled = false;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#loopSegApply", ex);
+		}
+		Log(_loopSeg ? "预览:段尾自动循环 开" : "预览:段尾自动循环 关");
+	}
+
+
+	// 【2026-11-19 用户:「色调通透 体检一下都是没有用的 删掉」】
+	// 原 HealthBtn_Click 在这里:调 VideoService.ProbeClipHealthAsync 数帧率/黑场/静止段/重复帧,
+	// 把 ClipHealthReport.Summary + Findings 写进 HealthText。「体检一下」按钮与结果文字已从
+	// VideoView.xaml 移除 ⇒ 这个只有它调用的处理器一并删除(ProbeClipHealthAsync 见另处清理)。
+	private void RequestSeek(MediaPlayer? mp, double seconds, bool verify)
+	{
+		if (!(mp == null) && !(seconds < 0.0))
+		{
+			SubmitSeek(mp, seconds, verify, immediate: false);
+		}
+	}
+
+	private void SubmitSeek(MediaPlayer mp, double seconds, bool verify, bool immediate)
+	{
+		if (!IsActivePreviewPlayer(mp))
+		{
+			try { _seeks.Clear(mp); } catch { }
+			return;
+		}
+		double beforePos = -1.0;
+		try
+		{
+			beforePos = mp.PlaybackSession.Position.TotalSeconds;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#126", ex);
+		}
+		if (_seeks.Request(mp, seconds, verify, Environment.TickCount64, beforePos, immediate) == SeekCoalescer.Decision.ApplyNow)
+		{
+			DoApplySeek(mp, seconds, verify);
+		}
+		else
+		{
+			StartSeekTimer();
+		}
+	}
+
+	private void DoApplySeek(MediaPlayer mp, double seconds, bool verify)
+	{
+		// 【P2-2】入队前与 Low 回调真正执行时都校验目标播放器仍是当前活跃实例，避免对已摘下/释放的旧播放器 seek。
+		if (!IsActivePreviewPlayer(mp))
+		{
+			try { _seeks.Clear(mp); } catch { }
+			return;
+		}
+		double 目标 = Math.Max(0.0, seconds);
+		// 【2026-11-24】真正的 Position= 不在输入回调里直接做,投到 Low 优先级队列。
+		// 用户拖进度条时 ValueChanged 会连发几十次,每次 Position= 都要在 UI 线程同步等
+		// 解码器 flush(100~300ms)—— 于是指针按住不动都会"卡"，松手后才一个个补上。
+		// 降到 Low 之后,输入、布局、渲染优先级都比它高,拖动过程永远是顺的。
+		// 注意:双视口同步由下方常驻双流 + 滞回 PLL 追平处理(不再使用刻度器强制 seek)。
+		if (!base.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, delegate
+		{
+			if (!IsActivePreviewPlayer(mp))
+			{
+				try { _seeks.Clear(mp); } catch { }
+				return;
+			}
+			ApplySeekOnUi(mp, 目标, verify);
+		}))
+		{
+			if (IsActivePreviewPlayer(mp))
+			{
+				ApplySeekOnUi(mp, 目标, verify);
+			}
+			else
+			{
+				try { _seeks.Clear(mp); } catch { }
+			}
+		}
+	}
+
+	private void ApplySeekOnUi(MediaPlayer mp, double seconds, bool verify)
+	{
+		try
+		{
+			if (!IsActivePreviewPlayer(mp))
+			{
+				try { _seeks.Clear(mp); } catch { }
+				return;
+			}
+			_seekDoCount++;
+			mp.PlaybackSession.Position = TimeSpan.FromSeconds(Math.Max(0.0, seconds));
+			if (verify)
+			{
+				VerifySeekOnceAsync(mp, seconds);
+			}
+			OnUiThread(RefreshCompareBar);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#127", ex);
+		}
+	}
+
+	private void FlushPendingSeeks()
+	{
+		try
+		{
+			List<SeekCoalescer.Want> list = new List<SeekCoalescer.Want>(8);
+			do
+			{
+				SeekCoalescer.Want? want;
+				SeekCoalescer.Want? want2 = (want = _seeks.TakeAnyWant());
+				if (!want2.HasValue)
+				{
+					break;
+				}
+				list.Add(want.Value);
+			}
+			while (list.Count < 8);
+			foreach (SeekCoalescer.Want item in list)
+			{
+				if (item.Key is MediaPlayer mp)
+				{
+					SubmitSeek(mp, item.Seconds, item.Verify, immediate: true);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#128", ex);
+		}
+	}
+
+	private void StartSeekTimer()
+	{
+		try
+		{
+			if ((object)_seekTimer == null)
+			{
+				_seekTimer = base.DispatcherQueue.CreateTimer();
+			}
+			_seekTimer.Interval = TimeSpan.FromMilliseconds(110.0);
+			_seekTimer.IsRepeating = false;
+			_seekTimer.Tick -= SeekTimer_Tick;
+			_seekTimer.Tick += SeekTimer_Tick;
+			_seekTimer.Stop();
+			_seekTimer.Start();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#129", ex);
+		}
+	}
+
+	private void NoteSeekMaybeLanded(MediaPlayer? mp, double pos)
+	{
+		if (!(mp == null))
+		{
+			if (!IsActivePreviewPlayer(mp))
+			{
+				try { _seeks.Clear(mp); } catch { }
+				return;
+			}
+			SeekCoalescer.LandResult landResult = _seeks.NotePosition(mp, pos, Environment.TickCount64);
+			if (landResult.Landed && landResult.FirstReport)
+			{
+				LogPerf($"定位到 {landResult.Target:0.##}s", landResult.ElapsedMs);
+			}
+			if (landResult.HasPending)
+			{
+				FlushPendingSeeks();
+			}
+		}
+	}
+
+	private void SeekTimer_Tick(object? sender, object e)
+	{
+		try
+		{
+			_seekTimer?.Stop();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#130", ex);
+		}
+		FlushPendingSeeks();
+	}
+
+	private void PlayWatchBegin(string tag)
+	{
+		_playTag = tag;
+		_playT0 = Environment.TickCount64;
+		_playT1 = 0L;
+		_playT2 = 0L;
+		_playWatch = true;
+		PlayWatchArmFirstFrame();
+	}
+
+	private void PlayWatchArmFirstFrame()
+	{
+		PlayWatchDisarmFirstFrame();
+		_frameLogged = false;
+		_frameWatchDeadline = _playT0 + 5000;
+		for (int i = 0; i < 4; i++)
+		{
+			_framePos0[i] = -1.0;
+			try
+			{
+				_framePos0[i] = FrameWatchSession(i)?.Position.TotalSeconds ?? (-1.0);
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#131", ex);
+			}
+		}
+		try
+		{
+			_frameTick = delegate
+			{
+				try
+				{
+					long tickCount = Environment.TickCount64;
+					if (tickCount > _frameWatchDeadline || _frameLogged)
+					{
+						PlayWatchDisarmFirstFrame();
+					}
+					else
+					{
+						for (int j = 0; j < 4; j++)
+						{
+							double num;
+							try
+							{
+								num = FrameWatchSession(j)?.Position.TotalSeconds ?? (-1.0);
+							}
+							catch
+							{
+								continue;
+							}
+							if (!(num < 0.0) && !(_framePos0[j] < 0.0) && num > _framePos0[j] + 0.001)
+							{
+								_frameLogged = true;
+								AppLogger.Info($"[性能] {_playTag}:④点下去→位置开始前进 {tickCount - _playT0} ms(第 {j + 1} 条播放器;" + "这个分辨率是 ~16ms —— ③ 那条受 PositionChanged 200~250ms 节拍限制,只能当地板看)");
+								PlayWatchDisarmFirstFrame();
+								break;
+							}
+						}
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#132", ex2);
+				}
+			};
+			CompositionTarget.Rendering += _frameTick;
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#133", ex3);
+		}
+	}
+
+	private MediaPlaybackSession? FrameWatchSession(int i)
+	{
+		return ((MediaPlayer)(i switch
+		{
+			0 => EffectPlayer?.MediaPlayer, 
+			1 => PreviewPlayer?.MediaPlayer, 
+			2 => CmpPlayerTop?.MediaPlayer, 
+			_ => CmpPlayerBottom?.MediaPlayer, 
+		}))?.PlaybackSession;
+	}
+
+	private void PlayWatchDisarmFirstFrame()
+	{
+		if (_frameTick != null)
+		{
+			try
+			{
+				CompositionTarget.Rendering -= _frameTick;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#134", ex);
+			}
+			_frameTick = null;
+		}
+	}
+
+	private void PlayWatchAfterApiCall()
+	{
+		if (_playWatch)
+		{
+			_playT1 = Environment.TickCount64;
+			long num = _playT1 - _playT0;
+			if (num > 30)
+			{
+				AppLogger.Info($"[性能] {_playTag}:①点下去→API 返回 {num} ms(素材 {_cmpLoadedW}×{_cmpLoadedH})");
+			}
+		}
+	}
+
+	private void PlayWatchStep(string what)
+	{
+		if (_playWatch)
+		{
+			long num = Environment.TickCount64 - _playT0;
+			if (num > 30)
+			{
+				AppLogger.Info($"[性能] {_playTag}:· 起播分步[{what}] 累计 {num} ms");
+			}
+		}
+	}
+
+	private string MpName(MediaPlayer? mp)
+	{
+		try
+		{
+			if (mp == null)
+			{
+				return "null";
+			}
+			if ((object)mp == EffectPlayer?.MediaPlayer)
+			{
+				return "EffectPlayer";
+			}
+			if ((object)mp == PreviewPlayer?.MediaPlayer)
+			{
+				return "PreviewPlayer";
+			}
+			if ((object)mp == CmpPlayerTop?.MediaPlayer)
+			{
+				return "CmpPlayerTop";
+			}
+			if ((object)mp == CmpPlayerBottom?.MediaPlayer)
+			{
+				return "CmpPlayerBottom";
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#135", ex);
+		}
+		return "?";
+	}
+
+	private void PlayWatchStateChanged()
+	{
+		if (_playWatch && _playT1 != 0L)
+		{
+			_playT2 = Environment.TickCount64;
+			long num = _playT2 - _playT1;
+			if (num > 30)
+			{
+				AppLogger.Info($"[性能] {_playTag}:②API 返回→状态变 {num} ms(共 {_playT2 - _playT0} ms,素材 {_cmpLoadedW}×{_cmpLoadedH})");
+			}
+		}
+	}
+
+	private void PlayWatchPositionMoved()
+	{
+		if (_playWatch && _playT2 != 0L)
+		{
+			_playWatch = false;
+			long num = Environment.TickCount64 - _playT2;
+			if (num > 30)
+			{
+				AppLogger.Info($"[性能] {_playTag}:③状态变→画面开始走 {num} ms(点下去到出画面共 {Environment.TickCount64 - _playT0} ms)");
+			}
+		}
+	}
+
+	private void ApplySeekNow(MediaPlayer mp, double seconds, bool verify)
+	{
+		if (!(mp == null) && !(seconds < 0.0))
+		{
+			SubmitSeek(mp, seconds, verify, immediate: true);
+		}
+	}
+
+	private static void LogPerf(string what, long ms)
+	{
+		if (ms > 400)
+		{
+			AppLogger.Info($"[性能] {what} 落地耗时 {ms} ms");
+		}
+	}
+
+	private static async Task VerifySeekOnceAsync(MediaPlayer mp, double target)
+	{
+		try
+		{
+			await Task.Delay(180).ConfigureAwait(continueOnCapturedContext: false);
+			MediaPlaybackSession playbackSession = mp.PlaybackSession;
+			if (Math.Abs(playbackSession.Position.TotalSeconds - Math.Max(0.0, target)) > 0.15)
+			{
+				playbackSession.Position = TimeSpan.FromSeconds(Math.Max(0.0, target));
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#136", ex);
+		}
+	}
+
+	private void UpdatePreviewDeck()
+	{
+		if (EffectRunBtn != null)
+		{
+			string text = ((_effDuration > 0.1) ? $"预览 {EffTime(_effStart)} ~ {EffTime(_effStart + _effRealLen)} · 共 {_effRealLen:0.#} 秒" : $"预览 {EffTime(_effStart)} 起 {_effRealLen:0.#} 秒");
+			// 【阶段5 · 2026-12-03】判定按契约保留（PreviewPageContractTests 逐字钉住），
+			// 但用户已要求不再显示「素材只有…这一段就是整段」⇒ 只用于不可见的无障碍名称，不进可见文案。
+			bool isWholeClip = _effDuration > 0.1 && _effDuration < 15.5 && _effRealLen >= _effDuration - 0.05;
+			if (EffectRangeText != null)
+			{
+				EffectRangeText.Text = text;
+				Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(EffectRangeText, isWholeClip ? "整段素材范围" : "选段范围");
+			}
+			LayoutPrevTimeline();
+			EffectRunBtn.Content = (_effHasResult ? "重新生成" : "生成预览");
+			EffectRunBtn.IsEnabled = CanRunPreview;
+			if (SavePreviewBtn != null)
+			{
+				SavePreviewBtn.IsEnabled = _effHasResult && !_effBusy && !string.IsNullOrEmpty(_effOutPath);
+			}
+			if (EffectDirtyHint != null)
+			{
+				EffectDirtyHint.Visibility = ((!_effDirty || !_effHasResult || _effBusy) ? Visibility.Collapsed : Visibility.Visible);
+			}
+		}
+	}
+
+	private static async Task RunFfmpegQuietAsync(string args, int timeoutMs)
+	{
+		_ = 1;
+		try
+		{
+			ProcessStartInfo startInfo = new ProcessStartInfo(VideoService.FfmpegPath, args)
+			{
+				CreateNoWindow = true,
+				UseShellExecute = false,
+				RedirectStandardError = true,
+				RedirectStandardOutput = true
+			};
+			using Process p = Process.Start(startInfo);
+			if (p == null)
+			{
+				return;
+			}
+			Task wait = p.WaitForExitAsync();
+			if (await Task.WhenAny(wait, Task.Delay(timeoutMs)) != wait)
+			{
+				try
+				{
+					p.Kill(entireProcessTree: true);
+					return;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#thumbKill", ex);
+					return;
+				}
+			}
+			await wait;
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#thumbFfmpeg", ex2);
+		}
+	}
+
+	private static void BuildTicksInto(Canvas canvas, double width, double span)
+	{
+		try
+		{
+			if (canvas == null)
+			{
+				return;
+			}
+			canvas.Children.Clear();
+			double num = width - 12.0;
+			if (!(num <= 40.0))
+			{
+				span = Math.Max(0.5, span);
+				double num2 = new double[14]
+				{
+					0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
+					600.0, 900.0, 1800.0, 3600.0
+				}.FirstOrDefault((double s) => span / s <= 8.0, 3600.0);
+				for (double num3 = 0.0; num3 <= span + 0.001; num3 += num2)
+				{
+					TextBlock textBlock = new TextBlock
+					{
+						Text = EffTime(num3),
+						FontSize = 10.0,
+						Opacity = 0.5
+					};
+					Canvas.SetLeft(textBlock, 6.0 + num3 / span * num - 14.0);
+					Canvas.SetTop(textBlock, 0.0);
+					canvas.Children.Add(textBlock);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#138", ex);
+		}
+	}
+
+	private void BuildPrevTicks()
+	{
+		if (PrevTicks != null && PrevTimeline != null)
+		{
+			BuildTicksInto(PrevTicks, PrevTimeline.ActualWidth, _effTimelineSpan);
+		}
+	}
+
+	private static string EffTime(double s)
+	{
+		return TimeSpan.FromSeconds(Math.Max(0.0, s)).ToString("mm\\:ss\\.f");
+	}
+
+	private void PreviewViewRadios_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	{
+		if (!_viewSyncing)
+		{
+			if (PreviewViewRadios != null && PreviewViewRadios.SelectedIndex >= 0)
+			{
+				_previewViewMode = Math.Clamp(PreviewViewRadios.SelectedIndex, 0, 3);
+			}
+			ApplyPreviewView();
+			if (_keepZoomOnce)
+			{
+				_keepZoomOnce = false;
+			}
+			else
+			{
+				ResetZoomForNewContent();
+			}
+		}
+	}
+
+
+	private static string FormatFriendlyPendingStage(string? raw)
+	{
+		if (string.IsNullOrWhiteSpace(raw))
+		{
+			return "处理中";
+		}
+		string s = raw.Trim();
+		// 过滤冗长的内部技术调试文案，只给用户呈现简洁明确的阶段说明
+		if (s.Contains("智能检测", StringComparison.Ordinal) || s.Contains("去重", StringComparison.Ordinal) || s.Contains("重复帧", StringComparison.Ordinal))
+		{
+			return "去重分析中";
+		}
+		if (s.Contains("转场", StringComparison.Ordinal))
+		{
+			return "转场检测中";
+		}
+		if (s.Contains("对齐原片", StringComparison.Ordinal))
+		{
+			return "对齐原片时间轴";
+		}
+		if (s.Contains("编码", StringComparison.Ordinal) || s.Contains("封装", StringComparison.Ordinal) || s.Contains("合并", StringComparison.Ordinal))
+		{
+			return "视频编码封装中";
+		}
+		if (s.Contains("拆帧", StringComparison.Ordinal) || s.Contains("解帧", StringComparison.Ordinal))
+		{
+			return "正在解析视频帧";
+		}
+		if (s.Contains("层批", StringComparison.Ordinal) || s.Contains("补帧", StringComparison.Ordinal))
+		{
+			return "AI 补帧处理中";
+		}
+		if (s.Contains("批大小", StringComparison.Ordinal) || s.Contains("批按段切", StringComparison.Ordinal) || s.Contains("批按块切", StringComparison.Ordinal) || s.Contains("临时盘", StringComparison.Ordinal))
+		{
+			return "正在准备渲染管线";
+		}
+		// 去掉括号内的冗余补充信息，并限制长度防止挤压
+		string clean = Regex.Replace(s, "[（(][^）)]*[）)]", "").Trim();
+		if (clean.Length > 24)
+		{
+			clean = clean.Substring(0, 23) + "…";
+		}
+		return string.IsNullOrEmpty(clean) ? "处理中" : clean;
+	}
+
+	/// <summary>
+	/// 同步右侧/居中「尚未生成对比预览」卡片状态：处理中实时显示百分比进度条与阶段说明，空闲时显示一键生成入口。
+	/// </summary>
+	private void SetEffectProgress(int pct)
+	{
+		try
+		{
+			double v = Math.Clamp(pct, 0.0, 100.0);
+			if (EffectProgress != null) EffectProgress.Value = v;
+			if (PendingProgressBar != null) PendingProgressBar.Value = v;
+			string text = $"{Math.Round(v):0}%";
+			if (PendingProgressText != null) PendingProgressText.Text = text;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#setEffectProgress", ex);
+		}
+	}
+
+	private void UpdatePendingCardState(bool busy, double? pct = null, string? stage = null)
+	{
+		try
+		{
+			if (PendingRing != null)
+			{
+				PendingRing.IsActive = busy;
+				PendingRing.Visibility = (busy ? Visibility.Visible : Visibility.Collapsed);
+			}
+			if (PendingIcon != null)
+			{
+				PendingIcon.Visibility = (busy ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (PendingTitleText != null)
+			{
+				PendingTitleText.Text = (busy ? "正在生成对比预览" : "尚未生成对比预览");
+			}
+			if (PendingSubText != null)
+			{
+				PendingSubText.Visibility = (busy ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (PendingProgressPanel != null)
+			{
+				PendingProgressPanel.Visibility = (busy ? Visibility.Visible : Visibility.Collapsed);
+			}
+			if (PendingQuickRunBtn != null)
+			{
+				PendingQuickRunBtn.Visibility = (busy ? Visibility.Collapsed : Visibility.Visible);
+				// 【P2-4】与主「生成预览」按钮共用同一时长/忙碌守卫，短素材卡片按钮不再可绕过。
+				PendingQuickRunBtn.IsEnabled = !busy && CanRunPreview;
+			}
+			if (busy)
+			{
+				double clamped = Math.Clamp(pct ?? (EffectProgress?.Value ?? 0.0), 0.0, 100.0);
+				if (PendingProgressBar != null)
+				{
+					PendingProgressBar.Value = clamped;
+				}
+				if (PendingProgressText != null)
+				{
+					PendingProgressText.Text = $"{Math.Round(clamped):0}%";
+				}
+				if (PendingStageText != null && !string.IsNullOrWhiteSpace(stage))
+				{
+					PendingStageText.Text = FormatFriendlyPendingStage(stage);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#pendingCard", ex);
+		}
+	}
+
+	/// <summary>
+	/// 未生成成片时的「左右」视图：让右半暗幕+引导卡与可拖动分割线/圆点握把 0 误差联动，
+	/// 并同步更新原片 PreviewPlayerHost.Clip 贴合蓝线，彻底消除滑条拖动后的黑缝。
+	/// </summary>
+	private void SyncPendingSplitColumn()
+	{
+		try
+		{
+			bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
+			if (_trimMode || hasResult || _previewViewMode != 3 || PendingSpacerCol == null)
+			{
+				return;
+			}
+			double aw = PlayerArea?.ActualWidth ?? 0.0;
+			if (aw <= 40.0)
+			{
+				PendingSpacerCol.Width = new GridLength(1.0, GridUnitType.Star);
+				if (PendingRightCol != null) PendingRightCol.Width = new GridLength(1.0, GridUnitType.Star);
+				return;
+			}
+			double ratio = Math.Clamp(_compareSplit, 0.05, 0.95);
+			double screenX = Math.Round(aw * ratio);
+			PendingSpacerCol.Width = new GridLength(screenX);
+			if (PendingRightCol != null)
+			{
+				PendingRightCol.Width = new GridLength(1.0, GridUnitType.Star);
+			}
+			if (PreviewPlayerHost != null)
+			{
+				PreviewPlayerHost.ClearValue(FrameworkElement.WidthProperty);
+				PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+				var (paneW, paneH) = ContentSize();
+				if (paneW > 8.0 && paneH > 8.0)
+				{
+					double z = Math.Max(1.0, ZoomScroll?.ZoomFactor ?? _zoomZ);
+					double offX = ((z > 1.001) ? (ZoomScroll?.HorizontalOffset ?? _panX) : 0.0);
+					double clipX = Math.Clamp((offX + screenX) / z, 1.0, paneW);
+					if ((object)_playerClip == null)
+					{
+						_playerClip = new RectangleGeometry();
+					}
+					_playerClip.Rect = new Rect(0.0, 0.0, clipX, Math.Round(paneH));
+					PreviewPlayerHost.Clip = _playerClip;
+					_baseClipPrev = _playerClip.Rect;
+				}
+			}
+			PlaceSplitter(screenX);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#pendingSplitCol", ex);
+		}
+	}
+
+	/// <summary>
+	/// 切换视图前捕获当前正在播放的相对秒数（0.._effRealLen）与播放态，确保切到任何视角都无缝接力、不倒退回 0 秒。
+	/// </summary>
+	private void CaptureCurrentPreviewPosition(int prevMode, bool hasResult, out double relSec, out bool isPlaying)
+	{
+		relSec = 0.0;
+		isPlaying = true;
+		try
+		{
+			if (!hasResult || prevMode < 0)
+			{
+				return;
+			}
+			double span = Math.Max(0.2, _effRealLen);
+			if (prevMode == 2 && _bothMode)
+			{
+				isPlaying = _bothUserPlaying;
+				MediaPlaybackSession? sr = BothPlayerR?.MediaPlayer?.PlaybackSession;
+				MediaPlaybackSession? sl = BothPlayerL?.MediaPlayer?.PlaybackSession;
+				double pos = (sr != null && sr.NaturalDuration.TotalSeconds > 0.05)
+					? sr.Position.TotalSeconds
+					: Math.Max(0.0, (sl?.Position.TotalSeconds ?? EffectiveOrigStart) - EffectiveOrigStart);
+				relSec = Math.Clamp(pos, 0.0, Math.Max(0.0, span - 0.02));
+				return;
+			}
+			if (_instantPairActive || prevMode == 3)
+			{
+				MediaPlaybackSession? se = EffectPlayer?.MediaPlayer?.PlaybackSession;
+				MediaPlaybackSession? sp = PreviewPlayer?.MediaPlayer?.PlaybackSession;
+				if (se != null && se.NaturalDuration.TotalSeconds > 0.05)
+				{
+					relSec = Math.Clamp(se.Position.TotalSeconds, 0.0, Math.Max(0.0, span - 0.02));
+					isPlaying = se.PlaybackState == MediaPlaybackState.Playing || _cmpUserPlaying;
+					return;
+				}
+				if (sp != null && sp.NaturalDuration.TotalSeconds > 0.05)
+				{
+					relSec = Math.Clamp(sp.Position.TotalSeconds - EffectiveOrigStart, 0.0, Math.Max(0.0, span - 0.02));
+					isPlaying = sp.PlaybackState == MediaPlaybackState.Playing || _cmpUserPlaying;
+					return;
+				}
+			}
+			MediaPlaybackSession? active = ActiveBarSession();
+			if (active != null && active.NaturalDuration.TotalSeconds > 0.05)
+			{
+				double raw = active.Position.TotalSeconds;
+				relSec = Math.Clamp((prevMode == 0 && !HasAlignedOrigClip) ? (raw - _effStart) : raw, 0.0, Math.Max(0.0, span - 0.02));
+				isPlaying = active.PlaybackState == MediaPlaybackState.Playing;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#capturePos", ex);
+		}
+	}
+
+	private void SyncInstantPairPositionAndState(double relSec, bool play)
+	{
+		try
+		{
+			double span = Math.Max(0.2, _effRealLen);
+			double clampedRel = Math.Clamp(relSec, 0.0, Math.Max(0.0, span - 0.02));
+			double origTarget = EffectiveOrigStart + clampedRel;
+			MediaPlayer? mpOrig = PreviewPlayer?.MediaPlayer;
+			MediaPlayer? mpEff = EffectPlayer?.MediaPlayer;
+			if (mpOrig != null)
+			{
+				mpOrig.IsLoopingEnabled = false;
+				mpOrig.Position = TimeSpan.FromSeconds(origTarget);
+				if (play) mpOrig.Play(); else mpOrig.Pause();
+			}
+			if (mpEff != null)
+			{
+				mpEff.IsLoopingEnabled = false;
+				mpEff.Position = TimeSpan.FromSeconds(clampedRel);
+				if (play) mpEff.Play(); else mpEff.Pause();
+			}
+			_cmpUserPlaying = play;
+			SetCmpPlayGlyph(play);
+			_cmpSeekSync = true;
+			try
+			{
+				if (CmpSeek != null)
+				{
+					CmpSeek.Value = Math.Clamp(clampedRel / span * 100.0, 0.0, 100.0);
+				}
+				if (CmpTime != null)
+				{
+					CmpTime.Text = EffTime(clampedRel) + " / " + EffTime(span);
+				}
+			}
+			finally
+			{
+				_cmpSeekSync = false;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#syncInstantPair", ex);
+		}
+	}
+
+	private void ApplyPreviewView()
+	{
+		try
+		{
+			if (_trimMode)
+			{
+				return;
+			}
+			// 【P1-1 防御】任何入口下只要旧结果不属于当前素材（_effForPath 为空或不匹配），先强制清理再按无结果态渲染。
+			if ((_effHasResult || !string.IsNullOrEmpty(_effOutPath))
+				&& (string.IsNullOrEmpty(_effForPath) || _previewItem == null
+					|| !string.Equals(_effForPath, _previewItem.Path, StringComparison.OrdinalIgnoreCase)))
+			{
+				AppLogger.Warn($"[预览] 结果归属不匹配，强制清理旧预览: resultFor={_effForPath ?? "(null)"} · current={_previewItem?.Path ?? "(null)"}");
+				CleanupEffectResult();
+			}
+			// 【P1-2 防御】预览层不可见或页面未加载时，绝不启动 ApplyBothMode/ApplySplitMode 或任何播放器 Play()。
+			if (!IsPreviewOverlayActive)
+			{
+				AppLogger.Info("[预览] 预览页不可见或页面未加载，跳过 ApplyPreviewView");
+				return;
+			}
+			try
+			{
+				string text = Environment.GetEnvironmentVariable("ALH_TEST_SPLIT");
+				if (string.IsNullOrWhiteSpace(text))
+				{
+					string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "alh_test_split.txt");
+					if (File.Exists(path))
+					{
+						text = File.ReadAllText(path).Trim();
+						try
+						{
+							File.Delete(path);
+						}
+						catch (Exception ex)
+						{
+							QuietWarn("VideoView.xaml.cs#143", ex);
+						}
+						_seamFromFileUsed = true;
+					}
+				}
+				if (!string.IsNullOrWhiteSpace(text) && (!_seamFromFileUsed || !_seamAppliedOnce) && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var result))
+				{
+					_compareSplit = Math.Clamp(result, 0.05, 0.95);
+					_seamAppliedOnce = true;
+					AppLogger.Info($"[测试缝] 分割比例设为 {_compareSplit:0.###}(一次性;此后用户拖动不再被覆盖)");
+				}
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#144", ex2);
+			}
+			int num = Math.Clamp(_previewViewMode, 0, 3);
+			int lastViewMode = _lastViewMode;
+			bool flag = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
+			bool wasInstantPair = _instantPairActive;
+			if (flag && lastViewMode >= 0 && lastViewMode != num && !_effAutoPlay)
+			{
+				CaptureCurrentPreviewPosition(lastViewMode, flag, out double capRel, out bool capPlay);
+				_pendingResumeRelSec = capRel;
+				_pendingResumePlaying = capPlay;
+				_hasPendingResume = true;
+			}
+			else if (_effAutoPlay)
+			{
+				_pendingResumeRelSec = 0.0;
+				_pendingResumePlaying = true;
+				_hasPendingResume = false;
+			}
+			BindViewPlayers(num);
+			_viewGen++;
+			long viewGen = _viewGen;
+			bool flag2 = num == 3;
+			_zmWant = false;
+			_zmWantPath = _cmpClipPath;
+			_compareMode = num == 2 || num == 3;
+			// 有成片时，原片(0)/效果(1)/左右(3)共用常驻同步双流，实现 0ms 图层瞬切、绝不卡住不倒退
+			bool useInstantPair = !_trimMode && flag && (num == 0 || num == 1 || num == 3);
+			_instantPairActive = useInstantPair;
+			bool seamlessInstantSwitch = useInstantPair && wasInstantPair && (lastViewMode == 0 || lastViewMode == 1 || lastViewMode == 3)
+				&& !string.IsNullOrEmpty(_previewLoadedPath) && string.Equals(_effLoadedPath, _effOutPath, StringComparison.OrdinalIgnoreCase);
+			UpdatePreviewLoadWarn();
+			string effectiveOrig = EffectiveOrigSourcePath;
+			_twoFileWant = flag2 && flag && !string.IsNullOrWhiteSpace(effectiveOrig) && !string.IsNullOrEmpty(_effOutPath);
+			_twoFileSrc = effectiveOrig;
+			_twoFileProc = _effOutPath;
+			try
+			{
+				AppLogger.Info($"[视图] 切到 {num}: 成片路径={_effOutPath ?? "(null)"} · 有成片={flag} · 瞬切双流={useInstantPair}(无缝={seamlessInstantSwitch}) · 对齐原片={HasAlignedOrigClip}");
+			}
+			catch
+			{
+			}
+			bool flag3 = false;
+			ApplyTimelineController(flag3 && _compareMode);
+			string text2 = ((!flag2) ? _cmpClipPath : (flag3 ? _cmpSegPath : _cmpSplitPath));
+			bool flag4 = ((!flag2) ? _cmpClipReady : (flag3 || _cmpSplitReady));
+			_cmpSingle = _compareMode && !_dividerDrag && flag4 && !string.IsNullOrEmpty(text2) && File.Exists(text2) && !flag3 && !_twoFileWant;
+			// 【2026-11-24 用户确认】只有「左右对比」需要拖这条线 —— 那条线就是左右两半的
+			// 分界。「两者同时」是两个各自完整的视口并排摆在左右(像两个人的画并排挂),
+			// 本来就各占一半、不需要调整比例,给它一条可拖的线纯属多余。
+			bool flag5 = _compareMode && flag2;
+			// 未生成成片时：「两者(2)」把原片缩成左半双屏并排样式；「左右(3)」保持整幅居中原片，右半由半透明暗幕+卡片覆盖
+			_origHalfLeft = (num == 2) && !flag;
+			ApplyOriginalHalfScale(_origHalfLeft);
+			SyncPreviewSegmentedUi(num);
+			if (EffectPlayerHint != null)
+			{
+				EffectPlayerHint.Visibility = Visibility.Collapsed;
+			}
+			if (EffectPendingHost != null)
+			{
+				bool showPending = !_trimMode && !flag && (num == 1 || _compareMode);
+				EffectPendingHost.Visibility = (showPending ? Visibility.Visible : Visibility.Collapsed);
+				if (PendingSpacerCol != null)
+				{
+					if (num == 2)
+					{
+						PendingSpacerCol.Width = new GridLength(1.0, GridUnitType.Star);
+						if (PendingRightCol != null) PendingRightCol.Width = new GridLength(1.0, GridUnitType.Star);
+					}
+					else if (num == 3 && !flag)
+					{
+						SyncPendingSplitColumn();
+					}
+					else
+					{
+						PendingSpacerCol.Width = new GridLength(0.0);
+						if (PendingRightCol != null) PendingRightCol.Width = new GridLength(1.0, GridUnitType.Star);
+					}
+				}
+				if (PendingRightVeil != null)
+				{
+					PendingRightVeil.Visibility = ((showPending && num == 3) ? Visibility.Visible : Visibility.Collapsed);
+				}
+				if (PendingHalfDivider != null)
+				{
+					// 「两者」无成片用静态中线；「左右」直接使用可拖动 CompareSplitter + CmpSplitHandle，避免两条线重影
+					PendingHalfDivider.Visibility = ((showPending && num == 2) ? Visibility.Visible : Visibility.Collapsed);
+				}
+				UpdatePendingCardState(_effBusy, EffectProgress?.Value, EffectStatusText?.Text);
+			}
+			bool compareMode = _compareMode;
+			if (CmpPlayerHostTop != null)
+			{
+				CmpPlayerHostTop.Visibility = ((compareMode || useInstantPair || num != 0) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (CmpPlayerHostBottom != null)
+			{
+				CmpPlayerHostBottom.Visibility = ((!(!compareMode && !useInstantPair && num == 1 && flag)) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (PreviewPlayerHost != null)
+			{
+				bool showOrig = useInstantPair || (compareMode && (!flag || (num == 3 && !_cmpSingle)));
+				PreviewPlayerHost.Visibility = (showOrig ? Visibility.Visible : Visibility.Collapsed);
+				PreviewPlayerHost.Opacity = ((useInstantPair && num == 1) ? 0.0 : 1.0);
+				if (!flag && compareMode && _previewItem != null && PreviewPlayer != null && PreviewPlayer.Source == null && File.Exists(_previewItem.Path))
+				{
+					try
+					{
+						PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(_previewItem.Path));
+						if (PreviewPlayer.MediaPlayer != null && _effStart > 0.05)
+						{
+							PreviewPlayer.MediaPlayer.PlaybackSession.Position = TimeSpan.FromSeconds(_effStart);
+						}
+					}
+					catch (Exception exSrc)
+					{
+						QuietWarn("VideoView.xaml.cs#pendingOrigSrc", exSrc);
+					}
+				}
+			}
+			if (EffectPlayerHost != null)
+			{
+				bool showEff = useInstantPair || (compareMode && flag && num != 0);
+				EffectPlayerHost.Visibility = (showEff ? Visibility.Visible : Visibility.Collapsed);
+				EffectPlayerHost.Opacity = ((useInstantPair && num == 0) ? 0.0 : 1.0);
+			}
+			if (!useInstantPair)
+			{
+				if (PreviewPlayerHost != null) PreviewPlayerHost.Opacity = 1.0;
+				if (EffectPlayerHost != null) EffectPlayerHost.Opacity = 1.0;
+				// 双视口成片态只播 BothPlayerL/R：清掉隐藏 PreviewPlayer 可能仍持有的旧对齐片源，
+				// 否则旧 preview_orig_*.mp4 被锁住无法在 keepOld 重生成后删除。
+				if (num == 2 && flag && PreviewPlayer != null)
+				{
+					try { PreviewPlayer.MediaPlayer?.Pause(); } catch { }
+					try
+					{
+						PreviewPlayer.Source = null;
+						_previewLoadedPath = null;
+					}
+					catch (Exception exPrevRelease)
+					{
+						QuietWarn("VideoView.xaml.cs#prevRelease", exPrevRelease);
+					}
+				}
+			}
+			if (compareMode || useInstantPair)
+			{
+				NormalizeHostGeometry(CmpPlayerHostTop);
+				NormalizePlayerElement(CmpPlayerTop);
+				NormalizeHostGeometry(CmpPlayerHostBottom);
+				NormalizePlayerElement(CmpPlayerBottom);
+				if (useInstantPair && num != 3)
+				{
+					if (PreviewPlayerHost != null) PreviewPlayerHost.Clip = null;
+					if (EffectPlayerHost != null) EffectPlayerHost.Clip = null;
+					if (PlayerArea != null) PlayerArea.Clip = null;
+				}
+			}
+			else
+			{
+				NormalizeHostGeometry(PreviewPlayerHost);
+				NormalizePlayerElement(PreviewPlayer);
+				NormalizeHostGeometry(EffectPlayerHost);
+				NormalizePlayerElement(EffectPlayer);
+				try
+				{
+					if (PlayerArea != null)
+					{
+						PlayerArea.Clip = null;
+					}
+				}
+				catch (Exception ex4)
+				{
+					QuietWarn("VideoView.xaml.cs#146", ex4);
+				}
+			}
+			if (CompareSplitter != null)
+			{
+				// 「左右」视图无论是否已生成成片都显示可拖动滑条与圆点握把（未生成时联动右半暗幕与引导卡）
+				CompareSplitter.Visibility = ((!flag2) ? Visibility.Collapsed : Visibility.Visible);
+				// 【2026-11-24】线固定 3px 视觉宽。原来可拖时把它拉到 28px 当命中区用,
+				// 结果拖起来像一根粗柱子;命中区交给 32px 的 CmpSplitHandle,线本身只负责好看。
+				CompareSplitter.IsHitTestVisible = flag5;
+				CompareSplitter.Width = 3.0;
+				if (CmpSplitHandle != null)
+				{
+					CmpSplitHandle.Visibility = ((!flag5) ? Visibility.Collapsed : Visibility.Visible);
+				}
+				// 宽度变了,重新摆一次才不会被「宽度/2」的老偏移顶偏。
+				if (flag2 && !flag)
+				{
+					SyncPendingSplitColumn();
+				}
+				else if (flag2)
+				{
+					MoveSplitVisual(_splitterContentX);
+				}
+			}
+			if (CmpLabelLeft != null)
+			{
+				CmpLabelLeft.Visibility = ((!_compareMode && num != 0) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			if (CmpLabelRight != null)
+			{
+				CmpLabelRight.Visibility = ((!_compareMode && num != 1) ? Visibility.Collapsed : Visibility.Visible);
+			}
+			UpdateCompareLabels();
+			if (CmpBuildingText != null)
+			{
+				CmpBuildingText.Visibility = Visibility.Collapsed;
+			}
+			_barOnOriginal = (num == 0 && !useInstantPair) || (_compareMode && !flag);
+			MediaPlayer mediaPlayer = (_trimMode ? PreviewPlayer.MediaPlayer : (useInstantPair ? EffectPlayer.MediaPlayer : (_compareMode ? (flag ? EffectPlayer.MediaPlayer : PreviewPlayer.MediaPlayer) : ((!_barOnOriginal) ? _resPlayer?.MediaPlayer : _srcPlayer?.MediaPlayer))));
+			_barSession = mediaPlayer?.PlaybackSession;
+			CacheBarPlayer(mediaPlayer);
+			_origMpCache = ((_compareMode || useInstantPair) ? PreviewPlayer.MediaPlayer : _srcPlayer?.MediaPlayer);
+			_origSessionCache = _origMpCache?.PlaybackSession;
+			HideBuiltInTransportControls();
+			EnsureBarSync();
+			RefreshCompareBar();
+			ApplyMuteState();
+			if (CompareBar != null)
+			{
+				ShowCompareBarTemporarily();
+				UpdateRateButtons();
+			}
+			if (EffectPlayerHint != null)
+			{
+				if (num == 0 || flag)
+				{
+					EffectPlayerHint.Visibility = Visibility.Collapsed;
+				}
+				else
+				{
+					EffectPlayerHint.Text = (_compareMode ? "这一半会显示处理后的效果\n先点下面的「生成预览」跑出结果,再回来看对比" : "点下面「生成预览」,处理结果会在这里播放");
+					// 有 EffectPendingHost 精致引导卡时不再叠显示旧纯文本提示，避免文字与卡片重叠闪烁
+					EffectPlayerHint.Visibility = ((EffectPendingHost != null) ? Visibility.Collapsed : Visibility.Visible);
+				}
+			}
+			if (!flag && num != 0)
+			{
+				EffectPlayerHost.Visibility = Visibility.Collapsed;
+			}
+			try
+			{
+				if (!_compareMode && num == 1 && flag)
+				{
+					LogResultNativeResolution();
+				}
+			}
+			catch (Exception ex5)
+			{
+				QuietWarn("VideoView.xaml.cs#147", ex5);
+			}
+			bool effAutoPlay = _effAutoPlay;
+			bool needInstantPairLoad = false;
+			if (useInstantPair)
+			{
+				// 常驻同步双流：原片与成片各加载一次后长驻内存，切换原片/效果/左右 0ms 瞬切不重新装片
+				if (!string.IsNullOrEmpty(effectiveOrig) && File.Exists(effectiveOrig) && !string.Equals(_previewLoadedPath, effectiveOrig, StringComparison.OrdinalIgnoreCase))
+				{
+					PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(effectiveOrig));
+					_previewLoadedPath = effectiveOrig;
+					RecacheMediaRefs("常驻瞬切双流装原片后");
+					needInstantPairLoad = true;
+				}
+				if (!string.IsNullOrEmpty(_effOutPath) && File.Exists(_effOutPath) && !string.Equals(_effLoadedPath, _effOutPath, StringComparison.OrdinalIgnoreCase))
+				{
+					double resumeT = (_hasPendingResume ? _pendingResumeRelSec : 0.0);
+					bool resumePlay = (_hasPendingResume ? _pendingResumePlaying : true);
+					_effLoadedPath = _effOutPath;
+					LoadEffectSource(_effOutPath, resumeT, resumePlay || _effAutoPlay);
+					needInstantPairLoad = true;
+				}
+				if (!seamlessInstantSwitch && !needInstantPairLoad)
+				{
+					double resumeT = (_hasPendingResume ? _pendingResumeRelSec : 0.0);
+					bool resumePlay = (_hasPendingResume ? _pendingResumePlaying : true);
+					SyncInstantPairPositionAndState(resumeT, resumePlay);
+				}
+			}
+			else if (!_compareMode)
+			{
+				if (num == 0 && _previewItem != null && CmpPlayerTop != null && !string.Equals(_srcLoadedPath, _previewItem.Path, StringComparison.OrdinalIgnoreCase))
+				{
+					Stopwatch stopwatch = Stopwatch.StartNew();
+					CmpPlayerTop.Source = MediaSource.CreateFromUri(new Uri(_previewItem.Path));
+					_srcLoadedPath = _previewItem.Path;
+					stopwatch.Stop();
+					Log($"[性能] 切视图装片耗时 {stopwatch.ElapsedMilliseconds} ms(源文件 → 看原片专用播放器)");
+					StartPlaybackWhenReady(CmpPlayerTop, _previewItem.Path, 0, viewGen);
+				}
+				if (num == 1 && flag && !string.IsNullOrEmpty(_effOutPath) && CmpPlayerBottom != null && !string.Equals(_resLoadedPath, _effOutPath, StringComparison.OrdinalIgnoreCase))
+				{
+					Stopwatch stopwatch2 = Stopwatch.StartNew();
+					PreviewBusy(on: true, "ApplyPreviewView");
+					CmpPlayerBottom.Source = MediaSource.CreateFromUri(new Uri(_effOutPath));
+					ResetZoomForNewContent();
+					_resLoadedPath = _effOutPath;
+					stopwatch2.Stop();
+					Log($"[性能] 切视图装片耗时 {stopwatch2.ElapsedMilliseconds} ms(成片 → 看处理效果专用播放器)");
+					StartPlaybackWhenReady(CmpPlayerBottom, _effOutPath, 0, viewGen);
+				}
+			}
+			else if (!flag && _previewItem != null && !string.Equals(_previewLoadedPath, _previewItem.Path, StringComparison.OrdinalIgnoreCase))
+			{
+				PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(_previewItem.Path));
+				_previewLoadedPath = _previewItem.Path;
+				PreviewBusy(false, "没结果时的对比视图(没有要加载的成片)");
+				RecacheMediaRefs("没结果时的对比视图装原片后");
+			}
+			if (_compareMode && flag && !useInstantPair)
+			{
+				bool flag6 = false;
+				string text3 = (flag6 ? _cmpClipPath : (_cmpSingle ? text2 : _effOutPath));
+				if (!string.IsNullOrEmpty(text3) && text3 != _effLoadedPath)
+				{
+					double seekTo = 0.0;
+					bool flag7 = false;
+					try
+					{
+						MediaPlaybackSession mediaPlaybackSession = EffectPlayer.MediaPlayer?.PlaybackSession;
+						if (mediaPlaybackSession != null)
+						{
+							seekTo = mediaPlaybackSession.Position.TotalSeconds;
+							flag7 = mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+						}
+					}
+					catch (Exception ex6)
+					{
+						QuietWarn("VideoView.xaml.cs#148", ex6);
+					}
+					if (flag6)
+					{
+						_cmpLoadedW = _cmpClipW;
+						_cmpLoadedH = _cmpClipH;
+					}
+					else
+					{
+						_cmpLoadedW = (_cmpSingle ? (flag2 ? _cmpSplitW : _cmpClipW) : 0);
+						_cmpLoadedH = (_cmpSingle ? (flag2 ? _cmpSplitH : _cmpClipH) : 0);
+					}
+					_effLoadedPath = text3;
+					Stopwatch stopwatch3 = Stopwatch.StartNew();
+					LoadEffectSource(text3, seekTo, flag7 || _effAutoPlay);
+					stopwatch3.Stop();
+					Log($"[性能] 切视图装片耗时 {stopwatch3.ElapsedMilliseconds} ms" + (flag6 ? "(并排合成片 → 遮罩那两条共用;仅换片时发生)" : "(仅换片时发生)"));
+				}
+				else if (_cmpSingle && text3 == _effLoadedPath)
+				{
+					_cmpLoadedW = (flag2 ? _cmpSplitW : _cmpClipW);
+					_cmpLoadedH = (flag2 ? _cmpSplitH : _cmpClipH);
+				}
+			}
+			_effAutoPlay = false;
+			EnsureBarSync();
+			ApplyPlayerClip();
+			SetCompareSync(_compareMode || useInstantPair);
+			if ((_compareMode || useInstantPair) && !_cmpSingle && !seamlessInstantSwitch)
+			{
+				_cmpUserPlaying = (_hasPendingResume ? _pendingResumePlaying : true);
+			}
+			EnsureCmpTimer();
+			if (_cmpSingle)
+			{
+				EnsureCompareWatchdog(on: false);
+			}
+			else if (useInstantPair)
+			{
+				EnsureCompareWatchdog(on: true);
+			}
+			ApplyMuteState();
+			RefreshCompareBar();
+			ApplyBothMode(num == 2 && flag);
+			if (num == 3)
+			{
+				ApplyBothMode(on: false);
+			}
+			ApplySplitMode(num == 3 && flag);
+			TryMaskSplit(flag2);
+			PauseInactivePreviewPlayers(num, flag);
+			ApplyMuteState();
+			if (flag && !seamlessInstantSwitch && !useInstantPair && num != 2)
+			{
+				TransferTimelineAcrossViewSwitchAsync(lastViewMode, num, viewGen, effAutoPlay);
+			}
+			_hasPendingResume = false;
+			if (_compareMode)
+			{
+				RefreshSplitterPlacement();
+			}
+			LayoutZoomPane();
+			_lastViewMode = num;
+			UpdatePreviewDiag($"切视图 {lastViewMode}->{num}");
+			if (num == 3 && flag)
+			{
+				_ = 确保左右对比起播Async();
+			}
+		}
+		catch (Exception ex7)
+		{
+			QuietWarn("VideoView.xaml.cs#149", ex7);
+		}
+	}
+
+	/// <summary>
+	/// 左右对比是「两文件并排」形态:若换源后两路仍停着且用户希望播放，则补一次对齐起播；
+	/// 绝不打断或拉回正在正常播放中的时间进度。
+	/// </summary>
+	private async Task 确保左右对比起播Async()
+	{
+		try
+		{
+			await Task.Delay(350);
+			if (_trimMode || _previewViewMode != 3 || !_cmpUserPlaying || !IsPreviewOverlayActive)
+			{
+				return;
+			}
+			MediaPlayer 原片 = PreviewPlayer?.MediaPlayer;
+			MediaPlayer 成片 = EffectPlayer?.MediaPlayer;
+			double origBase = EffectiveOrigStart;
+			if (成片 != null && 原片 != null)
+			{
+				MediaPlaybackSession 会话 = 原片.PlaybackSession;
+				MediaPlaybackSession 会话2 = 成片.PlaybackSession;
+				bool origStopped = 会话 == null || 会话.PlaybackState != MediaPlaybackState.Playing;
+				bool effStopped = 会话2 == null || 会话2.PlaybackState != MediaPlaybackState.Playing;
+				if (effStopped && origStopped)
+				{
+					double cur = Math.Clamp(会话2?.Position.TotalSeconds ?? 0.0, 0.0, Math.Max(0.0, _effRealLen - 0.05));
+					原片.Position = TimeSpan.FromSeconds(origBase + cur);
+					成片.Position = TimeSpan.FromSeconds(cur);
+					原片.Play();
+					成片.Play();
+					AppLogger.Info($"[左右对比] 补起播:双路在 {cur:0.##}s 同步起播");
+				}
+				else if (origStopped)
+				{
+					double cur = Math.Clamp(会话2?.Position.TotalSeconds ?? 0.0, 0.0, Math.Max(0.0, _effRealLen - 0.05));
+					原片.Position = TimeSpan.FromSeconds(origBase + cur);
+					原片.Play();
+				}
+				else if (effStopped)
+				{
+					double cur = Math.Clamp((会话?.Position.TotalSeconds ?? origBase) - origBase, 0.0, Math.Max(0.0, _effRealLen - 0.05));
+					成片.Position = TimeSpan.FromSeconds(cur);
+					成片.Play();
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitAutoPlay", ex);
+		}
+	}
+
+	private async Task TransferTimelineAcrossViewSwitchAsync(int prevMode, int mode, long gen, bool autoPlayed = false)
+	{
+		_ = 5;
+		try
+		{
+			if (prevMode < 0 || prevMode == mode)
+			{
+				return;
+			}
+			// 【2026-11-23 自检修复】视图 2 实际在播的是双视口两条(BothPlayerL/R),视图 3 实际在播
+			// 的是左右对比两条(CmpPlayerTop/Bottom)。这一段原来把 2 和 3 都当成
+			// "PreviewPlayer + EffectPlayer",于是切到左右对比时既把正在播的两条暂停、又把位置对齐
+			// 打到隐藏的 EffectPlayer 上 —— 用户看到的就是"切过去不动,手动点一下播放才正常"。
+			ViewPlayersOf(prevMode, out MediaPlayerElement src, out MediaPlayerElement res);
+			MediaPlayerElement mediaPlayerElement = ((prevMode == 0) ? src : ((prevMode == 2) ? BothPlayerL : ((prevMode == 3) ? CmpPlayerTop : res)));
+			if (mediaPlayerElement == null)
+			{
+				return;
+			}
+			MediaPlaybackSession s = mediaPlayerElement.MediaPlayer?.PlaybackSession;
+			// 双视口与左右对比里,原片那条是从 _effStart 起播的,它的位置本身就是绝对时间;
+			// 只有单视图的成片条是相对片段的位置,要加回 _effStart。
+			bool 源是绝对时间 = prevMode == 0 || prevMode == 2 || prevMode == 3;
+			double abs = (源是绝对时间 ? CmpPos(s) : (_effStart + CmpPos(s)));
+			bool playing = CmpPlaying(s);
+			if (abs < 0.0)
+			{
+				abs = 0.0;
+			}
+			// 【2026-11-24 自检修复】刚切过去的那条播放器常常还没把 seek 落实(异步),
+			// 这时读到 0 就会把位置丢了。用进度条百分比兜底换算一次真实时刻。
+			if (abs <= 0.05)
+			{
+				try
+				{
+					double pct = CmpSeek?.Value ?? 0.0;
+					double dur = _barSession?.NaturalDuration.TotalSeconds ?? 0.0;
+					if (pct > 1.0 && dur > 0.2)
+					{
+						double fromBar = pct / 100.0 * dur;
+						abs = ((prevMode == 0) ? fromBar : (_effStart + fromBar));
+					}
+				}
+				catch (Exception)
+				{
+				}
+			}
+			MediaPlayerElement mediaPlayerElement2 = ((mode == 2) ? BothPlayerL : PreviewPlayer);
+			MediaPlayerElement mediaPlayerElement3 = ((mode == 2) ? BothPlayerR : EffectPlayer);
+			MediaPlayerElement[] array = new MediaPlayerElement[6] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom, BothPlayerL, BothPlayerR };
+			foreach (MediaPlayerElement mediaPlayerElement4 in array)
+			{
+				if (!(mediaPlayerElement4 == null) && (object)mediaPlayerElement4 != mediaPlayerElement2 && (object)mediaPlayerElement4 != mediaPlayerElement3)
+				{
+					try
+					{
+						mediaPlayerElement4.MediaPlayer?.Pause();
+					}
+					catch (Exception ex)
+					{
+						QuietWarn("VideoView.xaml.cs#150", ex);
+					}
+				}
+			}
+			if (autoPlayed)
+			{
+				// 【2026-11-24 自检修复】原来这里直接 return —— 只要新的源是自动起播(常态),
+				// 切视图就完全不做位置对齐,用户看到的就是「一切视图就跳回 0 秒」。
+				// 现在只记一句,位置照旧对齐;起播仍由装片那条路负责,这里不强制 Play。
+				Log("[时间线统一] 新源自动起播:仍按下面对齐位置,不重复起播");
+			}
+			ViewPlayersOf(mode, out MediaPlayerElement nSrc, out MediaPlayerElement nRes);
+			// 【2026-11-23 自检修复】视图 2 真正在播的是双视口那两条(BothPlayerL/R),
+			// 而 ViewPlayersOf 还按老结构返回 PreviewPlayer/EffectPlayer ⇒ 对齐打在了没在看的元素上。
+			// 视图 3(左右对比)是「两文件并排」形态,播的就是 PreviewPlayer/EffectPlayer,不需要改。
+			if (mode == 2)
+			{
+				nSrc = BothPlayerL;
+				nRes = BothPlayerR;
+			}
+			double clipT = Math.Max(0.0, abs - _effStart);
+			switch (mode)
+			{
+			case 0:
+				await AlignViewPlayerAsync(nSrc, abs, playing, gen);
+				break;
+			case 1:
+				await AlignViewPlayerAsync(nRes, clipT, playing, gen);
+				await AlignViewPlayerAsync(nSrc, abs, playing, gen);
+				break;
+			default:
+				await AlignViewPlayerAsync(nRes, clipT, playing, gen);
+				if (_maskSplitActive)
+				{
+					double targetSec = clipT;
+					try
+					{
+						MediaPlaybackSession mediaPlaybackSession = nRes?.MediaPlayer?.PlaybackSession;
+						if (mediaPlaybackSession != null && mediaPlaybackSession.NaturalDuration.TotalSeconds > 0.05)
+						{
+							targetSec = mediaPlaybackSession.Position.TotalSeconds;
+						}
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#151", ex2);
+					}
+					await AlignViewPlayerAsync(nSrc, targetSec, playing, gen, 0.03);
+				}
+				else
+				{
+					// 【2026-11-24 自检修复】原来这里在 _twoFileBoth 为 false 时直接 break ——
+					// 于是切到 A/B 时只对齐了成片那一路(BothPlayerR),原片那一路(BothPlayerL)
+					// 停在自己的旧位置(常是 0),再切走时读到的时刻就是 0,位置就丢了。
+					double val = clipT;
+					try
+					{
+						MediaPlaybackSession mediaPlaybackSession2 = nRes?.MediaPlayer?.PlaybackSession;
+						if (mediaPlaybackSession2 != null && mediaPlaybackSession2.NaturalDuration.TotalSeconds > 0.05)
+						{
+							val = mediaPlaybackSession2.Position.TotalSeconds;
+						}
+					}
+					catch (Exception ex3)
+					{
+						QuietWarn("VideoView.xaml.cs#152", ex3);
+					}
+					await AlignViewPlayerAsync(nSrc, _effStart + Math.Max(0.0, val), playing, gen, 0.03);
+				}
+				break;
+			}
+			if (gen == _viewGen)
+			{
+				ApplyCmpRateToAll(force: false);
+				Log($"[时间线统一] {prevMode}->{mode}: 当前时刻(原片轴)={EffTime(abs)} 播放中={playing} → 已对到同一时刻(装片耗时之外只做对齐;四条播放器各自常驻自己的源)");
+			}
+		}
+		catch (Exception ex4)
+		{
+			QuietWarn("VideoView.xaml.cs#153", ex4);
+		}
+	}
+
+	private async Task AlignViewPlayerAsync(MediaPlayerElement? el, double targetSec, bool play, long gen, double tolSec = 0.5)
+	{
+		try
+		{
+			MediaPlayer mp = el?.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = mp?.PlaybackSession;
+			if (mp == null || mediaPlaybackSession == null)
+			{
+				return;
+			}
+			double num = -999.0;
+			try
+			{
+				num = mediaPlaybackSession.Position.TotalSeconds;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#154", ex);
+			}
+			double gap = Math.Abs(num - targetSec);
+			Stopwatch sw = Stopwatch.StartNew();
+			bool didSeek = gap > tolSec;
+			if (didSeek)
+			{
+				await SeekAndVerifyAsync(mp, targetSec, 2);
+				if (gen != _viewGen)
+				{
+					return;
+				}
+			}
+			sw.Stop();
+			Log($"[性能] 切视图对齐({ElName(el)}):差 {gap * 1000.0:0} ms(容差 {tolSec * 1000.0:0} ms)→ {(didSeek ? "做了定位" : "跳过定位(容差内)")},耗时 {sw.ElapsedMilliseconds} ms,播放中={play}");
+			ApplyCmpRateToAll(force: false);
+			if (play)
+			{
+				try
+				{
+					mp.Play();
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#155", ex2);
+				}
+			}
+			else
+			{
+				try
+				{
+					mp.Pause();
+				}
+				catch (Exception ex3)
+				{
+					QuietWarn("VideoView.xaml.cs#156", ex3);
+				}
+			}
+		}
+		catch (Exception ex4)
+		{
+			QuietWarn("VideoView.xaml.cs#157", ex4);
+		}
+	}
+
+	private static bool CmpPlaying(MediaPlaybackSession? s)
+	{
+		try
+		{
+			return s != null && s.PlaybackState == MediaPlaybackState.Playing;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private double CmpPos(MediaPlaybackSession? s)
+	{
+		try
+		{
+			double num = s?.Position.TotalSeconds ?? 0.0;
+			if (TlActive && _cmpSegOffset > 0.05 && num > _cmpSegOffset - 0.5)
+			{
+				num -= _cmpSegOffset;
+			}
+			return (num < 0.0) ? 0.0 : num;
+		}
+		catch
+		{
+			return 0.0;
+		}
+	}
+
+	private void LoadEffectSource(string path, double seekTo, bool play)
+	{
+		try
+		{
+			_effStarted = null;
+			_effGen++;
+			_cmpPendingSeek = seekTo;
+			_cmpPendingPlay = play;
+			PreviewBusy(on: true, "LoadEffectSource");
+			EffectPlayer.Source = MediaSource.CreateFromUri(new Uri(path));
+			ResetZoomForNewContent();
+			SetCompareSync(_compareMode);
+			EnsureCmpTimer();
+			RecacheMediaRefs("成片条装片后");
+			StartEffectPlaybackWhenReady(path, 0, _effGen);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#158", ex);
+		}
+	}
+
+	private async Task PositionEffectAndPlayAsync()
+	{
+		try
+		{
+			MediaPlayer mp = EffectPlayer.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = mp?.PlaybackSession;
+			if (mp == null || mediaPlaybackSession == null)
+			{
+				return;
+			}
+			double num = 0.0;
+			try
+			{
+				num = mediaPlaybackSession.NaturalDuration.TotalSeconds;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#159", ex);
+			}
+			double cmpPendingSeek = _cmpPendingSeek;
+			bool play = _cmpPendingPlay;
+			ApplyCmpRateToAll(force: false);
+			if (cmpPendingSeek > 0.02)
+			{
+				await SeekAndVerifyAsync(mp, (num > 0.1) ? Math.Min(cmpPendingSeek, Math.Max(0.0, num - 0.05)) : cmpPendingSeek, 3);
+			}
+			else if (play && num > 0.1)
+			{
+				try
+				{
+					if (mediaPlaybackSession.Position > TimeSpan.FromMilliseconds(120.0))
+					{
+						mediaPlaybackSession.Position = TimeSpan.Zero;
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#160", ex2);
+				}
+			}
+			if (play)
+			{
+				mp.Play();
+				OnUiThread(delegate
+				{
+					SetCmpPlayGlyph(playing: true);
+					RefreshCompareBar();
+				});
+			}
+			else
+			{
+				OnUiThread(RefreshCompareBar);
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#161", ex3);
+		}
+	}
+
+	private bool BothDrivesBar()
+	{
+		// 【2026-11-23 自检修复】原来只认双视口(而且还要 _bothUserPlaying 为真):
+		// ① 暂停或播到段尾停住的一瞬间就把进度条交还给看门狗,而看门狗读的是 EffectPlayer
+		//    (那时停在别的时刻),进度条会突然从 100 掉到 3% 这种位置;
+		// ② 左右对比用的是 _splitTimer,以前完全没算进来,同样被看门狗抢。
+		// 结论:只要有「一个自己会写进度条的定时器」在跑,看门狗与刷新逻辑就让开。
+		try
+		{
+			return _bothTimer?.IsEnabled == true || _splitTimer?.IsEnabled == true;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private void RefreshCompareBar()
+	{
+		try
+		{
+			if (CmpSeek == null || _cmpSeekDrag)
+			{
+				return;
+			}
+			if (BothDrivesBar())
+			{
+				return;
+			}
+			MediaPlaybackSession mediaPlaybackSession = ActiveBarSession();
+			double num = mediaPlaybackSession?.Position.TotalSeconds ?? 0.0;
+			double num2 = mediaPlaybackSession?.NaturalDuration.TotalSeconds ?? 0.0;
+			_cmpSeekSync = true;
+			try
+			{
+				if (UseSelectedRangeBar)
+				{
+					double segLen = Math.Max(0.2, _effRealLen);
+					double rel = Math.Clamp(num - _effStart, 0.0, segLen);
+					CmpSeek.Value = Math.Clamp(rel / segLen * 100.0, 0.0, 100.0);
+					if (CmpTime != null)
+					{
+						CmpTime.Text = EffTime(_effStart + rel) + " / " + EffTime(_effStart + segLen);
+					}
+				}
+				else
+				{
+					CmpSeek.Value = ((num2 > 0.05) ? Math.Clamp(num / num2 * 100.0, 0.0, 100.0) : 0.0);
+					if (CmpTime != null)
+					{
+						CmpTime.Text = EffTime(num) + " / " + EffTime(num2);
+					}
+				}
+				SetCmpPlayGlyph(mediaPlaybackSession != null && mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing);
+			}
+			finally
+			{
+				_cmpSeekSync = false;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#162", ex);
+		}
+	}
+
+	private void EnsureCompareWatchdog(bool on)
+	{
+		try
+		{
+			if (on)
+			{
+				if ((object)_cmpWatchdog == null)
+				{
+					_cmpWatchdog = base.DispatcherQueue.CreateTimer();
+				}
+				_cmpWatchdog.Interval = TimeSpan.FromMilliseconds(60.0);
+				_cmpWatchdog.IsRepeating = true;
+				_cmpWatchdog.Tick -= CmpWatchdog_Tick;
+				_cmpWatchdog.Tick += CmpWatchdog_Tick;
+				_cmpWatchdog.Start();
+			}
+			else
+			{
+				_cmpWatchdog?.Stop();
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#163", ex);
+		}
+	}
+
+	private void MaybeLogGroundData(string from, double clipPos, double clipDur, bool clipPlaying, bool clipAtEnd, bool origPlaying)
+	{
+		try
+		{
+			long tickCount = Environment.TickCount64;
+			if (tickCount - _groundLogAt > 5000)
+			{
+				_groundLogAt = tickCount;
+				double num = 0.0;
+				double value = 0.0;
+				try
+				{
+					num = _origSessionCache?.Position.TotalSeconds ?? 0.0;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#164", ex);
+				}
+				try
+				{
+					value = _origSessionCache?.NaturalDuration.TotalSeconds ?? 0.0;
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#165", ex2);
+				}
+				double value2 = (num - (_maskSplitActive ? clipPos : (_effStart + clipPos))) * 1000.0;
+				AppLogger.Info($"[地面] 预览播放({from}):位置回调 {_cmpPosEvents} 次/5s · 视图={_lastViewMode} 单播放器={_cmpSingle} 遮罩={_maskSplitActive} · 片段[{(clipPlaying ? "播" : "停")}{(clipAtEnd ? "·片尾" : "")} {clipPos:0.###}/{clipDur:0.###}s] · 原片[{(origPlaying ? "播" : "停")} {num:0.###}/{value:0.###}s] · 漂移 {value2:0}ms · 进同步分支={_cmpSyncBranchEntered} · 同步动作={_cmpSyncAction} · 倍率 目标{_cmpRate:0.###} · 倍率写入/跳过 {_rateWrites}/{_rateSkip} · 上次位置回调 {((_cmpPosLastAt == 0L) ? (-1) : (tickCount - _cmpPosLastAt))} ms 前");
+				_cmpPosEvents = 0L;
+				_rateWrites = 0L;
+				_rateSkip = 0L;
+				_cmpSyncAction = "未触发";
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#166", ex3);
+		}
+	}
+
+	private void CmpWatchdog_Tick(object? sender, object e)
+	{
+		if ((!_compareMode && !_instantPairActive) || _cmpSingle || _bothMode)
+		{
+			_cmpWatchdog?.Stop();
+			return;
+		}
+		try
+		{
+			MediaPlayer mediaPlayer = EffectPlayer.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = mediaPlayer?.PlaybackSession;
+			MediaPlayer mediaPlayer2 = PreviewPlayer.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession2 = mediaPlayer2?.PlaybackSession;
+			if (mediaPlaybackSession == null || mediaPlayer2 == null || mediaPlaybackSession2 == null)
+			{
+				return;
+			}
+			if (RefsLookStale(mediaPlayer2, mediaPlaybackSession2, mediaPlayer, mediaPlaybackSession, mediaPlaybackSession?.NaturalDuration.TotalSeconds ?? 0.0))
+			{
+				long tickCount = Environment.TickCount64;
+				if (tickCount - _lastRefHealAt > 2000)
+				{
+					_lastRefHealAt = tickCount;
+					RecacheMediaRefs("看门狗对账:缓存引用与活体不一致");
+				}
+				mediaPlayer2 = PreviewPlayer.MediaPlayer;
+				mediaPlaybackSession2 = mediaPlayer2?.PlaybackSession;
+				if (mediaPlayer2 == null || mediaPlaybackSession2 == null)
+				{
+					return;
+				}
+			}
+			double origBase = EffectiveOrigStart;
+			double totalSeconds = mediaPlaybackSession.Position.TotalSeconds;
+			double totalSeconds2 = mediaPlaybackSession.NaturalDuration.TotalSeconds;
+			bool flag = mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+			double srcRel = mediaPlaybackSession2.Position.TotalSeconds - origBase;
+			double num = ((_effRealLen > 0.3) ? _effRealLen : totalSeconds2);
+			double wrapLead = Math.Clamp(num * 0.08, 0.08, 0.14);
+			bool flag2 = totalSeconds2 > 0.05 && totalSeconds >= totalSeconds2 - wrapLead;
+			bool flag3 = mediaPlaybackSession2.PlaybackState == MediaPlaybackState.Playing;
+			long nowTick = Environment.TickCount64;
+			// 离开段首/段尾进入段中时重新武装「每段一次」回绕，杜绝固定时间冷却漏拍或二次回绕闪黑
+			if (num > 0.5 && totalSeconds > 0.22 && totalSeconds < num - 0.22 && srcRel > 0.22 && srcRel < num - 0.22)
+			{
+				_cmpWrapArmed = true;
+			}
+			bool effWrapped = _loopSeg && _cmpUserPlaying && num > 0.4 && _cmpLastEffRel > num * 0.6 && totalSeconds < 0.28;
+			bool srcWrapped = _loopSeg && _cmpUserPlaying && num > 0.4 && _cmpLastSrcRel > num * 0.6 && srcRel < 0.28;
+			bool nearEnd = num > 0.2 && (flag2 || totalSeconds >= num - wrapLead || srcRel >= num - wrapLead);
+			bool shouldWrap = _loopSeg && _cmpUserPlaying && (effWrapped || srcWrapped || (nearEnd && _cmpWrapArmed)) && (nowTick - _cmpLastWrapAt >= 320);
+			_cmpLastEffRel = totalSeconds;
+			_cmpLastSrcRel = srcRel;
+			if (shouldWrap)
+			{
+				_cmpWrapArmed = false;
+				_cmpLastWrapAt = nowTick;
+				_cmpWrapAt = nowTick;
+				_cmpSegPlayedToEnd = false;
+				_cmpDriftBoost = 0.0;
+				try
+				{
+					// 在真正撞到 MediaEnded（卸载解码表面闪黑）前同拍双路热回绕，保持 Playing 态
+					if (!effWrapped)
+					{
+						mediaPlayer.Position = TimeSpan.Zero;
+					}
+					if (!srcWrapped)
+					{
+						mediaPlayer2.Position = TimeSpan.FromSeconds(origBase);
+					}
+					if (mediaPlaybackSession.PlaybackState != MediaPlaybackState.Playing)
+					{
+						mediaPlayer.Play();
+					}
+					if (mediaPlaybackSession2.PlaybackState != MediaPlaybackState.Playing)
+					{
+						mediaPlayer2.Play();
+					}
+					flag = true;
+					flag2 = false;
+					flag3 = true;
+					totalSeconds = 0.0;
+					_cmpLastEffRel = 0.0;
+					_cmpLastSrcRel = 0.0;
+				}
+				catch (Exception exWrap)
+				{
+					QuietWarn("VideoView.xaml.cs#cmpWrap", exWrap);
+				}
+			}
+			else if (num > 0.05 && mediaPlaybackSession2.Position.TotalSeconds > origBase + num + 0.15)
+			{
+				mediaPlayer2.Pause();
+				try
+				{
+					mediaPlaybackSession2.Position = TimeSpan.FromSeconds(origBase + num);
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#167", ex);
+				}
+				flag3 = false;
+			}
+			bool inCmpWrapQuiet = (nowTick - _cmpLastWrapAt) < 500;
+			if (flag && !flag2)
+			{
+				if (!flag3)
+				{
+					mediaPlayer2.Play();
+					flag3 = true;
+				}
+				// 回绕后 500ms 静默窗内禁止改倍率与硬对齐，避免二次解码器 Flush 引发闪黑
+				if (!inCmpWrapQuiet)
+				{
+					double baseRate = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+					ApplyDriftRate(mediaPlaybackSession2, mediaPlaybackSession, baseRate, isCmp: true);
+					double cmpDrift = Math.Abs(mediaPlaybackSession.Position.TotalSeconds - (mediaPlaybackSession2.Position.TotalSeconds - origBase));
+					if (cmpDrift > 0.35 && nowTick - _cmpAlignAt >= 1500)
+					{
+						_cmpAlignAt = nowTick;
+						try
+						{
+							double targetOrig = Math.Clamp(origBase + totalSeconds, origBase, Math.Max(origBase, origBase + num - 0.03));
+							mediaPlaybackSession2.Position = TimeSpan.FromSeconds(targetOrig);
+						}
+						catch (Exception exAlign)
+						{
+							QuietWarn("VideoView.xaml.cs#cmpAlign", exAlign);
+						}
+					}
+				}
+			}
+			else if (flag3 && !inCmpWrapQuiet)
+			{
+				mediaPlayer2.Pause();
+			}
+			RealignMaskIfIdle(totalSeconds, mediaPlaybackSession2.Position.TotalSeconds, flag, flag3);
+			// 【2026-11-24 删除周期 seek】这里原来每 2 秒判一次「暂停态右路和左路差 >150ms 就
+// AlignSplitSourceAsync 回拉一次」。它发生在暂停态,用户正在看画面/想点按钮,而 seek 会
+// 在 UI 线程 flush 解码器 100~300ms ⇒ 表现就是「暂停时点什么都不太跟手」。
+			// 暂停态各停各的即可,用户拖进度条时 CmpSeek_ValueChanged 会把两路一起 seek 到同一时刻。
+			// 播放态的同帧输出由双视口常驻双流与滞回 PLL 负责,不靠周期 seek 对齐。
+			MaybeLogGroundData("看门狗", totalSeconds, totalSeconds2, flag, flag2, flag3);
+			bool 双视口接管进度条 = BothDrivesBar();
+			if (CmpSeek != null && !_cmpSeekDrag && !双视口接管进度条)
+			{
+				if (nowTick - _cmpWatchdogUiTick >= 160)
+				{
+					_cmpWatchdogUiTick = nowTick;
+					_cmpSeekSync = true;
+					try
+					{
+						if (totalSeconds2 > 0.05)
+						{
+							CmpSeek.Value = Math.Clamp(totalSeconds / totalSeconds2 * 100.0, 0.0, 100.0);
+						}
+						if (CmpTime != null)
+						{
+							double segSpan = (totalSeconds2 > 0.0) ? totalSeconds2 : _effRealLen;
+							CmpTime.Text = EffTime(_effStart + totalSeconds) + " / " + EffTime(_effStart + segSpan);
+						}
+					}
+					finally
+					{
+						_cmpSeekSync = false;
+					}
+				}
+			}
+			if (!双视口接管进度条)
+			{
+				SetCmpPlayGlyph(flag);
+			}
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#168", ex2);
+		}
+	}
+
+	private void OnUiThread(Action action)
+	{
+		try
+		{
+			Microsoft.UI.Dispatching.DispatcherQueue dispatcherQueue = base.DispatcherQueue;
+			if (dispatcherQueue == null || dispatcherQueue.HasThreadAccess)
+			{
+				action();
+				return;
+			}
+			dispatcherQueue.TryEnqueue(delegate
+			{
+				try
+				{
+					action();
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#169", ex);
+				}
+			});
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#170", ex2);
+		}
+	}
+
+	private void FadeCompareBar(bool show)
+	{
+		try
+		{
+			if (CompareBar == null)
+			{
+				return;
+			}
+			if (!show && TestKeepBar)
+			{
+				CompareBar.Visibility = Visibility.Visible;
+				CompareBar.Opacity = 1.0;
+				CompareBar.IsHitTestVisible = true;
+				return;
+			}
+			if (show)
+			{
+				bool num = CompareBar.Visibility == Visibility.Visible && CompareBar.Opacity >= 0.99 && CompareBar.IsHitTestVisible;
+				CompareBar.Visibility = Visibility.Visible;
+				CompareBar.IsHitTestVisible = true;
+				if (num)
+				{
+					CompareBar.Opacity = 1.0;
+					return;
+				}
+			}
+			Storyboard storyboard = new Storyboard();
+			DoubleAnimation doubleAnimation = new DoubleAnimation
+			{
+				To = (show ? 1 : 0),
+				Duration = new Duration(TimeSpan.FromMilliseconds(show ? 180 : 300)),
+				EnableDependentAnimation = false
+			};
+			Storyboard.SetTarget(doubleAnimation, CompareBar);
+			Storyboard.SetTargetProperty(doubleAnimation, "Opacity");
+			storyboard.Children.Add(doubleAnimation);
+			if (!show)
+			{
+				storyboard.Completed += delegate
+				{
+					try
+					{
+						if (CompareBar.Opacity < 0.05)
+						{
+							CompareBar.Visibility = Visibility.Collapsed;
+							CompareBar.IsHitTestVisible = false;
+						}
+					}
+					catch (Exception ex)
+					{
+						QuietWarn("VideoView.xaml.cs#171", ex);
+					}
+				};
+			}
+			storyboard.Begin();
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#172", ex2);
+		}
+	}
+
+	private void ShowCompareBarTemporarily()
+	{
+		FadeCompareBar(show: true);
+		try
+		{
+			if ((object)_cmpBarTimer == null)
+			{
+				_cmpBarTimer = base.DispatcherQueue.CreateTimer();
+			}
+			_cmpBarTimer.Interval = TimeSpan.FromMilliseconds(1000.0);
+			_cmpBarTimer.IsRepeating = false;
+			_cmpBarTimer.Tick -= CmpBarTimer_Tick;
+			_cmpBarTimer.Tick += CmpBarTimer_Tick;
+			_cmpBarTimer.Start();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#173", ex);
+		}
+	}
+
+	private void CmpBarTimer_Tick(object? sender, object e)
+	{
+		try
+		{
+			MediaPlaybackSession mediaPlaybackSession = ActiveBarSession();
+			if (mediaPlaybackSession != null && mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+			{
+				FadeCompareBar(show: false);
+			}
+			else
+			{
+				// 【2026-11-23 自检修复】原来这里调 ShowCompareBarTemporarily(),而它会把 1 秒
+				// 定时器重新启动一次 ⇒ 暂停期间每秒空转一轮(反复对同一个已经显示的控件做淡入)。
+				// 暂停时只要让它显示着就行,定时器让它自然停。
+				FadeCompareBar(show: true);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#174", ex);
+		}
+	}
+
+	private MediaPlaybackSession? ActiveBarSession()
+	{
+		try
+		{
+			// 双视口(两者同时)与左右对比模式直接读当前活动主路，保证进度条与自动隐藏状态准确
+			if (_bothMode)
+			{
+				MediaPlaybackSession? both = BothPlayerL?.MediaPlayer?.PlaybackSession;
+				if (both != null)
+				{
+					return both;
+				}
+			}
+			if (_splitMode)
+			{
+				MediaPlaybackSession? split = CmpPlayerTop?.MediaPlayer?.PlaybackSession;
+				if (split != null)
+				{
+					return split;
+				}
+			}
+			if (_barSession != null)
+			{
+				return _barSession;
+			}
+			return _barMpCache?.PlaybackSession;
+		}
+		catch
+		{
+			return null;
+		}
+	}
+
+	private void EnsureBarSync()
+	{
+		try
+		{
+			MediaPlayerElement[] array = new MediaPlayerElement[4] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom };
+			_ = PreviewPlayer?.MediaPlayer;
+			_ = EffectPlayer?.MediaPlayer;
+			bool flag = false;
+			MediaPlayerElement[] array2 = array;
+			foreach (MediaPlayerElement mediaPlayerElement in array2)
+			{
+				try
+				{
+					if (mediaPlayerElement?.MediaPlayer != null)
+					{
+						flag = true;
+					}
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#175", ex);
+				}
+			}
+			if (!flag)
+			{
+				return;
+			}
+			if (_barPosHandler == null)
+			{
+				_barPosHandler = delegate
+				{
+					try
+					{
+						if (!_compareMode)
+						{
+							MediaPlaybackSession barSession = _barSession;
+							if (!(barSession == null))
+							{
+								double pos = 0.0;
+								double dur = 0.0;
+								try
+								{
+									pos = barSession.Position.TotalSeconds;
+									dur = barSession.NaturalDuration.TotalSeconds;
+								}
+								catch
+								{
+									return;
+								}
+								if (_compareMode || !EnforceSegmentBounds(_barMpCache, barSession, pos, _barOnOriginal))
+								{
+									NoteSeekMaybeLanded(_barMpCache, pos);
+									PlayWatchPositionMoved();
+									try
+									{
+										MediaPlaybackSession mediaPlaybackSession = _barMpCache?.PlaybackSession;
+										if (mediaPlaybackSession != null && mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+										{
+											double num = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+											double playbackRate = mediaPlaybackSession.PlaybackRate;
+											if (Math.Abs(playbackRate - num) > 0.02 && mediaPlaybackSession.IsSupportedPlaybackRateRange(num, num))
+											{
+												mediaPlaybackSession.PlaybackRate = num;
+												if (PowerShellHintDue())
+												{
+													Log($"[倍率守护] 已补回 {num:0.###}(此前 {playbackRate:0.###};视图={_lastViewMode})");
+												}
+											}
+										}
+									}
+									catch (Exception ex2)
+									{
+										QuietWarn("VideoView.xaml.cs#176", ex2);
+									}
+									if (!_cmpSeekDrag)
+									{
+										long tickCount = Environment.TickCount64;
+										// 【2026-11-24】与 _cmpPosHandler 同一套降频口径:120ms → 500ms,
+// 进度条 0.15% → 0.5% 阈值。两处必须一起改,否则谁快谁说了算。
+										if (tickCount - _cmpUiTick >= 500)
+										{
+											_cmpUiTick = tickCount;
+											OnUiThread(delegate
+											{
+												if (CmpSeek == null || _cmpSeekDrag)
+												{
+													return;
+												}
+												_cmpSeekSync = true;
+												try
+												{
+													if (UseSelectedRangeBar)
+													{
+														double segLen = Math.Max(0.2, _effRealLen);
+														double rel = Math.Clamp(pos - _effStart, 0.0, segLen);
+														double pct = Math.Clamp(rel / segLen * 100.0, 0.0, 100.0);
+														if (Math.Abs(CmpSeek.Value - pct) > 0.4)
+														{
+															CmpSeek.Value = pct;
+														}
+														if (CmpTime != null)
+														{
+															CmpTime.Text = EffTime(_effStart + rel) + " / " + EffTime(_effStart + segLen);
+														}
+													}
+													else
+													{
+														if (dur > 0.05)
+														{
+															double num2 = Math.Clamp(pos / dur * 100.0, 0.0, 100.0);
+															if (Math.Abs(CmpSeek.Value - num2) > 0.5)
+															{
+																CmpSeek.Value = num2;
+															}
+														}
+														if (CmpTime != null)
+														{
+															CmpTime.Text = EffTime(pos) + " / " + EffTime(dur);
+														}
+													}
+												}
+												finally
+												{
+													_cmpSeekSync = false;
+												}
+											});
+										}
+									}
+								}
+							}
+						}
+					}
+					catch (Exception ex3)
+					{
+						QuietWarn("VideoView.xaml.cs#177", ex3);
+					}
+				};
+				_barStateHandler = delegate
+				{
+					try
+					{
+						if (!_compareMode)
+						{
+							MediaPlaybackSession barSession2 = _barSession;
+							if (!(barSession2 == null))
+							{
+								MediaPlaybackState st = barSession2.PlaybackState;
+								if (_playReqAt > 0)
+								{
+									LogPerf($"播放/暂停 → {st}", Environment.TickCount64 - _playReqAt);
+									_playReqAt = 0L;
+								}
+								PlayWatchStateChanged();
+								OnUiThread(delegate
+								{
+									RefreshCompareBar();
+									SetCmpPlayGlyph(st == MediaPlaybackState.Playing);
+									ShowCompareBarTemporarily();
+									if (st != MediaPlaybackState.Playing)
+									{
+										_cmpBarTimer?.Stop();
+									}
+								});
+							}
+						}
+					}
+					catch (Exception ex4)
+					{
+						QuietWarn("VideoView.xaml.cs#178", ex4);
+					}
+				};
+				_barOpenedHandler = delegate(MediaPlayer mp, object _)
+				{
+					OnUiThread(delegate
+					{
+						if (!_compareMode)
+						{
+							RefreshCompareBar();
+						}
+						UpdateZoomPixelBase(mp);
+					});
+				};
+			}
+			ReleaseBarSync();
+			try
+			{
+				array2 = array;
+				for (int i = 0; i < array2.Length; i++)
+				{
+					MediaPlayer mediaPlayer = array2[i]?.MediaPlayer;
+					if (!(mediaPlayer == null))
+					{
+						try
+						{
+							mediaPlayer.PlaybackSession.PositionChanged += _barPosHandler;
+						}
+						catch (Exception ex5)
+						{
+							QuietWarn("VideoView.xaml.cs#179", ex5);
+						}
+						try
+						{
+							mediaPlayer.PlaybackSession.PlaybackStateChanged += _barStateHandler;
+						}
+						catch (Exception ex6)
+						{
+							QuietWarn("VideoView.xaml.cs#180", ex6);
+						}
+						try
+						{
+							mediaPlayer.MediaOpened += _barOpenedHandler;
+						}
+						catch (Exception ex7)
+						{
+							QuietWarn("VideoView.xaml.cs#181", ex7);
+						}
+					}
+				}
+				_barSyncOn = true;
+			}
+			catch (Exception ex8)
+			{
+				QuietWarn("VideoView.xaml.cs#182", ex8);
+			}
+		}
+		catch (Exception ex9)
+		{
+			QuietWarn("VideoView.xaml.cs#183", ex9);
+		}
+	}
+
+	private void ReleaseBarSync()
+	{
+		try
+		{
+			MediaPlayerElement[] array = new MediaPlayerElement[4] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom };
+			foreach (MediaPlayerElement mediaPlayerElement in array)
+			{
+				MediaPlayer mediaPlayer = null;
+				try
+				{
+					mediaPlayer = mediaPlayerElement?.MediaPlayer;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#184", ex);
+				}
+				if (mediaPlayer == null)
+				{
+					continue;
+				}
+				if (_barPosHandler != null)
+				{
+					try
+					{
+						mediaPlayer.PlaybackSession.PositionChanged -= _barPosHandler;
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#185", ex2);
+					}
+				}
+				if (_barStateHandler != null)
+				{
+					try
+					{
+						mediaPlayer.PlaybackSession.PlaybackStateChanged -= _barStateHandler;
+					}
+					catch (Exception ex3)
+					{
+						QuietWarn("VideoView.xaml.cs#186", ex3);
+					}
+				}
+				if (_barOpenedHandler != null)
+				{
+					try
+					{
+						mediaPlayer.MediaOpened -= _barOpenedHandler;
+					}
+					catch (Exception ex4)
+					{
+						QuietWarn("VideoView.xaml.cs#187", ex4);
+					}
+				}
+			}
+			_barSyncOn = false;
+		}
+		catch (Exception ex5)
+		{
+			QuietWarn("VideoView.xaml.cs#188", ex5);
+		}
+	}
+
+	private void PlayerArea_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		ShowCompareBarTemporarily();
+	}
+
+	private async Task SeekAndVerifyThenRefreshAsync(MediaPlayer? mp, double seconds)
+	{
+		await SeekAndVerifyAsync(mp, seconds);
+		OnUiThread(RefreshCompareBar);
+	}
+
+	private void SetCmpPlayGlyph(bool playing)
+	{
+		try
+		{
+			if (CmpPlayIcon != null)
+			{
+				CmpPlayIcon.Glyph = (playing ? "\ue769" : "\ue768");
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#189", ex);
+		}
+	}
+
+	private void UpdatePreviewDiag(string why)
+	{
+		try
+		{
+			string value = ((_tlCtrl == null) ? "未挂控制器" : $"控制器:状态={_tlCtrl.State} 位置={_tlCtrl.Position.TotalSeconds:0.###} 倍率={_tlCtrl.ClockRate:0.###}");
+			string value2 = "?";
+			try
+			{
+				MediaPlayerElement[] array = new MediaPlayerElement[4] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom };
+				foreach (MediaPlayerElement mediaPlayerElement in array)
+				{
+					if (mediaPlayerElement?.MediaPlayer != null && (object)mediaPlayerElement.MediaPlayer == _barMpCache)
+					{
+						value2 = mediaPlayerElement.Name;
+						break;
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#190", ex);
+			}
+			string text = $"[{DateTime.Now:HH:mm:ss}] {why}\n  视图={PreviewViewRadios?.SelectedIndex ?? (-1)}(上次{_lastViewMode}) 对比模式={_compareMode} 单播放器={_cmpSingle} 拖线中={_dividerDrag} 偏移路径={_cmpSegPath != null}\n  【倒装】角色:源={ElName(_srcPlayer)} 成片={ElName(_resPlayer)} · 播放条跟={value2} · 源记账={Name(_srcLoadedPath)} 成片记账={Name(_resLoadedPath)}\n  原片  源={Name(_previewItem?.Path)} → PreviewPlayer:{St(PreviewPlayer?.MediaPlayer)}\n  处理后 源={Name(_effLoadedPath)} → EffectPlayer:{St(EffectPlayer?.MediaPlayer)}\n  「看原片」专用 → CmpPlayerTop:{St(CmpPlayerTop?.MediaPlayer)}\n  「看处理效果」专用 → CmpPlayerBottom:{St(CmpPlayerBottom?.MediaPlayer)}\n" + "  【几何】" + HostGeo("P", PreviewPlayerHost) + " " + HostGeo("E", EffectPlayerHost) + "\n        " + HostGeo("CmpTop", CmpPlayerHostTop) + " " + HostGeo("CmpBottom", CmpPlayerHostBottom) + "\n" + $"        播放区={PlayerArea?.ActualWidth ?? 0.0:0}x{PlayerArea?.ActualHeight ?? 0.0:0}" + $" 遮罩中={_maskSplitActive} 遮罩单幅={_maskVw:0}x{_maskVh:0}@{_maskPad:0} 播放区裁切={(PlayerArea?.Clip)?.Rect.Width ?? (-1.0):0}\n" + $"  偏移副本={Name(_cmpSegPath)} 并排合成片={Name(_cmpClipPath)} {value}";
+			if (!string.Equals(AppSettings.PreviewDiag, text, StringComparison.Ordinal))
+			{
+				// 仅在内存记录诊断快照，不在 UI 播放/切换热路径同步写磁盘，避免播放/暂停操作延迟
+				AppSettings.PreviewDiag = text;
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#192", ex3);
+		}
+		static string HostGeo(string tag, Grid? h)
+		{
+			try
+			{
+				if (!(h == null))
+				{
+					RectangleGeometry clip = h.Clip;
+					string value3 = (((object)clip != null) ? $"{clip.Rect.X:0},{clip.Rect.Y:0},{clip.Rect.Width:0}x{clip.Rect.Height:0}" : "无裁切");
+					return $"{tag}:{h.Visibility}/{h.ActualWidth:0}x{h.ActualHeight:0} 宽={(double.IsNaN(h.Width) ? (-1.0) : h.Width):0} 边距={h.Margin.Left:0},{h.Margin.Top:0} 裁={value3}";
+				}
+				return tag + ":无";
+			}
+			catch
+			{
+				return tag + ":读失败";
+			}
+		}
+		static string Name(string? p)
+		{
+			if (!string.IsNullOrEmpty(p))
+			{
+				return System.IO.Path.GetFileName(p);
+			}
+			return "(无)";
+		}
+		static string St(MediaPlayer? mp)
+		{
+			try
+			{
+				if (mp == null)
+				{
+					return "无播放器";
+				}
+				MediaPlaybackSession playbackSession = mp.PlaybackSession;
+				if (!(playbackSession == null))
+				{
+					return $"{playbackSession.PlaybackState} 位置={playbackSession.Position.TotalSeconds:0.###} 时长={playbackSession.NaturalDuration.TotalSeconds:0.###} 速率={playbackSession.PlaybackRate:0.###} 静音={mp.IsMuted} 画面={playbackSession.NaturalVideoWidth}x{playbackSession.NaturalVideoHeight}";
+				}
+				return "无会话";
+			}
+			catch (Exception ex4)
+			{
+				return "读状态异常:" + ex4.GetType().Name;
+			}
+		}
+	}
+
+	private void TryMaskSplit(bool isSplit)
+	{
+		try
+		{
+			double num = PlayerArea?.ActualWidth ?? 0.0;
+			double num2 = PlayerArea?.ActualHeight ?? 0.0;
+			if (0 == 0)
+			{
+				if (_maskSplitActive)
+				{
+					if (_previewViewMode == 3)
+					{
+						return;
+					}
+					_maskSplitActive = false;
+					_maskOnPath = null;
+					ApplyTimelineController(on: false);
+					try
+					{
+						PreviewPlayerHost.Width = double.NaN;
+						PreviewPlayerHost.Margin = new Thickness(0.0);
+						PreviewPlayerHost.Clip = null;
+					}
+					catch (Exception ex)
+					{
+						QuietWarn("VideoView.xaml.cs#193", ex);
+					}
+					try
+					{
+						EffectPlayerHost.Width = double.NaN;
+						EffectPlayerHost.Margin = new Thickness(0.0);
+						EffectPlayerHost.Clip = null;
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#194", ex2);
+					}
+					try
+					{
+						if (PlayerArea != null)
+						{
+							PlayerArea.Clip = null;
+						}
+					}
+					catch (Exception ex3)
+					{
+						QuietWarn("VideoView.xaml.cs#195", ex3);
+					}
+				}
+				if (isSplit)
+				{
+					return;
+				}
+				_maskSplitActive = false;
+				_maskOnPath = null;
+				try
+				{
+					PreviewPlayerHost.Width = double.NaN;
+					PreviewPlayerHost.Margin = new Thickness(0.0);
+					PreviewPlayerHost.Clip = null;
+				}
+				catch (Exception ex4)
+				{
+					QuietWarn("VideoView.xaml.cs#196", ex4);
+				}
+				try
+				{
+					EffectPlayerHost.Width = double.NaN;
+					EffectPlayerHost.Margin = new Thickness(0.0);
+					EffectPlayerHost.Clip = null;
+				}
+				catch (Exception ex5)
+				{
+					QuietWarn("VideoView.xaml.cs#197", ex5);
+				}
+				try
+				{
+					if (PlayerArea != null)
+					{
+						PlayerArea.Clip = null;
+					}
+					return;
+				}
+				catch (Exception ex6)
+				{
+					QuietWarn("VideoView.xaml.cs#198", ex6);
+					return;
+				}
+			}
+			bool flag = string.Equals(_effLoadedPath, _cmpClipPath, StringComparison.OrdinalIgnoreCase);
+			bool flag2 = string.Equals(_previewLoadedPath, _cmpClipPath, StringComparison.OrdinalIgnoreCase);
+			if (!flag || !flag2)
+			{
+				ApplyTimelineController(on: false);
+				if (!flag)
+				{
+					LoadEffectSource(_cmpClipPath, 0.0, play: false);
+					_effLoadedPath = _cmpClipPath;
+				}
+				if (!flag2)
+				{
+					PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(_cmpClipPath));
+					_previewLoadedPath = _cmpClipPath;
+				}
+				_maskOnPath = _cmpClipPath;
+				Log("[遮罩左右对比] 两条同源装载:" + System.IO.Path.GetFileName(_cmpClipPath) + (flag ? "(仅原片)" : (flag2 ? "(仅处理后)" : "(两条)")));
+				RecacheMediaRefs("遮罩装片后(上层刚拿到 Source)");
+				try
+				{
+					ApplyCmpRateToAll(force: false);
+				}
+				catch (Exception)
+				{
+					Exception ex7;
+					QuietWarn("VideoView.xaml.cs#199", ex7);
+				}
+			}
+			_maskSplitActive = true;
+			_cmpSingle = false;
+			if (_tlCtrl != null)
+			{
+				ApplyTimelineController(on: false);
+			}
+			_maskSplitPlaying = false;
+			double num3 = 0.0;
+			double num4 = 0.0;
+			try
+			{
+				MediaPlaybackSession mediaPlaybackSession = EffectPlayer?.MediaPlayer?.PlaybackSession;
+				if (mediaPlaybackSession != null && mediaPlaybackSession.NaturalVideoWidth > 16 && mediaPlaybackSession.NaturalVideoHeight > 16)
+				{
+					num3 = mediaPlaybackSession.NaturalVideoWidth;
+					num4 = mediaPlaybackSession.NaturalVideoHeight;
+				}
+			}
+			catch (Exception)
+			{
+				Exception ex9;
+				QuietWarn("VideoView.xaml.cs#200", ex9);
+			}
+			if (num3 <= 16.0 || num4 <= 16.0)
+			{
+				try
+				{
+					MediaPlaybackSession mediaPlaybackSession2 = PreviewPlayer?.MediaPlayer?.PlaybackSession;
+					if (mediaPlaybackSession2 != null && mediaPlaybackSession2.NaturalVideoWidth > 16 && mediaPlaybackSession2.NaturalVideoHeight > 16)
+					{
+						num3 = mediaPlaybackSession2.NaturalVideoWidth;
+						num4 = mediaPlaybackSession2.NaturalVideoHeight;
+					}
+				}
+				catch (Exception)
+				{
+					Exception ex11;
+					QuietWarn("VideoView.xaml.cs#201", ex11);
+				}
+			}
+			double num5 = ((num3 > 16.0 && num4 > 16.0) ? (num3 / 2.0 / num4) : ((_cmpClipW > 0 && _cmpClipH > 0) ? ((double)_cmpClipW / 2.0 / (double)_cmpClipH) : (num / num2 / 2.0)));
+			if (num5 <= 0.05)
+			{
+				num5 = 0.5;
+			}
+			double num6 = num2;
+			double num7 = num6 * num5;
+			if (num7 > num)
+			{
+				num7 = num;
+				num6 = num7 / num5;
+			}
+			if (num7 < 40.0 || num6 < 30.0)
+			{
+				return;
+			}
+			double num8 = (num - num7) / 2.0;
+			double num9 = (num2 - num6) / 2.0;
+			_maskPad = num8;
+			_maskVw = num7;
+			_maskVh = num6;
+			try
+			{
+				PlayerArea.Clip = new RectangleGeometry
+				{
+					Rect = new Rect(0.0, 0.0, num, num2)
+				};
+				try
+				{
+					PreviewPlayer.Width = double.NaN;
+					PreviewPlayer.Height = double.NaN;
+					PreviewPlayer.HorizontalAlignment = HorizontalAlignment.Stretch;
+					PreviewPlayer.VerticalAlignment = VerticalAlignment.Stretch;
+					PreviewPlayer.Stretch = Stretch.Uniform;
+					EffectPlayer.Width = double.NaN;
+					EffectPlayer.Height = double.NaN;
+					EffectPlayer.HorizontalAlignment = HorizontalAlignment.Stretch;
+					EffectPlayer.VerticalAlignment = VerticalAlignment.Stretch;
+					EffectPlayer.Stretch = Stretch.Uniform;
+				}
+				catch (Exception)
+				{
+					Exception ex13;
+					QuietWarn("VideoView.xaml.cs#202", ex13);
+				}
+				PreviewPlayerHost.Width = num7 * 2.0;
+				PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
+				PreviewPlayerHost.Margin = new Thickness(num8, num9, 0.0, 0.0);
+				PreviewPlayerHost.Clip = new RectangleGeometry
+				{
+					Rect = new Rect(0.0, 0.0, Math.Max(1.0, num7 * Math.Clamp(_compareSplit, 0.0, 1.0)), num6)
+				};
+				EffectPlayerHost.Width = num7 * 2.0;
+				EffectPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
+				EffectPlayerHost.Margin = new Thickness(num8 - num7, num9, 0.0, 0.0);
+				EffectPlayerHost.Clip = new RectangleGeometry
+				{
+					Rect = new Rect(num7, 0.0, num7, num6)
+				};
+			}
+			catch (Exception)
+			{
+				Exception ex15;
+				AppLogger.Warn("遮罩左右对比几何异常:" + ex15.Message);
+			}
+			try
+			{
+				DefaultInterpolatedStringHandler defaultInterpolatedStringHandler = new DefaultInterpolatedStringHandler(4, 5);
+				defaultInterpolatedStringHandler.AppendFormatted(num, "0");
+				defaultInterpolatedStringHandler.AppendLiteral("x");
+				defaultInterpolatedStringHandler.AppendFormatted(num2, "0");
+				defaultInterpolatedStringHandler.AppendLiteral("|");
+				defaultInterpolatedStringHandler.AppendFormatted(num7, "0");
+				defaultInterpolatedStringHandler.AppendLiteral("x");
+				defaultInterpolatedStringHandler.AppendFormatted(num6, "0");
+				defaultInterpolatedStringHandler.AppendLiteral("|");
+				defaultInterpolatedStringHandler.AppendFormatted(_maskPad, "0");
+				string text = defaultInterpolatedStringHandler.ToStringAndClear();
+				if (text != _maskGeoLogged)
+				{
+					_maskGeoLogged = text;
+					double num10 = 0.0;
+					double num11 = 0.0;
+					try
+					{
+						XamlRoot xamlRoot = base.XamlRoot;
+						Size size2;
+						if ((object)xamlRoot == null)
+						{
+							Size size = default(Size);
+							size2 = size;
+						}
+						else
+						{
+							size2 = xamlRoot.Size;
+						}
+						Size size3 = size2;
+						num10 = size3.Width;
+						num11 = size3.Height;
+					}
+					catch (Exception)
+					{
+						Exception ex17;
+						QuietWarn("VideoView.xaml.cs#203", ex17);
+					}
+					defaultInterpolatedStringHandler = new DefaultInterpolatedStringHandler(51, 9);
+					defaultInterpolatedStringHandler.AppendLiteral("[遮罩几何] 播放区=");
+					defaultInterpolatedStringHandler.AppendFormatted(num, "0");
+					defaultInterpolatedStringHandler.AppendLiteral("x");
+					defaultInterpolatedStringHandler.AppendFormatted(num2, "0");
+					defaultInterpolatedStringHandler.AppendLiteral(" 单幅=");
+					defaultInterpolatedStringHandler.AppendFormatted(num7, "0");
+					defaultInterpolatedStringHandler.AppendLiteral("x");
+					defaultInterpolatedStringHandler.AppendFormatted(num6, "0");
+					defaultInterpolatedStringHandler.AppendLiteral(" 半幅比=");
+					defaultInterpolatedStringHandler.AppendFormatted(num5, "0.###");
+					defaultInterpolatedStringHandler.AppendLiteral(" ");
+					defaultInterpolatedStringHandler.AppendLiteral("左距=");
+					defaultInterpolatedStringHandler.AppendFormatted(_maskPad, "0");
+					defaultInterpolatedStringHandler.AppendLiteral(" 窗口内容=");
+					defaultInterpolatedStringHandler.AppendFormatted(num10, "0");
+					defaultInterpolatedStringHandler.AppendLiteral("x");
+					defaultInterpolatedStringHandler.AppendFormatted(num11, "0");
+					defaultInterpolatedStringHandler.AppendLiteral(" 画面右边界=");
+					defaultInterpolatedStringHandler.AppendFormatted(_maskPad + num7, "0");
+					defaultInterpolatedStringHandler.AppendLiteral("(应 ≤ 窗口内容宽)");
+					Log(defaultInterpolatedStringHandler.ToStringAndClear());
+				}
+			}
+			catch (Exception)
+			{
+				Exception ex19;
+				QuietWarn("VideoView.xaml.cs#204", ex19);
+			}
+			try
+			{
+				double num12 = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+				if (_tlCtrl != null && Math.Abs(_tlCtrl.ClockRate - num12) > 0.0005)
+				{
+					_tlCtrl.ClockRate = num12;
+				}
+			}
+			catch (Exception)
+			{
+				Exception ex21;
+				QuietWarn("VideoView.xaml.cs#205", ex21);
+			}
+		}
+		catch (Exception ex23)
+		{
+			AppLogger.Warn("遮罩左右对比异常(自动退回合成片方案):" + ex23.Message);
+			_maskSplitActive = false;
+		}
+	}
+
+	private void ApplyMaskSplitClipOnly()
+	{
+		try
+		{
+			if (_maskSplitActive && !(_maskVw <= 20.0) && !(PreviewPlayerHost == null))
+			{
+				double num = Math.Clamp(_compareSplit, 0.0, 1.0);
+				double width = Math.Max(1.0, Math.Round(_maskVw * num));
+				double height = Math.Max(1.0, Math.Round((_maskVh > 20.0) ? _maskVh : PreviewPlayerHost.ActualHeight));
+				PreviewPlayerHost.Clip = new RectangleGeometry
+				{
+					Rect = new Rect(0.0, 0.0, width, height)
+				};
+				_baseClipPrev = new Rect(0.0, 0.0, width, height);
+				if (CompareSplitter != null)
+				{
+					PlaceSplitter(_maskPad + _maskVw * num);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#206", ex);
+		}
+	}
+
+	private void ToggleActivePlayback()
+	{
+		try
+		{
+			PlayWatchBegin("预览·播放/暂停");
+			if (_bothMode)
+			{
+				ToggleBothPlayback();
+				return;
+			}
+			if (_splitMode)
+			{
+				ToggleSplitPlayback();
+				return;
+			}
+			if (_compareMode || _instantPairActive)
+			{
+				if (!_effHasResult && string.IsNullOrEmpty(_effOutPath))
+				{
+					MediaPlayer? origMp = PreviewPlayer?.MediaPlayer;
+					MediaPlaybackSession? origSess = origMp?.PlaybackSession;
+					if (origMp != null && origSess != null)
+					{
+						if (origSess.PlaybackState == MediaPlaybackState.Playing)
+						{
+							SetCmpPlayGlyph(playing: false);
+							origMp.Pause();
+						}
+						else
+						{
+							SetCmpPlayGlyph(playing: true);
+							if (UseSelectedRangeBar)
+							{
+								double curSec = origSess.Position.TotalSeconds;
+								double segEnd = _effStart + Math.Max(0.2, _effRealLen);
+								if (curSec < _effStart - 0.1 || curSec >= segEnd - 0.06)
+								{
+									origSess.Position = TimeSpan.FromSeconds(_effStart);
+								}
+							}
+							double targetRate = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+							if (Math.Abs(origSess.PlaybackRate - targetRate) > 0.01 && origSess.IsSupportedPlaybackRateRange(targetRate, targetRate))
+							{
+								origSess.PlaybackRate = targetRate;
+							}
+							origMp.Play();
+							EnsureCmpTimer();
+						}
+						ShowCompareBarTemporarily();
+					}
+					return;
+				}
+				ToggleComparePlayback();
+				return;
+			}
+			MediaPlayer mediaPlayer = (_barOnOriginal ? _srcPlayer : _resPlayer)?.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = mediaPlayer?.PlaybackSession;
+			if (mediaPlayer == null || mediaPlaybackSession == null)
+			{
+				return;
+			}
+			_playReqAt = Environment.TickCount64;
+			MediaPlayer mediaPlayer2 = (_barOnOriginal ? _resPlayer : _srcPlayer)?.MediaPlayer;
+			if (mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+			{
+				SetCmpPlayGlyph(playing: false);
+				mediaPlayer.Pause();
+				try
+				{
+					mediaPlayer2?.Pause();
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#207", ex);
+				}
+			}
+			else
+			{
+				SetCmpPlayGlyph(playing: true);
+				if (UseSelectedRangeBar && _barOnOriginal)
+				{
+					double curSec = mediaPlaybackSession.Position.TotalSeconds;
+					double segEnd = _effStart + Math.Max(0.2, _effRealLen);
+					if (curSec < _effStart - 0.1 || curSec >= segEnd - 0.06)
+					{
+						try
+						{
+							mediaPlaybackSession.Position = TimeSpan.FromSeconds(_effStart);
+						}
+						catch (Exception ex2)
+						{
+							QuietWarn("VideoView.xaml.cs#208", ex2);
+						}
+					}
+					EnsureCmpTimer();
+				}
+				else if (mediaPlaybackSession.NaturalDuration.TotalSeconds > 0.05 && mediaPlaybackSession.Position >= mediaPlaybackSession.NaturalDuration - TimeSpan.FromMilliseconds(80.0))
+				{
+					try
+					{
+						mediaPlaybackSession.Position = TimeSpan.Zero;
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#208", ex2);
+					}
+				}
+				double targetRate = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+				if (Math.Abs(mediaPlaybackSession.PlaybackRate - targetRate) > 0.01 && mediaPlaybackSession.IsSupportedPlaybackRateRange(targetRate, targetRate))
+				{
+					mediaPlaybackSession.PlaybackRate = targetRate;
+				}
+				mediaPlayer.Play();
+				try
+				{
+					mediaPlayer2?.Play();
+				}
+				catch (Exception ex3)
+				{
+					QuietWarn("VideoView.xaml.cs#209", ex3);
+				}
+				try
+				{
+					if (mediaPlayer2 != null && !_compareMode)
+					{
+						double totalSeconds = mediaPlaybackSession.Position.TotalSeconds;
+						double num = mediaPlayer2.PlaybackSession?.Position.TotalSeconds ?? totalSeconds;
+						double num2 = (_barOnOriginal ? (num + _effStart) : (totalSeconds + _effStart));
+						if (Math.Abs((_barOnOriginal ? totalSeconds : num) - num2) > 0.5)
+						{
+							mediaPlayer2.PlaybackSession.Position = TimeSpan.FromSeconds(_barOnOriginal ? Math.Max(0.0, totalSeconds - _effStart) : Math.Max(0.0, num2));
+						}
+					}
+				}
+				catch (Exception ex4)
+				{
+					QuietWarn("VideoView.xaml.cs#210", ex4);
+				}
+			}
+			ShowCompareBarTemporarily();
+			UpdatePreviewDiag($"播放/暂停(视图={PreviewViewRadios?.SelectedIndex ?? (-1)})");
+		}
+		catch (Exception ex5)
+		{
+			QuietWarn("VideoView.xaml.cs#211", ex5);
+		}
+	}
+
+	private void CmpPlayBtn_Click(object sender, RoutedEventArgs e)
+	{
+		ToggleActivePlayback();
+	}
+
+	private void ApplyTimelineController(bool on)
+	{
+		try
+		{
+			if (on)
+			{
+				if ((object)_tlCtrl == null)
+				{
+					_tlCtrl = new MediaTimelineController();
+				}
+				MediaPlayer mediaPlayer = PreviewPlayer?.MediaPlayer;
+				MediaPlayer mediaPlayer2 = EffectPlayer?.MediaPlayer;
+				if (mediaPlayer != null)
+				{
+					mediaPlayer.TimelineController = _tlCtrl;
+				}
+				if (mediaPlayer2 != null)
+				{
+					mediaPlayer2.TimelineController = _tlCtrl;
+				}
+			}
+			else
+			{
+				if (!(_tlCtrl != null))
+				{
+					return;
+				}
+				try
+				{
+					_tlCtrl.Pause();
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#212", ex);
+				}
+				try
+				{
+					if (PreviewPlayer?.MediaPlayer != null)
+					{
+						PreviewPlayer.MediaPlayer.TimelineController = null;
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#213", ex2);
+				}
+				try
+				{
+					if (EffectPlayer?.MediaPlayer != null)
+					{
+						EffectPlayer.MediaPlayer.TimelineController = null;
+					}
+					return;
+				}
+				catch (Exception ex3)
+				{
+					QuietWarn("VideoView.xaml.cs#214", ex3);
+					return;
+				}
+			}
+		}
+		catch (Exception ex4)
+		{
+			AppLogger.Warn("时间轴控制器挂载异常:" + ex4.Message);
+		}
+	}
+
+	private async Task AlignMaskPairAsync(bool toMin, bool thenPlay, string why)
+	{
+		if (_maskAlignBusy)
+		{
+			return;
+		}
+		_maskAlignBusy = true;
+		_maskAlignAt = Environment.TickCount64;
+		try
+		{
+			if (!_maskSplitActive)
+			{
+				return;
+			}
+			MediaPlayer e = EffectPlayer?.MediaPlayer;
+			MediaPlayer o = PreviewPlayer?.MediaPlayer;
+			if (e == null || o == null)
+			{
+				return;
+			}
+			MediaPlaybackSession playbackSession = e.PlaybackSession;
+			MediaPlaybackSession playbackSession2 = o.PlaybackSession;
+			bool wasPlaying = false;
+			try
+			{
+				wasPlaying = playbackSession.PlaybackState == MediaPlaybackState.Playing;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#215", ex);
+			}
+			try
+			{
+				e.Pause();
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#216", ex2);
+			}
+			try
+			{
+				o.Pause();
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#217", ex3);
+			}
+			double pe = 0.0;
+			double po = 0.0;
+			try
+			{
+				pe = playbackSession.Position.TotalSeconds;
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#218", ex4);
+			}
+			try
+			{
+				po = playbackSession2.Position.TotalSeconds;
+			}
+			catch (Exception ex5)
+			{
+				QuietWarn("VideoView.xaml.cs#219", ex5);
+			}
+			double anchor = (toMin ? Math.Min(pe, po) : pe);
+			double num = 0.0;
+			try
+			{
+				num = playbackSession.NaturalDuration.TotalSeconds;
+			}
+			catch (Exception ex6)
+			{
+				QuietWarn("VideoView.xaml.cs#220", ex6);
+			}
+			if (num > 0.05)
+			{
+				anchor = Math.Clamp(anchor, 0.0, Math.Max(0.0, num - 0.02));
+			}
+			Task task = ((Math.Abs(pe - anchor) > 0.03) ? SeekAndVerifyAsync(e, anchor, 3) : Task.CompletedTask);
+			Task task2 = ((Math.Abs(po - anchor) > 0.03) ? SeekAndVerifyAsync(o, anchor, 3) : Task.CompletedTask);
+			await Task.WhenAll(task, task2).ConfigureAwait(continueOnCapturedContext: true);
+			if (Math.Abs(pe - po) > 0.03)
+			{
+				Log($"[对比] 遮罩对齐({why}):两条已拉到 {anchor:0.###}s(此前 片段 {pe:0.###} / 原片 {po:0.###},相差 {(pe - po) * 1000.0:0} ms)");
+			}
+			ApplyCmpRateToAll(force: false);
+			if (thenPlay)
+			{
+				PlayWatchStep("左右对比·补倍率(可能触发管线重定时)");
+			}
+			if (thenPlay || wasPlaying)
+			{
+				try
+				{
+					o.Play();
+				}
+				catch (Exception ex7)
+				{
+					QuietWarn("VideoView.xaml.cs#221", ex7);
+				}
+				try
+				{
+					e.Play();
+				}
+				catch (Exception ex8)
+				{
+					QuietWarn("VideoView.xaml.cs#222", ex8);
+				}
+				if (thenPlay)
+				{
+					PlayWatchStep("左右对比·两条 Play() 返回");
+				}
+				PlayWatchAfterApiCall();
+			}
+			OnUiThread(delegate
+			{
+				SetCmpPlayGlyph(thenPlay || wasPlaying);
+				ShowCompareBarTemporarily();
+			});
+		}
+		catch (Exception ex9)
+		{
+			AppLogger.Warn("遮罩对齐异常:" + ex9.Message);
+		}
+		finally
+		{
+			_maskAlignBusy = false;
+			_maskAlignAt = Environment.TickCount64;
+		}
+	}
+
+	private void RealignMaskIfIdle(double pe, double po, bool clipPlaying, bool origPlaying)
+	{
+		try
+		{
+			if (!_maskSplitActive || clipPlaying || origPlaying || _cmpSeekDrag || _dividerDrag)
+			{
+				return;
+			}
+			long num = Environment.TickCount64 - _maskAlignAt;
+			if (Math.Abs(pe - po) < 0.12)
+			{
+				_maskAlignTries = 0;
+			}
+			else if (num >= 700 && (_maskAlignTries < 4 || num >= 10000))
+			{
+				if (num >= 10000)
+				{
+					_maskAlignTries = 0;
+				}
+				_maskAlignTries++;
+				Log($"[对比] 停住态两条不同步(相差 {(pe - po) * 1000.0:0} ms;第 {_maskAlignTries} 次)→ 主动对齐一次");
+				AlignMaskPairAsync(toMin: true, thenPlay: false, "停住态兜底");
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#223", ex);
+		}
+	}
+
+	private void ToggleComparePlayback()
+	{
+		try
+		{
+			_userToggledPlayAfterResult = true;
+			// 2026-11-24: only a real user click flips this. Loading a source also
+			// calls SetCmpPlayGlyph(false), which must not be read as 'user paused'.
+			_cmpUserPlaying = !((_origSessionCache?.PlaybackState == MediaPlaybackState.Playing)
+				|| (EffectPlayer?.MediaPlayer?.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing));
+			PlayWatchBegin(_cmpSingle ? "对比·起播(单播放器)" : "对比·起播(左右两条)");
+			if (_cmpSingle)
+			{
+				MediaPlayer mediaPlayer = EffectPlayer.MediaPlayer;
+				MediaPlaybackSession mediaPlaybackSession = mediaPlayer?.PlaybackSession;
+				if (mediaPlayer == null || mediaPlaybackSession == null)
+				{
+					return;
+				}
+				if (mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing)
+				{
+					SetCmpPlayGlyph(playing: false);
+					mediaPlayer.Pause();
+					PlayWatchAfterApiCall();
+					return;
+				}
+				SetCmpPlayGlyph(playing: true);
+				PlayWatchStep("单播放器·已给按钮反馈");
+				if (mediaPlaybackSession.NaturalDuration.TotalSeconds > 0.05 && mediaPlaybackSession.Position >= mediaPlaybackSession.NaturalDuration - TimeSpan.FromMilliseconds(80.0))
+				{
+					try
+					{
+						mediaPlaybackSession.Position = TimeSpan.Zero;
+					}
+					catch (Exception ex)
+					{
+						QuietWarn("VideoView.xaml.cs#224", ex);
+					}
+				}
+				PlayWatchStep("单播放器·片尾归零(seek)");
+				ApplyCmpRateToAll(force: false);
+				PlayWatchStep("单播放器·补倍率(可能触发管线重定时)");
+				mediaPlayer.Play();
+				PlayWatchAfterApiCall();
+				PlayWatchStep("单播放器·Play() 返回");
+				ShowCompareBarTemporarily();
+				return;
+			}
+			if (_maskSplitActive)
+			{
+				bool flag = false;
+				try
+				{
+					MediaPlayerElement effectPlayer = EffectPlayer;
+					flag = (object)effectPlayer != null && effectPlayer.MediaPlayer?.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing;
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#225", ex2);
+				}
+				if (flag)
+				{
+					SetCmpPlayGlyph(playing: false);
+					try
+					{
+						PreviewPlayer.MediaPlayer?.Pause();
+					}
+					catch (Exception ex3)
+					{
+						QuietWarn("VideoView.xaml.cs#226", ex3);
+					}
+					try
+					{
+						EffectPlayer.MediaPlayer?.Pause();
+					}
+					catch (Exception ex4)
+					{
+						QuietWarn("VideoView.xaml.cs#227", ex4);
+					}
+					PlayWatchAfterApiCall();
+					AlignMaskPairAsync(toMin: true, thenPlay: false, "暂停后");
+					return;
+				}
+				SetCmpPlayGlyph(playing: true);
+				try
+				{
+					MediaPlaybackSession mediaPlaybackSession2 = EffectPlayer?.MediaPlayer?.PlaybackSession;
+					if (mediaPlaybackSession2 != null && mediaPlaybackSession2.NaturalDuration.TotalSeconds > 0.05 && mediaPlaybackSession2.Position >= mediaPlaybackSession2.NaturalDuration - TimeSpan.FromMilliseconds(120.0))
+					{
+						ReplayFromStartAsync();
+						return;
+					}
+				}
+				catch (Exception ex5)
+				{
+					QuietWarn("VideoView.xaml.cs#228", ex5);
+				}
+				AlignMaskPairAsync(toMin: false, thenPlay: true, "起播前");
+				return;
+			}
+			if (_maskSplitActive)
+			{
+				_maskSplitPlaying = true;
+			}
+			if (_maskSplitActive && _tlCtrl == null)
+			{
+				ApplyTimelineController(on: true);
+			}
+			if (TlActive && _tlCtrl != null)
+			{
+				if (_tlCtrl.State == MediaTimelineControllerState.Running)
+				{
+					SetCmpPlayGlyph(playing: false);
+					_tlCtrl.Pause();
+					_maskSplitPlaying = false;
+					ApplyTimelineController(on: false);
+					try
+					{
+						ApplyCmpRateToAll(force: false);
+					}
+					catch (Exception ex6)
+					{
+						QuietWarn("VideoView.xaml.cs#229", ex6);
+					}
+					PlayWatchAfterApiCall();
+				}
+				else
+				{
+					SetCmpPlayGlyph(playing: true);
+					ApplyCmpRateToAll(force: false);
+					_tlCtrl.Start();
+					PlayWatchAfterApiCall();
+					ShowCompareBarTemporarily();
+				}
+				return;
+			}
+			MediaPlayer mediaPlayer2 = EffectPlayer.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession3 = mediaPlayer2?.PlaybackSession;
+			if (mediaPlayer2 == null || mediaPlaybackSession3 == null)
+			{
+				return;
+			}
+			MediaPlayer mediaPlayer3 = PreviewPlayer.MediaPlayer;
+			MediaPlaybackSession? origSession = mediaPlayer3?.PlaybackSession;
+			if (mediaPlaybackSession3.PlaybackState == MediaPlaybackState.Playing || origSession?.PlaybackState == MediaPlaybackState.Playing)
+			{
+				// 零延迟暂停：直接同步停两条流，不做暂停后 AlignSplitSourceAsync 的 flush seek
+				SetCmpPlayGlyph(playing: false);
+				mediaPlayer2.Pause();
+				mediaPlayer3?.Pause();
+				PlayWatchAfterApiCall();
+			}
+			else
+			{
+				double origBase = EffectiveOrigStart;
+				bool atEnd = mediaPlaybackSession3.NaturalDuration.TotalSeconds > 0.05
+					&& mediaPlaybackSession3.Position >= mediaPlaybackSession3.NaturalDuration - TimeSpan.FromMilliseconds(80.0);
+				if (atEnd)
+				{
+					mediaPlaybackSession3.Position = TimeSpan.Zero;
+					if (origSession != null)
+					{
+						origSession.Position = TimeSpan.FromSeconds(origBase);
+					}
+				}
+				else if (origSession != null)
+				{
+					double expectedOrig = origBase + mediaPlaybackSession3.Position.TotalSeconds;
+					if (Math.Abs(origSession.Position.TotalSeconds - expectedOrig) > 0.25)
+					{
+						origSession.Position = TimeSpan.FromSeconds(Math.Max(0.0, expectedOrig));
+					}
+				}
+				SetCmpPlayGlyph(playing: true);
+				double targetRate = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+				if (Math.Abs(mediaPlaybackSession3.PlaybackRate - targetRate) > 0.01 && mediaPlaybackSession3.IsSupportedPlaybackRateRange(targetRate, targetRate))
+				{
+					mediaPlaybackSession3.PlaybackRate = targetRate;
+				}
+				if (origSession != null && Math.Abs(origSession.PlaybackRate - targetRate) > 0.01 && origSession.IsSupportedPlaybackRateRange(targetRate, targetRate))
+				{
+					origSession.PlaybackRate = targetRate;
+				}
+				// 零延迟起播：直接同步 Play()，不阻塞等待 SeekAndVerifyAsync；细微漂移由 PLL 锁相无感收敛
+				mediaPlayer2.Play();
+				mediaPlayer3?.Play();
+				PlayWatchAfterApiCall();
+				ShowCompareBarTemporarily();
+			}
+		}
+		catch (Exception ex8)
+		{
+			QuietWarn("VideoView.xaml.cs#231", ex8);
+		}
+	}
+
+	private void PlayerArea_Tapped(object sender, TappedRoutedEventArgs e)
+	{
+		if (Environment.TickCount64 - _splitterTouchTick < 450)
+		{
+			return;
+		}
+		try
+		{
+			if (CompareBar != null && CompareBar.Visibility == Visibility.Visible)
+			{
+				Point position = e.GetPosition(CompareBar);
+				if (position.X >= 0.0 && position.X <= CompareBar.ActualWidth && position.Y >= 0.0)
+				{
+					_ = position.Y;
+					_ = CompareBar.ActualHeight;
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#232", ex);
+		}
+	}
+
+	private void CmpSeek_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+	{
+		if (_cmpSeekSync)
+		{
+			return;
+		}
+		if (TlActive && _tlCtrl != null)
+		{
+			try
+			{
+				double num = ((_effRealLen > 0.1) ? _effRealLen : 5.0);
+				double num2 = Math.Clamp(CmpSeek.Value, 0.0, 100.0) / 100.0;
+				double val = (_maskSplitActive ? (num2 * num) : (_effStart + num2 * num));
+				_tlCtrl.Position = TimeSpan.FromSeconds(Math.Max(0.0, val));
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#233", ex);
+			}
+			ShowCompareBarTemporarily();
+			return;
+		}
+		try
+		{
+			double 比例 = Math.Clamp(CmpSeek.Value, 0.0, 100.0) / 100.0;
+			// 【2026-11-23 自检修复】A/B 与左右对比各有两条真正在播的播放器(原片条 + 成片条),
+			// 而下面那段只认 EffectPlayer / 源文件条 / 成片条 ⇒ 在这两种视图里拖进度条
+			// 只让一个看不见、而且已经暂停的播放器跳了位置,画面纹丝不动(用户实测:拖了没反应)。
+				if (_bothMode || _splitMode)
+				{
+					double 段长a = Math.Max(0.2, _effRealLen);
+					double 段内a = 比例 * 段长a;
+					double origBaseA = EffectiveOrigStart;
+					MediaPlayer 原片条 = (_bothMode ? BothPlayerL : CmpPlayerTop)?.MediaPlayer;
+					MediaPlayer 成片条 = (_bothMode ? BothPlayerR : CmpPlayerBottom)?.MediaPlayer;
+					bool 需校验 = false;
+					try
+					{
+						需校验 = 原片条?.PlaybackSession?.PlaybackState != MediaPlaybackState.Playing;
+					}
+					catch (Exception exA)
+					{
+						QuietWarn("VideoView.xaml.cs#seekBothState", exA);
+					}
+					if (原片条 != null)
+					{
+						if (_cmpSeekDrag)
+						{
+							RequestSeek(原片条, origBaseA + 段内a, 需校验);
+						}
+						else
+						{
+							ApplySeekNow(原片条, origBaseA + 段内a, 需校验);
+						}
+					}
+					if (成片条 != null)
+					{
+						if (_cmpSeekDrag)
+						{
+							RequestSeek(成片条, 段内a, 需校验);
+						}
+						else
+						{
+							ApplySeekNow(成片条, 段内a, 需校验);
+						}
+					}
+					ShowCompareBarTemporarily();
+					return;
+				}
+				MediaPlayer mediaPlayer = ((_compareMode || _instantPairActive) ? (_barOnOriginal ? PreviewPlayer : EffectPlayer) : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
+				MediaPlaybackSession mediaPlaybackSession = mediaPlayer?.PlaybackSession;
+				if (mediaPlayer == null || mediaPlaybackSession == null)
+				{
+					return;
+				}
+				double num3 = 0.0;
+				try
+				{
+					num3 = mediaPlaybackSession.NaturalDuration.TotalSeconds;
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#234", ex2);
+				}
+				if (num3 <= 0.05)
+				{
+					return;
+				}
+				double num4;
+				if (UseSelectedRangeBar)
+				{
+					double segLen = Math.Max(0.2, _effRealLen);
+					double rel = 比例 * segLen;
+					num4 = Math.Clamp(_effStart + rel, 0.0, Math.Max(0.0, num3 - 0.02));
+					if (CmpTime != null)
+					{
+						CmpTime.Text = EffTime(_effStart + rel) + " / " + EffTime(_effStart + segLen);
+					}
+				}
+				else
+				{
+					num4 = 比例 * num3;
+				}
+				bool verify = false;
+				try
+				{
+					verify = mediaPlaybackSession.PlaybackState != MediaPlaybackState.Playing;
+				}
+				catch (Exception ex3)
+				{
+					QuietWarn("VideoView.xaml.cs#235", ex3);
+				}
+				_seekEvtCount++;
+				double origBaseB = EffectiveOrigStart;
+				if (_cmpSeekDrag)
+				{
+					RequestSeek(mediaPlayer, num4, verify);
+					if ((_compareMode || _instantPairActive) && !_cmpSingle && !_barOnOriginal)
+					{
+						RequestSeek(PreviewPlayer.MediaPlayer, _maskSplitActive ? num4 : (origBaseB + num4), verify);
+					}
+					return;
+				}
+				ApplySeekNow(mediaPlayer, num4, verify);
+				if ((_compareMode || _instantPairActive) && !_cmpSingle && !_barOnOriginal)
+				{
+					ApplySeekNow(PreviewPlayer.MediaPlayer, _maskSplitActive ? num4 : (origBaseB + num4), verify: true);
+				}
+			ShowCompareBarTemporarily();
+		}
+		catch (Exception ex4)
+		{
+			QuietWarn("VideoView.xaml.cs#236", ex4);
+		}
+	}
+
+	private void HookSeekSliderPointer()
+	{
+		try
+		{
+			if (!(CmpSeek == null) && !_cmpSeekHooked)
+			{
+				CmpSeek.AddHandler(UIElement.PointerPressedEvent, (PointerEventHandler)delegate
+				{
+					_cmpSeekDrag = true;
+					_seekEvtCount = 0;
+					_seekDoCount = 0;
+				}, handledEventsToo: true);
+				CmpSeek.AddHandler(UIElement.PointerReleasedEvent, (PointerEventHandler)delegate
+				{
+					_cmpSeekDrag = false;
+					ApplyWantedSeek();
+					ShowCompareBarTemporarily();
+				}, handledEventsToo: true);
+				CmpSeek.AddHandler(UIElement.PointerCaptureLostEvent, (PointerEventHandler)delegate
+				{
+					_cmpSeekDrag = false;
+					ApplyWantedSeek();
+				}, handledEventsToo: true);
+				_cmpSeekHooked = true;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#237", ex);
+		}
+	}
+
+	private void PlayerArea_SizeChanged(object sender, SizeChangedEventArgs e)
+	{
+		LayoutZoomPane();
+		if (_bothMode)
+		{
+			LayoutBothPanes();
+			SyncBothFrom(BothScrollL);
+		}
+		ApplyZoomClip();
+		ApplyPlayerClip();
+		ApplyOriginalHalfScale(_origHalfLeft);
+		if (_maskSplitActive)
+		{
+			try
+			{
+				TryMaskSplit(isSplit: true);
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#238", ex);
+			}
+		}
+		RefreshSplitterPlacement();
+		// 面板换尺寸时交换链也要换 —— 不换的话画面会按旧尺寸拉伸,越拖越糊。
+
+	}
+
+	private void ApplyZoomClip()
+	{
+		try
+		{
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#239", ex);
+		}
+	}
+
+	private void LogZoomGeometry(string why)
+	{
+		try
+		{
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#241", ex);
+		}
+	}
+
+	private void PlaceSplitter(double localX)
+	{
+		try
+		{
+			_splitterContentX = localX;
+			// 分割线画在屏幕坐标系（PlayerArea）上：对比/左右模式缩放和平移时，线必须稳稳锚定在屏幕坐标（默认居中），
+			// 不再减去 ZoomScroll.HorizontalOffset 把线拖飞出屏幕；由两层播放器的 Clip 映射到 ZoomPane 局部坐标对齐中缝。
+			double offset = ((ZoomScroll != null && ZoomScroll.Visibility == Visibility.Visible && !_compareMode && !_twoFileBoth) ? ZoomScroll.HorizontalOffset : 0.0);
+			double a = localX - offset;
+			if (!(CompareSplitter == null))
+			{
+				// 【2026-11-24】定位收拢到 MoveSplitVisual —— 见该方法注释。
+				MoveSplitVisual(a);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#242", ex);
+		}
+	}
+
+	private void SyncSplitterScroll()
+	{
+		if (!double.IsNaN(_splitterContentX))
+		{
+			PlaceSplitter(_splitterContentX);
+		}
+	}
+
+	/// <summary>
+	/// 把「分割线 + 抓握把手」平移到内容坐标 centerX 处。
+	/// 【2026-11-24】这两个元素在 XAML 里都是 HorizontalAlignment="Left" 且排在容器 0 位,
+	/// 位置完全由 TranslateTransform.X 决定 —— 窗口尺寸变化时不需要重算任何绝对值,
+	/// 也就不会出现"线留在上一次的位置"这种跳变(Margin 方案的老毛病)。
+	/// </summary>
+	private void MoveSplitVisual(double centerX)
+	{
+		double x = Math.Round(centerX);
+		if (CompareSplitter != null)
+		{
+			double a = x - CompareSplitter.Width / 2.0;
+			if (CompareSplitter.RenderTransform is TranslateTransform t1)
+			{
+				t1.X = a;
+			}
+			else
+			{
+				CompareSplitter.RenderTransform = new TranslateTransform
+				{
+					X = a
+				};
+			}
+		}
+		if (CmpSplitHandle != null && CmpSplitHandle.Visibility == Visibility.Visible)
+		{
+			double b = x - CmpSplitHandle.Width / 2.0;
+			if (CmpSplitHandle.RenderTransform is TranslateTransform t2)
+			{
+				t2.X = b;
+			}
+			else
+			{
+				CmpSplitHandle.RenderTransform = new TranslateTransform
+				{
+					X = b
+				};
+			}
+		}
+	}
+
+	private void CmpSplitHandle_PointerEntered(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			if (CmpSplitHandle != null)
+			{
+				// hover 提亮:把手本身与三道抓握纹一起亮,给"这里能拖"的反馈。
+				CmpSplitHandle.Opacity = 1.0;
+				CmpSplitHandle.Background = AppBrush("AppAccentBrush", this);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitHandleHover", ex);
+		}
+	}
+
+	private void CmpSplitHandle_PointerExited(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			if (CmpSplitHandle != null)
+			{
+				CmpSplitHandle.Opacity = 0.92;
+				CmpSplitHandle.Background = AppBrush("AppPanelBrush", this);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitHandleHoverOut", ex);
+		}
+	}
+
+	private void CmpSplitHandle_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			CmpSplitHandle?.CapturePointer(e.Pointer);
+			_splitHandleDrag = true;
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitHandleDown", ex);
+		}
+	}
+
+	private void CmpSplitHandle_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (!_splitHandleDrag)
+		{
+			return;
+		}
+		try
+		{
+			Point pos = e.GetCurrentPoint(PlayerArea).Position;
+			double aw = PlayerArea?.ActualWidth ?? 0.0;
+			if (aw > 40.0)
+			{
+				// 拖把手 = 改比例,与拖 CompareSplitter 完全同一套语义,避免两套手感。
+				if (ZoomNow() > 1.001 || !_twoFileBoth || _splitFrameVw <= 20.0)
+				{
+					_compareSplit = Math.Clamp(pos.X / aw, 0.02, 0.98);
+				}
+				else
+				{
+					_compareSplit = Math.Clamp((pos.X - _splitFramePadX) / _splitFrameVw, 0.02, 0.98);
+				}
+				if (!_twoFileBoth)
+				{
+					if (_previewViewMode == 3 && !_effHasResult && string.IsNullOrEmpty(_effOutPath))
+					{
+						SyncPendingSplitColumn();
+					}
+					else
+					{
+						RefreshSplitterPlacement();
+					}
+				}
+				// 【2026-11-24 架构改造】拖动过程中画面尺寸没变,变的只有分割位置,
+				// 所以只更新裁剪矩形就够了(改一个 Rect,不动布局)。
+				// 例外:刚进视图还没算过画面尺寸时,先走一次完整布局把 _splitFrameVw 填上。
+				if (_splitFrameVw <= 1.0)
+				{
+					ApplyTwoFileLayout();
+				}
+				else
+				{
+					ApplySplitClipOnly();
+				}
+				// 【2026-11-24 修复】同步更新 _splitRatio 与裁剪。
+				if (_splitMode)
+				{
+					_splitRatio = Math.Clamp(_compareSplit, 0.02, 0.98);
+					UpdateSplitClips();
+				}
+				// 交换链的两个视口按同一个比例切,否则拖完一条线画面没跟着动。
+
+			}
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitHandleMove", ex);
+		}
+	}
+
+	private void CmpSplitHandle_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			_splitHandleDrag = false;
+			CmpSplitHandle?.ReleasePointerCapture(e.Pointer);
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitHandleUp", ex);
+		}
+	}
+
+	private void RefreshSplitterPlacement()
+	{
+		try
+		{
+			if (_maskSplitActive && !(_maskVw <= 20.0))
+			{
+				PlaceSplitter(_maskPad + _maskVw * Math.Clamp(_compareSplit, 0.0, 1.0));
+				return;
+			}
+			// 【2026-11-23 修复】非遮罩模式下这里原来是空的 ⇒ 窗口 resize / 全屏时
+			// 没有任何人重算分割线位置,线就一直留在旧像素上。现在按当前布局重新量。
+			var (w, h) = ContentSize();
+			// 【2026-11-23 修复】A/B 与遮罩模式下 LayoutZoomPane 直接早退(交给 LayoutBothPanes /
+			// UpdateSplitClips),ZoomPane 的宽高就停在进模式前的旧值 ⇒ 按它算中线会偏到一侧。
+			// 分割线画在 PlayerArea 里,量它自己的尺寸才是线真正要对齐的宽度。
+			if (_bothMode || _splitMode)
+			{
+				double areaW = PlayerArea?.ActualWidth ?? 0.0;
+				double areaH = PlayerArea?.ActualHeight ?? 0.0;
+				if (areaW > 40.0)
+				{
+					w = areaW;
+				}
+				if (areaH > 40.0)
+				{
+					h = areaH;
+				}
+			}
+			if (w <= 40.0 || h <= 40.0)
+			{
+				return;
+			}
+			if (_twoFileBoth)
+			{
+				if (ZoomNow() <= 1.001 && Math.Abs(_compareSplit - 0.5) < 0.001)
+				{
+					PlaceSplitter(Math.Floor(w / 2.0));
+				}
+				else
+				{
+					ApplyTwoFileSplitClipsForCurrentZoom();
+				}
+				return;
+			}
+			if (!_effHasResult && string.IsNullOrEmpty(_effOutPath) && _previewViewMode == 3)
+			{
+				SyncPendingSplitColumn();
+				return;
+			}
+			if (_compareMode || _cmpSingle || _origHalfLeft)
+			{
+				PlaceSplitter(_origHalfLeft ? (w / 2.0) : LineScreenX(_compareSplit, w, h));
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#243", ex);
+		}
+	}
+
+	private void ApplyCompareSplit()
+	{
+		ApplyPlayerClip();
+	}
+
+	private (double W, double H) ContentSize()
+	{
+		double num = ZoomPane?.Width ?? double.NaN;
+		double num2 = ZoomPane?.Height ?? double.NaN;
+		if (double.IsNaN(num) || double.IsInfinity(num) || num <= 8.0)
+		{
+			num = PlayerArea?.ActualWidth ?? 0.0;
+		}
+		if (double.IsNaN(num2) || double.IsInfinity(num2) || num2 <= 8.0)
+		{
+			num2 = PlayerArea?.ActualHeight ?? 0.0;
+		}
+		if (double.IsNaN(num) || num <= 8.0)
+		{
+			num = ZoomScroll?.ViewportWidth ?? 0.0;
+		}
+		if (double.IsNaN(num2) || num2 <= 8.0)
+		{
+			num2 = ZoomScroll?.ViewportHeight ?? 0.0;
+		}
+		return (W: num, H: num2);
+	}
+
+	private void ApplyPlayerClip()
+	{
+		try
+		{
+			bool flag = _zmWant && !string.IsNullOrEmpty(_zmWantPath) && File.Exists(_zmWantPath);
+			if (flag != _zmOn)
+			{
+				EnableBothZoom(flag);
+			}
+			bool flag2 = _previewViewMode == 3;
+			bool flag3 = flag2 && _twoFileWant && !string.IsNullOrEmpty(_twoFileSrc) && !string.IsNullOrEmpty(_twoFileProc);
+if (flag3 != _twoFileBoth)
+			{
+				SetTwoFileBoth(flag3);
+			}
+			if (_twoFileBoth)
+			{
+				ApplyTwoFileLayout();
+				return;
+			}
+			if (_zmOn)
+			{
+				ApplyBothZoom("");
+				return;
+			}
+			Grid grid = _srcHost ?? PreviewPlayerHost;
+			if (grid == null)
+			{
+				return;
+			}
+			var (num, num2) = ContentSize();
+			if (num <= 8.0 || num2 <= 8.0)
+			{
+				return;
+			}
+			if ((object)_playerClip == null)
+			{
+				_playerClip = new RectangleGeometry();
+			}
+			if (_cmpSingle)
+			{
+				double num3 = (flag2 ? _cmpSplitBaked : 0.5);
+				_playerClip.Rect = new Rect(0.0, 0.0, Math.Round(num), Math.Round(num2));
+				PreviewPlayerHost.Clip = _playerClip;
+				if (CompareSplitter != null)
+				{
+					double localX = ((_maskSplitActive && _maskVw > 20.0) ? (_maskPad + _maskVw * Math.Clamp(num3, 0.0, 1.0)) : LineScreenX(num3, num, num2));
+					PlaceSplitter(localX);
+				}
+			}
+			if (_origHalfLeft)
+			{
+				ApplyOrigHalfClipForCurrentZoom();
+				return;
+			}
+			if (!_effHasResult && string.IsNullOrEmpty(_effOutPath) && _previewViewMode == 3)
+			{
+				SyncPendingSplitColumn();
+				return;
+			}
+			double num4 = Math.Round(_origHalfLeft ? (num / 2.0) : ((_maskSplitActive && _maskVw > 20.0) ? (_maskPad + _maskVw * Math.Clamp(_compareSplit, 0.0, 1.0)) : (_compareMode ? LineScreenX(_compareSplit, num, num2) : num)));
+			double height = Math.Round(num2);
+			if (!_maskSplitActive || !(_maskVw > 20.0))
+			{
+				_playerClip.Rect = new Rect(0.0, 0.0, num4, height);
+				grid.Clip = _playerClip;
+				_baseClipPrev = _playerClip.Rect;
+				if (CompareSplitter != null)
+				{
+					PlaceSplitter(num4);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#244", ex);
+		}
+	}
+
+	private double LineScreenX(double ratio, double w, double h)
+	{
+		return AlhPro.Core.SplitterGeometry.ScreenX(ratio, w, h, _cmpLoadedW, _cmpLoadedH);
+	}
+
+	private void ApplyOriginalHalfScale(bool on)
+	{
+		try
+		{
+			if (PreviewPlayerHost == null)
+			{
+				return;
+			}
+			if (!on)
+			{
+				PreviewPlayerHost.ClearValue(FrameworkElement.WidthProperty);
+				PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+				return;
+			}
+			double item = ContentSize().W;
+			if (item <= 40.0)
+			{
+				AppLogger.Info($"[布局] 半幅版式:播放区宽度还不可用({item:0})→ 等布局完成后再摆(尺寸变化时会补)");
+				return;
+			}
+			PreviewPlayerHost.Width = Math.Round(item / 2.0);
+			PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
+			AppLogger.Info($"[布局] 半幅版式:播放区宽 {item:0} → 原片容器收成左半格 {Math.Round(item / 2.0):0}px");
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#245", ex);
+		}
+	}
+
+	private void UpdateCompareLabels()
+	{
+		try
+		{
+			bool flag = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
+			if (CmpLabelLeftText != null)
+			{
+				CmpLabelLeftText.Text = (string.IsNullOrEmpty(_cmpSrcSpec) ? "原片" : ("原片 · " + _cmpSrcSpec));
+			}
+			if (CmpLabelRightText != null)
+			{
+				CmpLabelRightText.Text = ((!flag) ? "待生成" : (string.IsNullOrEmpty(_cmpOutSpec) ? "处理后" : ("处理后 · " + _cmpOutSpec)));
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#246", ex);
+		}
+	}
+
+	private void CompareSplitter_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		if (!_zmOn && _compareMode)
+		{
+			_dividerDrag = true;
+			_splitterTouchTick = Environment.TickCount64;
+			try
+			{
+				CompareSplitter.CapturePointer(e.Pointer);
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#247", ex);
+			}
+			UpdateCompareFromPointer(e);
+			e.Handled = true;
+		}
+	}
+
+	private void CompareSplitter_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (_dividerDrag)
+		{
+			_splitterTouchTick = Environment.TickCount64;
+			UpdateCompareFromPointer(e);
+			e.Handled = true;
+		}
+	}
+
+	private void ApplyOrigHalfClipForCurrentZoom()
+	{
+		try
+		{
+			if (!_origHalfLeft || PreviewPlayerHost == null)
+			{
+				return;
+			}
+			double viewW = ZoomScroll?.ViewportWidth ?? 0.0;
+			if (viewW <= 8.0)
+			{
+				viewW = PlayerArea?.ActualWidth ?? 0.0;
+			}
+			var (paneW, paneH) = ContentSize();
+			if (viewW <= 8.0 || paneW <= 8.0 || paneH <= 8.0)
+			{
+				return;
+			}
+			double z = Math.Max(1.0, ZoomScroll?.ZoomFactor ?? _zoomZ);
+			double offX = ((z > 1.001) ? (ZoomScroll?.HorizontalOffset ?? _panX) : 0.0);
+			double screenMidX = Math.Round(viewW * 0.5);
+			// 把未生成预览时的左半原片严格裁切到屏幕中线（ZoomPane 局部坐标 (offX + screenMidX) / z），
+			// 无论放大到多少倍或如何平移，左边画面绝不越过中间分隔线 1 像素。
+			double clipX = Math.Clamp((offX + screenMidX) / z, 1.0, paneW);
+			if ((object)_playerClip == null)
+			{
+				_playerClip = new RectangleGeometry();
+			}
+			_playerClip.Rect = new Rect(0.0, 0.0, clipX, Math.Round(paneH));
+			PreviewPlayerHost.Clip = _playerClip;
+			_baseClipPrev = _playerClip.Rect;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#origHalfZoomClip", ex);
+		}
+	}
+
+	private void CompareSplitter_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		_dividerDrag = false;
+		_splitterTouchTick = Environment.TickCount64;
+		try
+		{
+			CompareSplitter?.ReleasePointerCapture(e.Pointer);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#248", ex);
+		}
+		if (_twoFileBoth)
+		{
+			ApplySplitClipOnly();
+		}
+		else if (_maskSplitActive)
+		{
+			ApplyMaskSplitClipOnly();
+		}
+		else
+		{
+			ApplyPreviewView();
+		}
+		e.Handled = true;
+	}
+
+	private void UpdateCompareFromPointer(PointerRoutedEventArgs e)
+	{
+		try
+		{
+			double aw = PlayerArea?.ActualWidth ?? 0.0;
+			if (aw <= 40.0)
+			{
+				return;
+			}
+			double screenX = e.GetCurrentPoint(PlayerArea).Position.X;
+			if (ZoomNow() > 1.001 || !_twoFileBoth || _splitFrameVw <= 20.0)
+			{
+				_compareSplit = Math.Clamp(screenX / aw, 0.02, 0.98);
+			}
+			else
+			{
+				_compareSplit = Math.Clamp((screenX - _splitFramePadX) / _splitFrameVw, 0.02, 0.98);
+			}
+			_splitDragTick = Environment.TickCount64;
+			if (_twoFileBoth)
+			{
+				ApplySplitClipOnly();
+			}
+			else if (_previewViewMode == 3 && !_effHasResult && string.IsNullOrEmpty(_effOutPath))
+			{
+				SyncPendingSplitColumn();
+			}
+			else
+			{
+				ApplyCompareSplit();
+			}
+			if (_maskSplitActive)
+			{
+				ApplyMaskSplitClipOnly();
+			}
+
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#249", ex);
+		}
+	}
+
+	private double RatioFromScreenX(double x, double w, double h)
+	{
+		if (_twoFileBoth && _splitFrameVw > 20.0)
+		{
+			return Math.Clamp((x - _splitFramePadX) / _splitFrameVw, 0.02, 0.98);
+		}
+		if (_maskSplitActive && _maskVw > 20.0)
+		{
+			return Math.Clamp((x - _maskPad) / _maskVw, 0.02, 0.98);
+		}
+		if (_cmpLoadedW <= 0 || _cmpLoadedH <= 0 || h <= 8.0)
+		{
+			return Math.Clamp(x / w, 0.03, 0.97);
+		}
+		double num = (double)_cmpLoadedW / (double)_cmpLoadedH;
+		double num2 = ((w / h > num) ? (h * num) : w);
+		double num3 = (w - num2) / 2.0;
+		return Math.Clamp((x - num3) / num2, 0.03, 0.97);
+	}
+
+	/// <summary>
+	/// Left/Right compare fallback ticker.
+	/// 2026-11-24: PositionChanged goes silent in practice, so control logic
+	/// must not depend on it. Drive wrap/restart from a 200ms ticker.
+	/// </summary>
+	private void EnsureCmpTimer()
+	{
+		try
+		{
+			if (_cmpTimer == null)
+			{
+				_cmpTimer = new DispatcherTimer
+				{
+					Interval = TimeSpan.FromMilliseconds(200)
+				};
+				_cmpTimer.Tick += CmpTick;
+			}
+			if (!_cmpTimer.IsEnabled)
+			{
+				_cmpTimer.Start();
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#cmpTimerStart", ex);
+		}
+	}
+
+	private void CmpTick(object? sender, object e)
+	{
+		try
+		{
+			if (UseSelectedRangeBar && !_bothMode && !_splitMode)
+			{
+				MediaPlayer? origMp = (_compareMode ? PreviewPlayer : (_srcPlayer ?? PreviewPlayer))?.MediaPlayer;
+				MediaPlaybackSession? origSe = origMp?.PlaybackSession;
+				if (origMp != null && origSe != null)
+				{
+					double pos = origSe.Position.TotalSeconds;
+					bool playing = origSe.PlaybackState == MediaPlaybackState.Playing;
+					if (playing)
+					{
+						EnforceSegmentBounds(origMp, origSe, pos, sourceAxis: true);
+						pos = origSe.Position.TotalSeconds;
+					}
+					if (!_cmpSeekDrag && CmpSeek != null)
+					{
+						double segLen = Math.Max(0.2, _effRealLen);
+						double rel = Math.Clamp(pos - _effStart, 0.0, segLen);
+						double pct = Math.Clamp(rel / segLen * 100.0, 0.0, 100.0);
+						_cmpSeekSync = true;
+						try
+						{
+							if (Math.Abs(CmpSeek.Value - pct) > 0.35)
+							{
+								CmpSeek.Value = pct;
+							}
+							if (CmpTime != null)
+							{
+								CmpTime.Text = EffTime(_effStart + rel) + " / " + EffTime(_effStart + segLen);
+							}
+						}
+						finally
+						{
+							_cmpSeekSync = false;
+						}
+					}
+				}
+				return;
+			}
+			if (!_compareMode || _bothMode || _cmpSingle)
+			{
+				return;
+			}
+			MediaPlaybackSession? src = _origSessionCache ?? PreviewPlayer?.MediaPlayer?.PlaybackSession;
+			MediaPlaybackSession? eff = EffectPlayer?.MediaPlayer?.PlaybackSession;
+			if (src == null || eff == null)
+			{
+				return;
+			}
+			double origBase = EffectiveOrigStart;
+			double len = Math.Max(0.2, _effRealLen);
+			double effPos = eff.Position.TotalSeconds;
+			double srcPos = src.Position.TotalSeconds - origBase;
+			long now = Environment.TickCount64;
+			if (!_cmpUserPlaying)
+			{
+				if (src.PlaybackState == MediaPlaybackState.Playing)
+				{
+					src.MediaPlayer?.Pause();
+				}
+				if (eff.PlaybackState == MediaPlaybackState.Playing)
+				{
+					eff.MediaPlayer?.Pause();
+				}
+				return;
+			}
+			bool atEnd = effPos >= len - 0.06 || srcPos >= len - 0.06;
+			if (atEnd)
+			{
+				if (!_loopSeg)
+				{
+					if (now - _cmpStopAt >= 800)
+					{
+						_cmpStopAt = now;
+						SetCmpPlayGlyph(playing: false);
+						try
+						{
+							src.MediaPlayer?.Pause();
+							eff.MediaPlayer?.Pause();
+						}
+						catch (Exception exStop)
+						{
+							QuietWarn("VideoView.xaml.cs#cmpStopAtEnd", exStop);
+						}
+						AppLogger.Info("[cmp] stop at segment end");
+					}
+					return;
+				}
+				// 与 CmpWatchdog_Tick / _cmpPosHandler 共享「每段一次」武装锁 _cmpWrapArmed 与静默窗，杜绝循环点多次连续 Seek 闪黑
+				if (_cmpWrapArmed && now - _cmpLastWrapAt >= 320)
+				{
+					_cmpWrapArmed = false;
+					_cmpLastWrapAt = now;
+					_cmpWrapAt = now;
+					_cmpSegPlayedToEnd = false;
+					_cmpDriftBoost = 0.0;
+					_cmpLastEffRel = 0.0;
+					_cmpLastSrcRel = 0.0;
+					AppLogger.Info($"[cmp] wrap eff={effPos:0.###} src={srcPos:0.###} len={len:0.###} base={origBase:0.###}");
+					try
+					{
+						eff.Position = TimeSpan.Zero;
+						if (eff.PlaybackState != MediaPlaybackState.Playing) eff.MediaPlayer?.Play();
+					}
+					catch (Exception exWrapA)
+					{
+						QuietWarn("VideoView.xaml.cs#cmpTickWrapA", exWrapA);
+					}
+					try
+					{
+						src.Position = TimeSpan.FromSeconds(origBase);
+						if (src.PlaybackState != MediaPlaybackState.Playing) src.MediaPlayer?.Play();
+					}
+					catch (Exception exWrapB)
+					{
+						QuietWarn("VideoView.xaml.cs#cmpTickWrapB", exWrapB);
+					}
+				}
+				return;
+			}
+			// 回绕那一刻两路都在 seek,状态会短暂变成非 Playing;连续两拍都停才算真停,免得误拉。
+			bool bothStopped = src.PlaybackState != MediaPlaybackState.Playing && eff.PlaybackState != MediaPlaybackState.Playing;
+			_cmpStoppedTicks = bothStopped ? (_cmpStoppedTicks + 1) : 0;
+			if (_cmpStoppedTicks >= 2 && now - _cmpRestartAt >= 1000)
+			{
+				_cmpRestartAt = now;
+				AppLogger.Info("[cmp] both stopped, restart");
+				try
+				{
+					eff.MediaPlayer?.Play();
+					src.MediaPlayer?.Play();
+				}
+				catch (Exception exRestart)
+				{
+					QuietWarn("VideoView.xaml.cs#cmpTickRestart", exRestart);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#cmpTick", ex);
+		}
+	}
+	private void SetCompareSync(bool on)
+	{
+		try
+		{
+			MediaPlayer mediaPlayer = EffectPlayer.MediaPlayer;
+			if (mediaPlayer == null)
+			{
+				return;
+			}
+			try
+			{
+				_origMpCache = PreviewPlayer.MediaPlayer;
+				_origSessionCache = _origMpCache?.PlaybackSession;
+				_cmpPosMpCache = mediaPlayer;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#250", ex);
+			}
+			if (on && !_compareSyncOn)
+			{
+				_cmpPosHandler = delegate(MediaPlaybackSession s, object _)
+				{
+					double clipPos;
+					double clipDur;
+					bool clipPlaying;
+					try
+					{
+						// 2026-11-24 fix: in both-viewports mode (_bothMode) the wrap is owned by _bothTimer;
+						// this handler used to run as well and seek the left player back to 0 every few seconds.
+						if (!_compareMode || _bothMode)
+						{
+							return;
+						}
+						clipPos = s.Position.TotalSeconds;
+						clipDur = s.NaturalDuration.TotalSeconds;
+						clipPlaying = s.PlaybackState == MediaPlaybackState.Playing;
+					}
+					catch
+					{
+						return;
+					}
+					_cmpPosEvents++;
+					_cmpLastClipPos = clipPos;
+					_cmpLastClipPlaying = clipPlaying;
+					_cmpLastClipAtEnd = clipDur > 0.05 && clipPos >= clipDur - 0.03;
+					// 【2026-11-23 自检修复】两文件并排(左右对比)那套播放器没设 IsLoopingEnabled,
+// 播到片尾媒体自己就停了,这时 clipPlaying 已经是 false,下面这个条件永远不成立
+// ⇒ 循环开关在左右对比里等于没开。加一个「上一拍还在播」的记忆,让最后那一拍也能回跳;
+// 用户自己暂停在片尾时上一拍本来就不是在播,不会被误判成循环。
+					// 【2026-11-24 修复】这里原来没有冷却:回绕之后 _cmpSegPlayedToEnd 又被置成 true,
+					// 只要成片那一路因为任何原因卡在片尾(暂停/解码停住),下一拍、再下一拍全部满足条件,
+					// 于是每 100ms 把两路各 seek 回段首一次 —— 左路刚播出去就被拽回来,看着就是「左边不动」,
+					// 右路同样一直在 flush 解码器,整段跟着僵住。加 800ms 冷却,一次段尾只处理一次。
+					bool 段尾要循环 = _loopSeg && _cmpLastClipAtEnd && (clipPlaying || _cmpSegPlayedToEnd)
+						&& _cmpWrapArmed && Environment.TickCount64 - _cmpLastWrapAt >= 320;
+					_cmpSegPlayedToEnd = clipPlaying && !_cmpLastClipAtEnd;
+					double origBasePos = EffectiveOrigStart;
+					if (段尾要循环)
+					{
+						long wrapNow = Environment.TickCount64;
+						_cmpWrapArmed = false;
+						_cmpLastWrapAt = wrapNow;
+						_cmpWrapAt = wrapNow;
+						_cmpDriftBoost = 0.0;
+						_cmpLastEffRel = 0.0;
+						_cmpLastSrcRel = 0.0;
+						AppLogger.Info($"[左右对比] 段尾回绕 成片={clipPos:0.###}/{clipDur:0.###}s · 原片→{origBasePos:0.###}s · 单播放器={_cmpSingle}");
+						try
+						{
+							s.Position = TimeSpan.Zero;
+							// 两文件并排那套播放器播到片尾是自己停下来的(没设 IsLoopingEnabled),
+							// 光把位置挪回去画面不会动 —— 必须再起播一次。
+							s.MediaPlayer?.Play();
+						}
+						catch (Exception ex2)
+						{
+							QuietWarn("VideoView.xaml.cs#cmpLoopA", ex2);
+						}
+						if (!_cmpSingle)
+						{
+							MediaPlaybackSession origSessionCache = _origSessionCache;
+							if (origSessionCache != null)
+							{
+								try
+								{
+									origSessionCache.Position = TimeSpan.FromSeconds(origBasePos);
+									origSessionCache.MediaPlayer?.Play();
+								}
+								catch (Exception ex3)
+								{
+									QuietWarn("VideoView.xaml.cs#cmpLoopB", ex3);
+								}
+							}
+						}
+						// 回跳这一拍不要走下面的「未循环」分支,否则进度条会被写成片尾的值。
+						// 标记必须清掉:留着 true 会让下一拍继续判定「段尾要循环」,变成每拍都 seek。
+						_cmpSegPlayedToEnd = false;
+					}
+					else
+					{
+						_cmpSyncBranchEntered = false;
+						_cmpSyncAction = (_cmpSingle ? "单播放器(不需要)" : ((_cmpLastClipPlaying && !_cmpLastClipAtEnd) ? "(进入判定)" : (_cmpLastClipAtEnd ? "停住·片尾(不对齐)" : "停住(不对齐)")));
+						_cmpPosLastAt = Environment.TickCount64;
+						double clipPos2 = clipPos;
+						double clipDur2 = clipDur;
+						bool cmpLastClipAtEnd = _cmpLastClipAtEnd;
+						MediaPlaybackSession? origSessionCache2 = _origSessionCache;
+						MaybeLogGroundData("位置回调", clipPos2, clipDur2, clipPlaying, cmpLastClipAtEnd, (object)origSessionCache2 != null && origSessionCache2.PlaybackState == MediaPlaybackState.Playing);
+						NoteSeekMaybeLanded(_cmpPosMpCache, clipPos);
+						if (!_cmpSingle && origSessionCache2 != null)
+						{
+							double wantPos = origSessionCache2.Position.TotalSeconds - origBasePos;
+							double signedDrift = clipPos - wantPos;
+							if (Math.Abs(signedDrift) > 0.40 && Environment.TickCount64 - _cmpAlignAt >= 1500 && clipDur > 0.3)
+							{
+								_cmpAlignAt = Environment.TickCount64;
+								try
+								{
+									s.Position = TimeSpan.FromSeconds(Math.Clamp(wantPos, 0.0, Math.Max(0.0, clipDur - 0.05)));
+								}
+								catch (Exception exCmpAlign)
+								{
+									QuietWarn("VideoView.xaml.cs#cmpAlign", exCmpAlign);
+								}
+							}
+						}
+						PlayWatchPositionMoved();
+						long tickCount = Environment.TickCount64;
+						// 【2026-11-24】原来 120ms 刷一次文字 + 进度条:每秒 8 次 TextBlock 重排 +
+						// Slider 模板布局,和输入消息抢同一个 UI 线程。系统 PositionChanged 本身
+						// 就是 200~250ms 一拍,刷这么快是白烧。降到 500ms,进度条另设 0.5% 阈值。
+						if (tickCount - _cmpUiTick > 500)
+						{
+							_cmpUiTick = tickCount;
+							OnUiThread(delegate
+							{
+								if (CmpSeek == null || _cmpSeekDrag)
+								{
+									return;
+								}
+								if (BothDrivesBar())
+								{
+									return;
+								}
+								_cmpSeekSync = true;
+								try
+								{
+									if (clipDur > 0.05)
+									{
+										double num = Math.Clamp(clipPos / clipDur * 100.0, 0.0, 100.0);
+										// 0.15% → 0.5%:0.15% 在 3 秒片段上是 4.5ms,每拍都在写,
+										// 而屏幕上根本看不出差别,只是让 Slider 反复重排。
+										if (Math.Abs(CmpSeek.Value - num) > 0.5)
+										{
+											CmpSeek.Value = num;
+										}
+									}
+									if (CmpTime != null)
+									{
+										double segSpan = (clipDur > 0.0) ? clipDur : _effRealLen;
+										CmpTime.Text = EffTime(_effStart + clipPos) + " / " + EffTime(_effStart + segSpan);
+									}
+								}
+								finally
+								{
+									_cmpSeekSync = false;
+								}
+							});
+						}
+						if (!_cmpSingle)
+						{
+							try
+							{
+								MediaPlayer origMpCache = _origMpCache;
+								MediaPlaybackSession origSessionCache3 = _origSessionCache;
+								if (origMpCache != null && origSessionCache3 != null)
+								{
+									bool flag2 = origSessionCache3.PlaybackState == MediaPlaybackState.Playing;
+									bool flag3 = clipDur > 0.05 && clipPos >= clipDur - 0.03;
+									if (clipPlaying && !flag3)
+									{
+										_cmpSyncBranchEntered = true;
+										if (!flag2)
+										{
+											origMpCache.Play();
+										}
+										double origBaseUi = EffectiveOrigStart;
+										double num2 = ((_effRealLen > 0.3) ? _effRealLen : clipDur);
+										if (num2 > 0.05 && origSessionCache3.Position.TotalSeconds > origBaseUi + num2 + 0.15)
+										{
+											origMpCache.Pause();
+											try
+											{
+												origSessionCache3.Position = TimeSpan.FromSeconds(origBaseUi + num2);
+												return;
+											}
+											catch (Exception ex4)
+											{
+												QuietWarn("VideoView.xaml.cs#251", ex4);
+												return;
+											}
+										}
+									double 漂移秒 = (_maskSplitActive ? (origSessionCache3.Position.TotalSeconds - clipPos) : (origSessionCache3.Position.TotalSeconds - origBaseUi - clipPos));
+									double 目标倍率 = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+									_cmpSyncAction = "在播·漂移 " + (漂移秒 * 1000.0).ToString("0") + "ms(不纠正)";
+									if (Math.Abs(origSessionCache3.PlaybackRate - 目标倍率) > 0.0005)
+									{
+										try
+										{
+											origSessionCache3.PlaybackRate = 目标倍率;
+											_cmpSyncAction = "倍率拨回 " + 目标倍率.ToString("0.###");
+										}
+										catch (Exception ex7)
+										{
+											QuietWarn("VideoView.xaml.cs#254", ex7);
+										}
+									}
+									_syncDriftMax = Math.Max(_syncDriftMax, Math.Abs(漂移秒));
+									if (Environment.TickCount64 - _syncLogAt > 5000)
+									{
+										_syncLogAt = Environment.TickCount64;
+										try
+										{
+											AppLogger.Info($"[性能] 左右同步:近 5 秒最大漂移 {_syncDriftMax * 1000.0:0} ms(仅记录,不 seek) · 目标倍率 {目标倍率:0.###} · 原片实际 {origSessionCache3.PlaybackRate:0.###}");
+										}
+										catch (Exception ex10)
+										{
+											QuietWarn("VideoView.xaml.cs#256", ex10);
+										}
+										_syncRateWrites = 0;
+										_syncDriftMax = 0.0;
+									}
+									}
+									else
+									{
+										_cmpSyncAction = (flag3 ? "停住·片尾(只暂停,不对齐)" : "停住(只暂停,不对齐)");
+										if (flag2)
+										{
+											origMpCache.Pause();
+										}
+										double num10 = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+										if (Math.Abs(origSessionCache3.PlaybackRate - num10) > 0.0005)
+										{
+											try
+											{
+												origSessionCache3.PlaybackRate = num10;
+												return;
+											}
+											catch (Exception ex11)
+											{
+												QuietWarn("VideoView.xaml.cs#257", ex11);
+												return;
+											}
+										}
+									}
+								}
+							}
+							catch (Exception ex12)
+							{
+								QuietWarn("VideoView.xaml.cs#258", ex12);
+							}
+						}
+					}
+				};
+				_cmpStateHandler = delegate(MediaPlaybackSession s, object _)
+				{
+					try
+					{
+						if (_compareMode)
+						{
+							MediaPlaybackState st = s.PlaybackState;
+							PlayWatchStateChanged();
+							OnUiThread(delegate
+							{
+								SetCmpPlayGlyph(st == MediaPlaybackState.Playing);
+								ShowCompareBarTemporarily();
+								if (st != MediaPlaybackState.Playing)
+								{
+									_cmpBarTimer?.Stop();
+								}
+							});
+							if (!_cmpSingle)
+							{
+								MediaPlayer origMpCache2 = _origMpCache;
+								MediaPlaybackSession origSessionCache4 = _origSessionCache;
+								if (!(origMpCache2 == null) && !(origSessionCache4 == null))
+								{
+									bool flag4 = origSessionCache4.PlaybackState == MediaPlaybackState.Playing;
+									if (st == MediaPlaybackState.Playing)
+									{
+										if (!flag4)
+										{
+											origMpCache2.Play();
+										}
+									}
+									else if (flag4)
+									{
+										origMpCache2.Pause();
+									}
+								}
+							}
+						}
+					}
+					catch (Exception ex13)
+					{
+						QuietWarn("VideoView.xaml.cs#259", ex13);
+					}
+				};
+				mediaPlayer.PlaybackSession.PositionChanged += _cmpPosHandler;
+				mediaPlayer.PlaybackSession.PlaybackStateChanged += _cmpStateHandler;
+				_compareSyncOn = true;
+				EnsureCompareWatchdog(!_cmpSingle);
+			}
+			else if (!on && _compareSyncOn)
+			{
+				try
+				{
+					mediaPlayer.PlaybackSession.PositionChanged -= _cmpPosHandler;
+				}
+				catch (Exception ex14)
+				{
+					QuietWarn("VideoView.xaml.cs#260", ex14);
+				}
+				try
+				{
+					mediaPlayer.PlaybackSession.PlaybackStateChanged -= _cmpStateHandler;
+				}
+				catch (Exception ex15)
+				{
+					QuietWarn("VideoView.xaml.cs#261", ex15);
+				}
+				_compareSyncOn = false;
+				EnsureCompareWatchdog(on: false);
+			}
+		}
+		catch (Exception ex16)
+		{
+			QuietWarn("VideoView.xaml.cs#262", ex16);
+		}
+	}
+
+	private bool PowerShellHintDue()
+	{
+		long tickCount = Environment.TickCount64;
+		if (tickCount - _psHintTick < 10000)
+		{
+			return false;
+		}
+		_psHintTick = tickCount;
+		return true;
+	}
+
+	private double ZoomNow()
+	{
+		return _zoomZ;
+	}
+
+	private void PreviewBusy(bool on, [CallerMemberName] string from = "")
+	{
+		try
+		{
+			ProgressRing previewBusyRing = PreviewBusyRing;
+			if (previewBusyRing == null)
+			{
+				return;
+			}
+			previewBusyRing.IsActive = on;
+			previewBusyRing.Visibility = ((!on) ? Visibility.Collapsed : Visibility.Visible);
+			Log("[转圈] " + (on ? "开" : "关") + " 来自 " + from);
+			if (!on)
+			{
+				_previewBusyTimer?.Stop();
+				return;
+			}
+			if (_previewBusyTimer == null)
+			{
+				Microsoft.UI.Dispatching.DispatcherQueue dispatcherQueue = _uiQueue ?? Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+				if (dispatcherQueue == null)
+				{
+					return;
+				}
+				_previewBusyTimer = dispatcherQueue.CreateTimer();
+				_previewBusyTimer.Interval = TimeSpan.FromSeconds(4.0);
+				_previewBusyTimer.IsRepeating = false;
+				_previewBusyTimer.Tick += delegate
+				{
+					PreviewBusy(on: false, "超时兜底");
+				};
+			}
+			_previewBusyTimer?.Stop();
+			_previewBusyTimer?.Start();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#busy", ex);
+		}
+	}
+
+	private void UpdateZoomPixelBase(MediaPlayer mp)
+	{
+		try
+		{
+			if (mp == null)
+			{
+				return;
+			}
+			MediaPlaybackSession playbackSession = mp.PlaybackSession;
+			if (playbackSession == null)
+			{
+				return;
+			}
+			int naturalVideoWidth = (int)playbackSession.NaturalVideoWidth;
+			int naturalVideoHeight = (int)playbackSession.NaturalVideoHeight;
+			if (naturalVideoWidth > 0 && naturalVideoHeight > 0)
+			{
+				PreviewBusy(on: false, "UpdateZoomPixelBase");
+				if (naturalVideoWidth != _zoomPixW || naturalVideoHeight != _zoomPixH)
+				{
+					_zoomPixW = naturalVideoWidth;
+					_zoomPixH = naturalVideoHeight;
+					UpdateZoomUi();
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomPix", ex);
+		}
+	}
+
+	private void UpdateZoomUi()
+	{
+		if (_zoomUiSync)
+		{
+			return;
+		}
+		try
+		{
+			_zoomUiSync = true;
+			double num = ZoomNow();
+			if (ZoomSlider != null)
+			{
+				int num2 = (int)Math.Round(num * 100.0);
+				if (Math.Abs(ZoomSlider.Value - (double)num2) >= 1.0)
+				{
+					ZoomSlider.Value = Math.Clamp(num2, 100, 800);
+				}
+			}
+			if (ZoomLabel != null)
+			{
+				ZoomLabel.Text = ((num <= 1.001) ? "适应" : $"{num * 100.0:0}%");
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomUi", ex);
+		}
+		finally
+		{
+			_zoomUiSync = false;
+		}
+	}
+
+	private void ZoomTo(double target, Point? anchorInPane = null)
+	{
+		try
+		{
+			if (!(ZoomScroll == null))
+			{
+				target = Math.Clamp(target, 1.0, 8.0);
+				if (Math.Abs(target - _zoomZ) < 0.0005)
+				{
+					UpdateZoomUi();
+					return;
+				}
+				ScrollViewer scrollViewer = (_bothMode ? (BothScrollL ?? ZoomScroll) : ZoomScroll);
+				// 【2026-11-23 自检修复】缩放锚点原来固定读 ZoomScroll 的视口尺寸,可是双视口模式下
+				// ZoomScroll 是 Collapsed —— 视口宽高是 0(或上一次留下的旧值),于是点缩放、"适应窗口"
+				// 之后画面往左上角跑,而不是以画面中心缩放。改成读上面已经选好的那个滚动容器,
+				// 视口还没量出来(<8)就退一步用它的实际尺寸。
+				double 视口宽 = scrollViewer?.ViewportWidth ?? 0.0;
+				double 视口高 = scrollViewer?.ViewportHeight ?? 0.0;
+				if (视口宽 < 8.0)
+				{
+					视口宽 = scrollViewer?.ActualWidth ?? 0.0;
+				}
+				if (视口高 < 8.0)
+				{
+					视口高 = scrollViewer?.ActualHeight ?? 0.0;
+				}
+				Point point = anchorInPane ?? new Point(视口宽 / 2.0, 视口高 / 2.0);
+				double num = scrollViewer?.HorizontalOffset ?? 0.0;
+				double num2 = scrollViewer?.VerticalOffset ?? 0.0;
+				double num3 = target / Math.Max(0.0001, _zoomZ);
+				_zoomZ = target;
+				_panX = (num + point.X) * num3 - point.X;
+				_panY = (num2 + point.Y) * num3 - point.Y;
+				if (_compareMode && !_bothMode && !_splitHandleDrag)
+				{
+					_compareSplit = 0.5;
+					_splitRatio = 0.5;
+				}
+				ClampZoomPan();
+				ApplyZoomTransform();
+				UpdateZoomUi();
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomTo", ex);
+		}
+	}
+
+	private void PanZoomBy(double dx, double dy)
+	{
+		if (!(Math.Abs(dx) < 0.01) || !(Math.Abs(dy) < 0.01))
+		{
+			_panX -= dx;
+			_panY -= dy;
+			ClampZoomPan();
+			ApplyZoomTransform();
+		}
+	}
+
+	private void ClampZoomPan()
+	{
+		ScrollViewer scrollViewer = (_bothMode ? (BothScrollL ?? BothScrollR) : ZoomScroll);
+		double num = scrollViewer?.ViewportWidth ?? 0.0;
+		double num2 = scrollViewer?.ViewportHeight ?? 0.0;
+		if (num < 8.0)
+		{
+			num = scrollViewer?.ActualWidth ?? 0.0;
+		}
+		if (num2 < 8.0)
+		{
+			num2 = scrollViewer?.ActualHeight ?? 0.0;
+		}
+		if (!(num < 8.0) && !(num2 < 8.0))
+		{
+			_panX = Math.Clamp(_panX, 0.0, Math.Max(0.0, num * (_zoomZ - 1.0)));
+			_panY = Math.Clamp(_panY, 0.0, Math.Max(0.0, num2 * (_zoomZ - 1.0)));
+		}
+	}
+
+	private void ApplyZoomTransform()
+	{
+		try
+		{
+			if (_bothMode)
+			{
+				_bothSyncScroll = true;
+				_bothSyncSuppressUntil = Environment.TickCount64 + 180;
+				try
+				{
+					float z = (float)Math.Clamp(_zoomZ, 1.0, 8.0);
+					double vwL = (BothScrollL?.ViewportWidth > 8.0) ? BothScrollL.ViewportWidth : (BothScrollL?.ActualWidth ?? 0.0);
+					double vhL = (BothScrollL?.ViewportHeight > 8.0) ? BothScrollL.ViewportHeight : (BothScrollL?.ActualHeight ?? 0.0);
+					double maxHL = Math.Max(0.0, vwL * (z - 1.0));
+					double maxVL = Math.Max(0.0, vhL * (z - 1.0));
+					double rx = (maxHL > 1.0) ? Math.Clamp(_panX / maxHL, 0.0, 1.0) : 0.0;
+					double ry = (maxVL > 1.0) ? Math.Clamp(_panY / maxVL, 0.0, 1.0) : 0.0;
+					double targetXL = rx * maxHL;
+					double targetYL = ry * maxVL;
+					bool needDeferPanL = BothScrollL != null && z > 1.001f && BothScrollL.ScrollableWidth < targetXL - 1.0;
+					BothScrollL?.ChangeView(targetXL, targetYL, z, disableAnimation: true);
+
+					double vwR = (BothScrollR?.ViewportWidth > 8.0) ? BothScrollR.ViewportWidth : (BothScrollR?.ActualWidth ?? vwL);
+					double vhR = (BothScrollR?.ViewportHeight > 8.0) ? BothScrollR.ViewportHeight : (BothScrollR?.ActualHeight ?? vhL);
+					double maxHR = Math.Max(0.0, vwR * (z - 1.0));
+					double maxVR = Math.Max(0.0, vhR * (z - 1.0));
+					double targetXR = rx * maxHR;
+					double targetYR = ry * maxVR;
+					bool needDeferPanR = BothScrollR != null && z > 1.001f && BothScrollR.ScrollableWidth < targetXR - 1.0;
+					BothScrollR?.ChangeView(targetXR, targetYR, z, disableAnimation: true);
+
+					// WinUI 3 ScrollViewer 首次从 1.0x 放大时当帧 ScrollableWidth=0 会把偏移截断为 (0,0)，下一帧补写居中锚点
+					if (needDeferPanL || needDeferPanR)
+					{
+						double capZ = _zoomZ;
+						DispatcherQueue?.TryEnqueue(() =>
+						{
+							if (!_bothMode || Math.Abs(_zoomZ - capZ) > 0.01) return;
+							_bothSyncScroll = true;
+							_bothSyncSuppressUntil = Environment.TickCount64 + 180;
+							try
+							{
+								BothScrollL?.ChangeView(targetXL, targetYL, null, disableAnimation: true);
+								BothScrollR?.ChangeView(targetXR, targetYR, null, disableAnimation: true);
+							}
+							finally
+							{
+								_bothSyncScroll = false;
+							}
+						});
+					}
+				}
+				finally
+				{
+					_bothSyncScroll = false;
+				}
+				return;
+			}
+			bool needDeferZoomScroll = ZoomScroll != null && _zoomZ > 1.001 && (ZoomScroll.ScrollableWidth < _panX - 1.0 || ZoomScroll.ScrollableHeight < _panY - 1.0);
+			double targetPanX = _panX;
+			double targetPanY = _panY;
+			ZoomScroll?.ChangeView(targetPanX, targetPanY, (float)_zoomZ, disableAnimation: true);
+			if (needDeferZoomScroll)
+			{
+				double capZ = _zoomZ;
+				DispatcherQueue?.TryEnqueue(() =>
+				{
+					if (_bothMode || ZoomScroll == null || Math.Abs(_zoomZ - capZ) > 0.01) return;
+					ZoomScroll.ChangeView(targetPanX, targetPanY, null, disableAnimation: true);
+				});
+			}
+			if (_twoFileBoth)
+			{
+				ApplyTwoFileSplitClipsForCurrentZoom();
+			}
+			else if (_origHalfLeft)
+			{
+				ApplyOrigHalfClipForCurrentZoom();
+			}
+			else if (!_effHasResult && string.IsNullOrEmpty(_effOutPath) && _previewViewMode == 3)
+			{
+				SyncPendingSplitColumn();
+			}
+			else if (_splitMode)
+			{
+				UpdateSplitClips();
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomApply", ex);
+		}
+	}
+
+	private void QueueZoomApply()
+	{
+		if (_zoomApplyQueued)
+		{
+			return;
+		}
+		Microsoft.UI.Dispatching.DispatcherQueue dispatcherQueue = _uiQueue ?? Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+		if (dispatcherQueue == null)
+		{
+			ApplyZoomNow();
+			return;
+		}
+		_zoomApplyQueued = true;
+		dispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, delegate
+		{
+			_zoomApplyQueued = false;
+			ApplyZoomNow();
+		});
+	}
+
+	private void ApplyZoomNow()
+	{
+		ApplyZoomTransform();
+	}
+
+	private List<ScrollViewer> BothScrolls()
+	{
+		return new List<ScrollViewer> { BothScrollL, BothScrollR };
+	}
+
+	private bool ApplySplitMode(bool on)
+	{
+		try
+		{
+			if (SplitOverlay == null)
+			{
+				return false;
+			}
+			if (on && !IsPreviewOverlayActive)
+			{
+				AppLogger.Info("[预览] 预览页不可见或页面未加载，跳过左右对比启动");
+				return false;
+			}
+			bool wasSplit = _splitMode;
+			_splitMode = on;
+			SplitOverlay.Visibility = ((!on) ? Visibility.Collapsed : Visibility.Visible);
+			if (!on)
+			{
+				StopSplitSync();
+				try
+				{
+					CmpPlayerHostTop.Clip = null;
+					CmpPlayerHostBottom.Clip = null;
+					// 【P2-2】只有确实进入过左右对比（自建播放器）才摘下并释放，
+					// 绝不误伤单视图「看原片/看处理效果」复用 CmpPlayerTop/Bottom.Source 的默认播放器。
+					if (wasSplit || !string.IsNullOrEmpty(_splitSrcL) || !string.IsNullOrEmpty(_splitSrcR))
+					{
+						DetachAndReleaseMediaPlayer(CmpPlayerTop);
+						DetachAndReleaseMediaPlayer(CmpPlayerBottom);
+					}
+					else
+					{
+						CmpPlayerTop?.MediaPlayer?.Pause();
+						CmpPlayerBottom?.MediaPlayer?.Pause();
+					}
+					_splitSrcL = "";
+					_splitSrcR = "";
+					_splitUserPlaying = false;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#splitTeardown", ex);
+				}
+				return false;
+			}
+			MediaPlayer[] array = new MediaPlayer[4]
+			{
+				EffectPlayer?.MediaPlayer,
+				PreviewPlayer?.MediaPlayer,
+				BothPlayerL?.MediaPlayer,
+				BothPlayerR?.MediaPlayer
+			};
+			foreach (MediaPlayer mediaPlayer in array)
+			{
+				try
+				{
+					mediaPlayer?.Pause();
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#splitStopOld", ex2);
+				}
+			}
+			string text = EffectiveOrigSourcePath;
+			string text2 = _effOutPath ?? "";
+			try
+			{
+				if (CmpPlayerTop != null && _splitSrcL != text)
+				{
+					try
+					{
+						CmpPlayerTop.MediaPlayer?.Pause();
+					}
+					catch (Exception ex3)
+					{
+						QuietWarn("VideoView.xaml.cs#splitRelL", ex3);
+					}
+					// 【P2-2】重建前清掉 SeekCoalescer 槽位并释放旧 MediaPlayer。
+					DetachAndReleaseMediaPlayer(CmpPlayerTop);
+					_splitSrcL = text;
+				}
+				if (CmpPlayerBottom != null && _splitSrcR != text2)
+				{
+					try
+					{
+						CmpPlayerBottom.MediaPlayer?.Pause();
+					}
+					catch (Exception ex4)
+					{
+						QuietWarn("VideoView.xaml.cs#splitRelR", ex4);
+					}
+					DetachAndReleaseMediaPlayer(CmpPlayerBottom);
+					_splitSrcR = text2;
+				}
+				if (CmpPlayerTop != null && CmpPlayerTop.MediaPlayer == null && !string.IsNullOrEmpty(text) && File.Exists(text))
+				{
+					CmpPlayerTop.SetMediaPlayer(new MediaPlayer
+					{
+						Source = MediaSource.CreateFromUri(new Uri(text)),
+						IsLoopingEnabled = false,
+						IsMuted = _previewMuted
+					});
+				}
+				if (CmpPlayerBottom != null && CmpPlayerBottom.MediaPlayer == null && !string.IsNullOrEmpty(_effOutPath) && File.Exists(_effOutPath))
+				{
+					CmpPlayerBottom.SetMediaPlayer(new MediaPlayer
+					{
+						Source = MediaSource.CreateFromUri(new Uri(_effOutPath)),
+						// 【2026-11-23 自检修复】跟着「循环播放这一段」开关走(原来硬写 true)。
+						IsLoopingEnabled = _loopSeg,
+						IsMuted = true
+					});
+				}
+			}
+			catch (Exception ex5)
+			{
+				QuietWarn("VideoView.xaml.cs#splitSources", ex5);
+			}
+			if (CmpPlayerHostTop != null)
+			{
+				CmpPlayerHostTop.Visibility = Visibility.Visible;
+			}
+			if (CmpPlayerHostBottom != null)
+			{
+				CmpPlayerHostBottom.Visibility = Visibility.Visible;
+			}
+			_zoomZ = 1.0;
+			_panX = 0.0;
+			_panY = 0.0;
+			ApplyZoomTransform();
+			LayoutZoomPane();
+			UpdateSplitClips();
+			UpdateZoomUi();
+			try
+			{
+				_splitUserPlaying = true;
+				SetCmpPlayGlyph(playing: true);
+				MediaPlayer mediaPlayer2 = CmpPlayerTop?.MediaPlayer;
+				if ((object)mediaPlayer2 != null)
+				{
+					mediaPlayer2.IsLoopingEnabled = false;
+					mediaPlayer2.Position = TimeSpan.FromSeconds(EffectiveOrigStart);
+					mediaPlayer2.Play();
+				}
+				MediaPlayer mediaPlayer3 = CmpPlayerBottom?.MediaPlayer;
+				if ((object)mediaPlayer3 != null)
+				{
+					// 【2026-12-04 · 阶段6】原生循环关闭：底栏回绕由 _splitTimer 统一预判，
+					// 否则 bottomNativeWrapped 抢先触发，顶栏被提前归零。
+					mediaPlayer3.IsLoopingEnabled = false;
+					mediaPlayer3.Position = TimeSpan.Zero;
+					mediaPlayer3.Play();
+				}
+				_splitWrapArmed = true;
+				_splitLastBRel = -1.0;
+				_splitLastWrapAt = Environment.TickCount64;
+				// 【2026-11-23 自检修复】同 SetEffStart / ApplyBothMode:程序自己归零必须挡住
+				// ValueChanged,否则「切到左右对比」这一下会被当成用户把进度条拖到 0,
+				// 对两条正在播的播放器各 seek 一次(画面抖一下)。
+				_cmpSeekSync = true;
+				try
+				{
+					CmpSeek.Value = 0.0;
+					if (CmpTime != null)
+					{
+						CmpTime.Text = EffTime(0.0) + " / " + EffTime(_effRealLen);
+					}
+				}
+				finally
+				{
+					_cmpSeekSync = false;
+				}
+			}
+			catch (Exception ex6)
+			{
+				QuietWarn("VideoView.xaml.cs#splitPlay", ex6);
+			}
+			Log($"[左右对比] 进入:原片={_previewItem?.Path ?? "(null)"} 成片={_effOutPath ?? "(null)"} 比例={_splitRatio:0.###}");
+			StartSplitSync();
+			return true;
+		}
+		catch (Exception ex7)
+		{
+			QuietWarn("VideoView.xaml.cs#splitMode", ex7);
+			return false;
+		}
+	}
+
+	private void UpdateSplitClips()
+	{
+		try
+		{
+			if (!_splitMode)
+			{
+				return;
+			}
+			double num = PlayerArea?.ActualWidth ?? 0.0;
+			double num2 = PlayerArea?.ActualHeight ?? 0.0;
+			if (num < 8.0 || num2 < 8.0)
+			{
+				num = ZoomPane?.ActualWidth ?? 0.0;
+				num2 = ZoomPane?.ActualHeight ?? 0.0;
+			}
+			if (!(num < 8.0) && !(num2 < 8.0))
+			{
+				double num3 = Math.Round(Math.Clamp(num * _splitRatio, 0.0, num));
+				if (CmpPlayerHostTop != null)
+				{
+					CmpPlayerHostTop.Clip = new RectangleGeometry
+					{
+						Rect = new Rect(0.0, 0.0, num3, num2)
+					};
+				}
+				if (CmpPlayerHostBottom != null)
+				{
+					CmpPlayerHostBottom.Clip = new RectangleGeometry
+					{
+						Rect = new Rect(num3, 0.0, Math.Max(0.0, num - num3), num2)
+					};
+				}
+				if (SplitLine != null)
+				{
+					SplitLine.Height = num2;
+					SplitLine.Margin = new Thickness(num3 - 1.0, 0.0, 0.0, 0.0);
+				}
+				if (SplitGrip != null)
+				{
+					SplitGrip.Margin = new Thickness(num3 - 15.0, 0.0, 0.0, 0.0);
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitClips", ex);
+		}
+	}
+
+	private void SplitOverlay_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		if (_splitMode)
+		{
+			_splitDragging = true;
+			try
+			{
+				(sender as UIElement)?.CapturePointer(e.Pointer);
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#splitCap", ex);
+			}
+			ApplySplitFromPointer(e);
+			e.Handled = true;
+		}
+	}
+
+	private void SplitOverlay_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (_splitMode && _splitDragging)
+		{
+			ApplySplitFromPointer(e);
+			e.Handled = true;
+		}
+	}
+
+	private void SplitOverlay_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		if (_splitDragging)
+		{
+			_splitDragging = false;
+			try
+			{
+				(sender as UIElement)?.ReleasePointerCapture(e.Pointer);
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#splitRel", ex);
+			}
+			e.Handled = true;
+		}
+	}
+
+	private void SplitOverlay_PointerExited(object sender, PointerRoutedEventArgs e)
+	{
+	}
+
+	private void ApplySplitFromPointer(PointerRoutedEventArgs e)
+	{
+		try
+		{
+			double num = PlayerArea?.ActualWidth ?? 0.0;
+			if (!(num < 8.0))
+			{
+				PointerPoint currentPoint = e.GetCurrentPoint(PlayerArea);
+				_splitRatio = Math.Clamp(currentPoint.Position.X / num, 0.02, 0.98);
+				UpdateSplitClips();
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitApply", ex);
+		}
+	}
+
+	private void StartSplitSync()
+	{
+		try
+		{
+			StopSplitSync();
+			_splitWrapArmed = true;
+			_splitLastBRel = -1.0;
+			_splitLastWrapAt = Environment.TickCount64;
+			// 【2026-12-04 · 阶段6】底栏等顶栏的起等时刻（每段一次，最长 650ms）
+			long bottomWaitStartAt = 0;
+			_splitTimer = new DispatcherTimer
+			{
+				Interval = TimeSpan.FromMilliseconds(50.0)
+			};
+			_splitTimer.Tick += delegate
+			{
+				try
+				{
+					if (!IsPreviewOverlayActive)
+					{
+						StopSplitSync();
+						return;
+					}
+					if (_splitMode)
+					{
+						MediaPlayer mediaPlayer = CmpPlayerBottom?.MediaPlayer;
+						MediaPlayer mediaPlayer2 = CmpPlayerTop?.MediaPlayer;
+						if (!(mediaPlayer == null) && !(mediaPlayer2 == null))
+						{
+							if (!_splitUserPlaying)
+							{
+								bottomWaitStartAt = 0;
+								MediaPlaybackSession playbackSession = mediaPlayer2.PlaybackSession;
+								if ((object)playbackSession != null && playbackSession.PlaybackState == MediaPlaybackState.Playing)
+								{
+									mediaPlayer2.Pause();
+								}
+								MediaPlaybackSession playbackSession2 = mediaPlayer.PlaybackSession;
+								if ((object)playbackSession2 != null && playbackSession2.PlaybackState == MediaPlaybackState.Playing)
+								{
+									mediaPlayer.Pause();
+								}
+							}
+							else
+							{
+								long nowSplit = Environment.TickCount64;
+								double origBase = EffectiveOrigStart;
+								double num = Math.Max(0.2, _effRealLen);
+								double num2 = mediaPlayer.Position.TotalSeconds;
+								double srcRel = mediaPlayer2.Position.TotalSeconds - origBase;
+								double lead = Math.Clamp(num * 0.08, 0.08, 0.14);
+								// 唯一主时钟 = 底栏效果片(mediaPlayer)：只要底栏进入中段即重新武装回绕
+								if (num > 0.5 && num2 > 0.22 && num2 < num - 0.22)
+								{
+									_splitWrapArmed = true;
+								}
+								// 起跑线对齐：回绕后顶栏原片先在段首暂停，等底栏 75fps 效果片时钟走出 >=0.02s（或超时 350ms）再同步开跑
+								bool topHoldingAtStart = false;
+								if (bottomWaitStartAt > 0)
+								{
+									if (num2 >= 0.02 || (nowSplit - bottomWaitStartAt) >= 350)
+									{
+										bottomWaitStartAt = 0;
+										try { mediaPlayer2.Play(); } catch { }
+									}
+									else
+									{
+										topHoldingAtStart = true;
+										if (mediaPlayer2.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing)
+										{
+											try { mediaPlayer2.Pause(); } catch { }
+										}
+									}
+								}
+								// 检测底栏原生回绕 / 底栏到达段尾 / 防死锁兜底（底栏意外停在片尾）
+								bool bottomNativeWrapped = _loopSeg && num > 0.4 && _splitLastBRel > num * 0.6 && num2 < 0.28;
+								bool bottomAtEnd = num2 >= num - lead;
+								bool bottomStuckAtEnd = _loopSeg && num2 >= num - 0.18
+									&& mediaPlayer.PlaybackSession?.PlaybackState != MediaPlaybackState.Playing
+									&& (nowSplit - _splitLastWrapAt) >= 250;
+								// 若顶栏原片早于底栏到尾，仅暂停顶栏在尾帧静候底栏播满整段，绝不抢跑截断底栏
+								bool topHoldingAtEnd = _loopSeg && !topHoldingAtStart && !bottomAtEnd && !bottomNativeWrapped && srcRel >= num - 0.04;
+								if (topHoldingAtEnd && mediaPlayer2.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing)
+								{
+									try { mediaPlayer2.Pause(); } catch { }
+								}
+								_splitLastBRel = num2;
+								if (bottomNativeWrapped || bottomStuckAtEnd || (bottomAtEnd && _splitWrapArmed))
+								{
+									if (!_loopSeg)
+									{
+										_splitWrapArmed = false;
+										_splitUserPlaying = false;
+										bottomWaitStartAt = 0;
+										try
+										{
+											mediaPlayer.Pause();
+											mediaPlayer2.Pause();
+											mediaPlayer.Position = TimeSpan.FromSeconds(Math.Max(0.0, num - 0.02));
+											mediaPlayer2.Position = TimeSpan.FromSeconds(Math.Max(origBase, origBase + num - 0.02));
+										}
+										catch (Exception exLoop)
+										{
+											QuietWarn("VideoView.xaml.cs#splitStopAtEnd", exLoop);
+										}
+										_cmpSeekSync = true;
+										try
+										{
+											CmpSeek.Value = 100.0;
+											if (CmpTime != null)
+											{
+												CmpTime.Text = EffTime(_effStart + num) + " / " + EffTime(_effStart + num);
+											}
+										}
+										finally
+										{
+											_cmpSeekSync = false;
+										}
+										SetCmpPlayGlyph(playing: false);
+										return;
+									}
+									// 效果片主时钟同拍热回绕：底栏立即重播，顶栏归零并进入起跑线对齐等待底栏出帧
+									_splitWrapArmed = false;
+									_splitLastWrapAt = nowSplit;
+									bottomWaitStartAt = nowSplit;
+									topHoldingAtStart = true;
+									topHoldingAtEnd = false;
+									if (!bottomNativeWrapped)
+									{
+										mediaPlayer.Position = TimeSpan.Zero;
+									}
+									if (mediaPlayer.PlaybackSession?.PlaybackState != MediaPlaybackState.Playing)
+									{
+										mediaPlayer.Play();
+									}
+									try
+									{
+										mediaPlayer2.Pause();
+										mediaPlayer2.Position = TimeSpan.FromSeconds(origBase);
+									}
+									catch
+									{
+									}
+									num2 = 0.0;
+									_splitLastBRel = 0.0;
+								}
+								// 回绕后 500ms 静默窗及起跑/尾帧等待期禁止二次硬 Seek 纠偏，杜绝刚回绕完再 flush 闪黑
+								if (!topHoldingAtStart && !topHoldingAtEnd && nowSplit - _splitLastWrapAt >= 500)
+								{
+									double num3 = origBase + Math.Clamp(num2, 0.0, num);
+									if (Math.Abs(mediaPlayer2.Position.TotalSeconds - num3) > 0.25)
+									{
+										mediaPlayer2.Position = TimeSpan.FromSeconds(num3);
+									}
+								}
+								if (!topHoldingAtStart && !topHoldingAtEnd)
+								{
+									MediaPlaybackSession playbackSession3 = mediaPlayer2.PlaybackSession;
+									if ((object)playbackSession3 == null || playbackSession3.PlaybackState != MediaPlaybackState.Playing)
+									{
+										mediaPlayer2.Play();
+									}
+								}
+								MediaPlaybackSession playbackSession4 = mediaPlayer.PlaybackSession;
+								if ((object)playbackSession4 == null || playbackSession4.PlaybackState != MediaPlaybackState.Playing)
+								{
+									mediaPlayer.Play();
+								}
+								if (nowSplit - _splitUiTick >= 160)
+								{
+									_splitUiTick = nowSplit;
+									double num4 = Math.Clamp(num2, 0.0, num);
+									_cmpSeekSync = true;
+									try
+									{
+										CmpSeek.Value = num4 / num * 100.0;
+										if (CmpTime != null)
+										{
+											CmpTime.Text = EffTime(_effStart + num4) + " / " + EffTime(_effStart + _effRealLen);
+										}
+									}
+									finally
+									{
+										_cmpSeekSync = false;
+									}
+								}
+							}
+						}
+					}
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#splitTick", ex);
+				}
+			};
+			_splitTimer.Start();
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#splitSyncOn", ex2);
+		}
+	}
+
+	private void StopSplitSync()
+	{
+		try
+		{
+			_splitTimer?.Stop();
+			_splitTimer = null;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitSyncOff", ex);
+		}
+	}
+
+	private void ToggleSplitPlayback()
+	{
+		try
+		{
+			_splitUserPlaying = !_splitUserPlaying;
+			SetCmpPlayGlyph(_splitUserPlaying);
+			MediaPlayer mediaPlayer = CmpPlayerTop?.MediaPlayer;
+			MediaPlayer mediaPlayer2 = CmpPlayerBottom?.MediaPlayer;
+			if (_splitUserPlaying)
+			{
+				MediaPlaybackSession mediaPlaybackSession = mediaPlayer2?.PlaybackSession;
+				if ((object)mediaPlaybackSession != null && mediaPlaybackSession.NaturalDuration.TotalSeconds > 0.2 && mediaPlayer2.Position > mediaPlaybackSession.NaturalDuration - TimeSpan.FromMilliseconds(200.0))
+				{
+					mediaPlayer2.Position = TimeSpan.Zero;
+				}
+				mediaPlayer2?.Play();
+				mediaPlayer?.Play();
+			}
+			else
+			{
+				mediaPlayer?.Pause();
+				mediaPlayer2?.Pause();
+			}
+			Log("[左右对比] 播放条 → " + (_splitUserPlaying ? "播" : "停"));
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitToggle", ex);
+		}
+	}
+
+	private bool ApplyBothMode(bool on)
+	{
+		try
+		{
+			if (BothViewports == null)
+			{
+				return false;
+			}
+			if (on && !IsPreviewOverlayActive)
+			{
+				AppLogger.Info("[预览] 预览页不可见或页面未加载，跳过双视口启动");
+				return false;
+			}
+			bool wasBoth = _bothMode;
+			_bothMode = on;
+			if (on)
+			{
+				EnsureCompareWatchdog(on: false);
+			}
+			BothViewports.Visibility = ((!on) ? Visibility.Collapsed : Visibility.Visible);
+			if (ZoomScroll != null)
+			{
+				ZoomScroll.Visibility = (on ? Visibility.Collapsed : Visibility.Visible);
+			}
+			// 【2026-11-24 删除】这里原来单独开关 BothSplitLine(第二条不可拖的 1px 线)。
+			// 现在三种视图共用 CompareSplitter,由 RefreshSplitterPlacement 统一管理显隐与位置。
+			if (!on)
+			{
+				// 【2026-11-23 自检修复】这一路以前只有调用方主动调,退出预览时没人调 ⇒ 后台继续播。
+				// 现在 PreviewClose_Click 会调它,记一行,便于从日志确认"真的停了"。
+				try
+				{
+					AppLogger.Info("[双视口] 退出:停同步、清空左右两个播放器");
+				}
+				catch
+				{
+				}
+				StopBothSync();
+				try
+				{
+					// 【P2-2】退出双视口即摘下并释放自建播放器，避免旧 MediaPlayer 与文件句柄泄漏（BothPlayerL/R 专用于本模式）。
+					if (wasBoth || !string.IsNullOrEmpty(_bothSrcL) || !string.IsNullOrEmpty(_bothSrcR)
+						|| BothPlayerL?.MediaPlayer != null || BothPlayerR?.MediaPlayer != null)
+					{
+						MediaPlayer? oldL = BothPlayerL?.MediaPlayer;
+						MediaPlayer? oldR = BothPlayerR?.MediaPlayer;
+						BothPlayerL?.SetMediaPlayer(null);
+						BothPlayerR?.SetMediaPlayer(null);
+						ReleaseDetachedMediaPlayer(oldL);
+						ReleaseDetachedMediaPlayer(oldR);
+					}
+					else
+					{
+						BothPlayerL?.MediaPlayer?.Pause();
+						BothPlayerR?.MediaPlayer?.Pause();
+					}
+					_bothSrcL = "";
+					_bothSrcR = "";
+					_bothUserPlaying = false;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#bothTeardown", ex);
+				}
+				return false;
+			}
+			MediaPlayer[] array = new MediaPlayer[4]
+			{
+				EffectPlayer?.MediaPlayer,
+				PreviewPlayer?.MediaPlayer,
+				CmpPlayerTop?.MediaPlayer,
+				CmpPlayerBottom?.MediaPlayer
+			};
+			foreach (MediaPlayer mediaPlayer in array)
+			{
+				try
+				{
+					mediaPlayer?.Pause();
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#bothStopOld", ex2);
+				}
+			}
+			try
+			{
+				MediaPlayer mediaPlayer2 = BothPlayerL?.MediaPlayer;
+				if ((object)mediaPlayer2 != null)
+				{
+					mediaPlayer2.IsMuted = false;
+				}
+				MediaPlayer mediaPlayer3 = BothPlayerR?.MediaPlayer;
+				if ((object)mediaPlayer3 != null)
+				{
+					mediaPlayer3.IsMuted = true;
+				}
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#bothAudio", ex3);
+			}
+			try
+			{
+				string text = EffectiveOrigSourcePath;
+				string text2 = _effOutPath ?? "";
+				if (BothPlayerL != null && _bothSrcL != text)
+				{
+					try
+					{
+						BothPlayerL.MediaPlayer?.Pause();
+					}
+					catch (Exception ex4)
+					{
+						QuietWarn("VideoView.xaml.cs#bothRelL", ex4);
+					}
+					// 【P2-2】重建前清掉 SeekCoalescer 槽位并释放旧 MediaPlayer。
+					DetachAndReleaseMediaPlayer(BothPlayerL);
+					_bothSrcL = text;
+				}
+				if (BothPlayerR != null && _bothSrcR != text2)
+				{
+					try
+					{
+						BothPlayerR.MediaPlayer?.Pause();
+					}
+					catch (Exception ex5)
+					{
+						QuietWarn("VideoView.xaml.cs#bothRelR", ex5);
+					}
+					DetachAndReleaseMediaPlayer(BothPlayerR);
+					_bothSrcR = text2;
+				}
+				if (BothPlayerL != null && BothPlayerL.MediaPlayer == null && !string.IsNullOrEmpty(text) && File.Exists(text))
+				{
+					BothPlayerL.SetMediaPlayer(new MediaPlayer
+					{
+						Source = MediaSource.CreateFromUri(new Uri(text)),
+						// 【2026-11-23 自检修复】这里原来硬写 true,于是「循环播放这一段」在 A/B 里关不掉。
+						IsLoopingEnabled = _loopSeg,
+						IsMuted = _previewMuted
+					});
+				}
+				if (BothPlayerR != null && BothPlayerR.MediaPlayer == null && !string.IsNullOrEmpty(_effOutPath) && File.Exists(_effOutPath))
+				{
+					BothPlayerR.SetMediaPlayer(new MediaPlayer
+					{
+						Source = MediaSource.CreateFromUri(new Uri(_effOutPath)),
+						// 同上:成片条跟着开关走,不然它自己一直循环,用户关掉也看不出区别。
+						IsLoopingEnabled = _loopSeg,
+						IsMuted = true
+					});
+				}
+			}
+			catch (Exception ex6)
+			{
+				QuietWarn("VideoView.xaml.cs#bothSources", ex6);
+			}
+			Log($"[双视口] 进入:原片={EffectiveOrigSourcePath} · 成片={_effOutPath ?? "(null)"} · 对齐原片={HasAlignedOrigClip}");
+			_zoomZ = 1.0;
+			_panX = 0.0;
+			_panY = 0.0;
+			ApplyZoomTransform();
+			LayoutBothPanes();
+			CenterBothScrolls();
+			UpdateZoomUi();
+			try
+			{
+				double origBase = EffectiveOrigStart;
+				double span = Math.Max(0.2, _effRealLen);
+				bool hasResume = _hasPendingResume && _pendingResumeRelSec > 0.05;
+				double startRel = (hasResume ? Math.Clamp(_pendingResumeRelSec, 0.0, Math.Max(0.0, span - 0.02)) : 0.0);
+				bool wantPlay = (_hasPendingResume ? _pendingResumePlaying : true);
+				_bothUserPlaying = wantPlay;
+				SetCmpPlayGlyph(playing: wantPlay);
+				MediaPlayer mediaPlayer4 = BothPlayerL?.MediaPlayer;
+				if ((object)mediaPlayer4 != null)
+				{
+					mediaPlayer4.IsLoopingEnabled = false;
+					mediaPlayer4.Position = TimeSpan.FromSeconds(origBase + startRel);
+					if (wantPlay) mediaPlayer4.Play(); else mediaPlayer4.Pause();
+				}
+				MediaPlayer mediaPlayer5 = BothPlayerR?.MediaPlayer;
+				if ((object)mediaPlayer5 != null)
+				{
+					// 由 StartBothSync 统一同步双路回绕，禁止单边原生自动循环导致二次 Seek 频闪
+					mediaPlayer5.IsLoopingEnabled = false;
+					mediaPlayer5.Position = TimeSpan.FromSeconds(startRel);
+					if (wantPlay) mediaPlayer5.Play(); else mediaPlayer5.Pause();
+				}
+				// 【2026-11-23 自检修复】程序更新进度条要挡 ValueChanged，避免触发二次 seek。
+				_cmpSeekSync = true;
+				try
+				{
+					if (!hasResume)
+					{
+						CmpSeek.Value = 0.0;
+					}
+					else
+					{
+						CmpSeek.Value = Math.Clamp(startRel / span * 100.0, 0.0, 100.0);
+					}
+					if (CmpTime != null)
+					{
+						CmpTime.Text = EffTime(startRel) + " / " + EffTime(_effRealLen);
+					}
+				}
+				finally
+				{
+					_cmpSeekSync = false;
+				}
+			}
+			catch (Exception ex7)
+			{
+				QuietWarn("VideoView.xaml.cs#bothPlay", ex7);
+			}
+			if (!_bothWheelHooked)
+			{
+				_bothWheelHooked = true;
+				foreach (ScrollViewer item in BothScrolls())
+				{
+					item.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(BothScroll_WheelZoom), handledEventsToo: true);
+				}
+			}
+			if (!_bothSizeHooked)
+			{
+				_bothSizeHooked = true;
+				foreach (ScrollViewer item2 in BothScrolls())
+				{
+					if (item2 != null)
+					{
+						item2.SizeChanged += delegate
+						{
+							LayoutBothPanes();
+						};
+					}
+				}
+			}
+			StartBothSync();
+			// 【2026-11-23 修复】双视口的两个 MediaPlayer 是刚建的,没带倍率。
+			// 进 A/B 之前用户选过慢放的话,这里要补一次下发,否则一进对比就回原速。
+			ApplyCmpRateToAll(force: true);
+			return true;
+		}
+		catch (Exception ex8)
+		{
+			QuietWarn("VideoView.xaml.cs#bothMode", ex8);
+			return false;
+		}
+	}
+
+	private void LayoutBothPanes()
+	{
+		try
+		{
+			if (BothPaneL == null || BothPaneR == null || BothScrollL == null)
+			{
+				return;
+			}
+			double wL = BothScrollL.ViewportWidth > 8.0 ? BothScrollL.ViewportWidth : BothScrollL.ActualWidth;
+			double hL = BothScrollL.ViewportHeight > 8.0 ? BothScrollL.ViewportHeight : BothScrollL.ActualHeight;
+			double wR = (BothScrollR != null && BothScrollR.ViewportWidth > 8.0) ? BothScrollR.ViewportWidth : (BothScrollR?.ActualWidth ?? wL);
+			double hR = (BothScrollR != null && BothScrollR.ViewportHeight > 8.0) ? BothScrollR.ViewportHeight : (BothScrollR?.ActualHeight ?? hL);
+			if (!(wL < 8.0) && !(hL < 8.0))
+			{
+				// 左右面板严格各自 Floor 贴合各自视口，杜绝 745px 塞进 744px 视口引发 1px 溢出和 LayoutCycleException
+				int iWL = (int)Math.Floor(wL);
+				int iHL = (int)Math.Floor(hL);
+				int iWR = (int)Math.Floor(wR > 8.0 ? wR : wL);
+				int iHR = (int)Math.Floor(hR > 8.0 ? hR : hL);
+				if (double.IsNaN(BothPaneL.Width) || Math.Abs(BothPaneL.Width - iWL) > 0.5 || Math.Abs(BothPaneL.Height - iHL) > 0.5)
+				{
+					BothPaneL.Width = iWL;
+					BothPaneL.Height = iHL;
+				}
+				if (double.IsNaN(BothPaneR.Width) || Math.Abs(BothPaneR.Width - iWR) > 0.5 || Math.Abs(BothPaneR.Height - iHR) > 0.5)
+				{
+					BothPaneR.Width = iWR;
+					BothPaneR.Height = iHR;
+				}
+				if (_bothLogOnce != $"L{iWL}x{iHL}|R{iWR}x{iHR}")
+				{
+					_bothLogOnce = $"L{iWL}x{iHL}|R{iWR}x{iHR}";
+					Log($"[双视口] 内容 L {iWL}×{iHL} / R {iWR}×{iHR} · 倍率 {_zoomZ:0.##}");
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothLayout", ex);
+		}
+	}
+
+	private void CenterBothScrolls()
+	{
+		Do();
+		try
+		{
+			base.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Do);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothCenter2", ex);
+		}
+		void Do()
+		{
+			foreach (ScrollViewer item in BothScrolls())
+			{
+				if (!(item == null))
+				{
+					double value = Math.Max(0.0, (item.ExtentWidth - item.ViewportWidth) / 2.0);
+					double value2 = Math.Max(0.0, (item.ExtentHeight - item.ViewportHeight) / 2.0);
+					try
+					{
+						item.ChangeView(value, value2, null, disableAnimation: true);
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#bothCenter", ex2);
+					}
+				}
+			}
+		}
+	}
+
+	private void SyncBothFrom(ScrollViewer? src)
+	{
+		if (!_bothMode || _bothSyncScroll || src == null || Environment.TickCount64 < _bothSyncSuppressUntil)
+		{
+			return;
+		}
+		float srcZoom = Math.Clamp(src.ZoomFactor, 1.0f, 8.0f);
+		double num = Math.Max(0.0, src.ExtentWidth - src.ViewportWidth);
+		double num2 = Math.Max(0.0, src.ExtentHeight - src.ViewportHeight);
+		double num3 = ((num > 1.0) ? Math.Clamp(src.HorizontalOffset / num, 0.0, 1.0) : 0.0);
+		double num4 = ((num2 > 1.0) ? Math.Clamp(src.VerticalOffset / num2, 0.0, 1.0) : 0.0);
+		_zoomZ = srcZoom;
+		_panX = src.HorizontalOffset;
+		_panY = src.VerticalOffset;
+		_bothSyncScroll = true;
+		try
+		{
+			foreach (ScrollViewer item in BothScrolls())
+			{
+				if (!(item == null) && (object)item != src)
+				{
+					double vw = (item.ViewportWidth > 8.0) ? item.ViewportWidth : item.ActualWidth;
+					double vh = (item.ViewportHeight > 8.0) ? item.ViewportHeight : item.ActualHeight;
+					double maxH = Math.Max(0.0, vw * (srcZoom - 1.0));
+					double maxV = Math.Max(0.0, vh * (srcZoom - 1.0));
+					double value = num3 * maxH;
+					double value2 = num4 * maxV;
+					bool needZoom = Math.Abs(item.ZoomFactor - srcZoom) > 0.005f;
+					bool needPan = Math.Abs(item.HorizontalOffset - value) > 1.5 || Math.Abs(item.VerticalOffset - value2) > 1.5;
+					if (needZoom || needPan)
+					{
+						_bothSyncSuppressUntil = Environment.TickCount64 + 180;
+						item.ChangeView(value, value2, srcZoom, disableAnimation: true);
+					}
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothSync", ex);
+		}
+		finally
+		{
+			_bothSyncScroll = false;
+		}
+	}
+
+	private void BothScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+	{
+		if (!_bothMode)
+		{
+			return;
+		}
+		// 严禁在 ViewChanged 中调用 LayoutBothPanes() 修改宽高（会导致 WinUI 3 LayoutCycleException 卡死）
+		if (Environment.TickCount64 >= _bothSyncSuppressUntil)
+		{
+			SyncBothFrom(sender as ScrollViewer);
+		}
+		if (!e.IsIntermediate)
+		{
+			UpdateZoomUi();
+		}
+	}
+
+	private void BothScroll_WheelZoom(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			if (sender is ScrollViewer scrollViewer)
+			{
+				PointerPoint currentPoint = e.GetCurrentPoint(scrollViewer);
+				if (currentPoint.Timestamp == _lastWheelTs)
+				{
+					e.Handled = true;
+					return;
+				}
+				double num = currentPoint.Properties.MouseWheelDelta;
+				if (!(Math.Abs(num) < 0.1))
+				{
+					_lastWheelTs = currentPoint.Timestamp;
+					BothZoomAround(scrollViewer, currentPoint.Position, ZoomNow() * ((num > 0.0) ? 1.15 : 0.8695652173913044));
+					e.Handled = true;
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothWheel2", ex);
+		}
+	}
+
+	private void BothPane_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			ScrollViewer scrollViewer = ((sender == BothPaneL) ? BothScrollL : BothScrollR);
+			PointerPoint currentPoint = e.GetCurrentPoint(scrollViewer);
+			if (currentPoint.Timestamp == _lastWheelTs)
+			{
+				e.Handled = true;
+				return;
+			}
+			double num = currentPoint.Properties.MouseWheelDelta;
+			if (!(Math.Abs(num) < 0.1))
+			{
+				_lastWheelTs = currentPoint.Timestamp;
+				BothZoomAround(scrollViewer, currentPoint.Position, ZoomNow() * ((num > 0.0) ? 1.15 : 0.8695652173913044));
+				e.Handled = true;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothWheel", ex);
+		}
+	}
+
+	private void BothZoomAround(ScrollViewer sv, Point anchor, double target)
+	{
+		ZoomTo(target, anchor);
+	}
+
+	private void BothPane_ManipulationDelta(object sender, ManipulationDeltaRoutedEventArgs e)
+	{
+		try
+		{
+			if (_bothMode && !(((sender == BothPaneL) ? BothScrollL : BothScrollR) == null))
+			{
+				ManipulationDelta delta = e.Delta;
+				if (Math.Abs((double)delta.Scale - 1.0) > 0.002)
+				{
+					ZoomTo(_zoomZ * (double)delta.Scale, new Point(e.Position.X, e.Position.Y));
+				}
+				else if (delta.Translation.X != 0.0 || delta.Translation.Y != 0.0)
+				{
+					PanZoomBy(delta.Translation.X, delta.Translation.Y);
+				}
+				e.Handled = true;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothManip", ex);
+		}
+	}
+
+	private void BothPane_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+	{
+		try
+		{
+			ScrollViewer scrollViewer = ((sender == BothPaneL) ? BothScrollL : BothScrollR);
+			Point position = e.GetPosition(scrollViewer);
+			BothZoomAround(scrollViewer, position, (ZoomNow() > 1.001) ? 1.0 : 2.0);
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothDbl", ex);
+		}
+	}
+
+	private void BothPane_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			if (!(ZoomNow() <= 1.001))
+			{
+				ScrollViewer scrollViewer = ((sender == BothPaneL) ? BothScrollL : BothScrollR);
+				PointerPoint currentPoint = e.GetCurrentPoint(scrollViewer);
+				if (currentPoint.Properties.IsLeftButtonPressed)
+				{
+					_bothPanning = true;
+					_bothPanPointerId = e.Pointer.PointerId;
+					_bothPanDragX = currentPoint.Position.X;
+					_bothPanDragY = currentPoint.Position.Y;
+					_bothPanStartH = scrollViewer.HorizontalOffset;
+					_bothPanStartV = scrollViewer.VerticalOffset;
+					(sender as UIElement)?.CapturePointer(e.Pointer);
+					e.Handled = true;
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothPanDown", ex);
+		}
+	}
+
+	private void BothPane_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (!_bothPanning || e.Pointer.PointerId != _bothPanPointerId)
+		{
+			return;
+		}
+		try
+		{
+			ScrollViewer relativeTo = ((sender == BothPaneL) ? BothScrollL : BothScrollR);
+			PointerPoint currentPoint = e.GetCurrentPoint(relativeTo);
+			PanZoomBy(currentPoint.Position.X - _bothPanDragX, currentPoint.Position.Y - _bothPanDragY);
+			_bothPanDragX = currentPoint.Position.X;
+			_bothPanDragY = currentPoint.Position.Y;
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothPanMove", ex);
+		}
+	}
+
+	private void BothPane_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		if (!_bothPanning)
+		{
+			return;
+		}
+		_bothPanning = false;
+		try
+		{
+			(sender as UIElement)?.ReleasePointerCapture(e.Pointer);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothPanUp", ex);
+		}
+	}
+
+	private void StartBothSync()
+	{
+		StopBothSync();
+		_bothWrapArmed = true;
+		_bothLastLRel = -1.0;
+		_bothLastRRel = -1.0;
+		_bothLastWrapAt = Environment.TickCount64;
+		long leftWaitStartAt = 0;
+		_bothTimer = new DispatcherTimer
+		{
+			Interval = TimeSpan.FromMilliseconds(50.0)
+		};
+		_bothTimer.Tick += delegate
+		{
+			try
+			{
+				if (!IsPreviewOverlayActive)
+				{
+					StopBothSync();
+					return;
+				}
+				MediaPlayer mediaPlayer = BothPlayerL?.MediaPlayer;
+				MediaPlayer mediaPlayer2 = BothPlayerR?.MediaPlayer;
+				if (!(mediaPlayer == null) && !(mediaPlayer2 == null))
+				{
+					MediaPlaybackSession playbackSession = mediaPlayer.PlaybackSession;
+					MediaPlaybackSession playbackSession2 = mediaPlayer2.PlaybackSession;
+					if (!(playbackSession == null) && !(playbackSession2 == null))
+					{
+						if (!_bothUserPlaying)
+						{
+							leftWaitStartAt = 0;
+							if (playbackSession.PlaybackState == MediaPlaybackState.Playing)
+							{
+								mediaPlayer.Pause();
+							}
+							if (playbackSession2.PlaybackState == MediaPlaybackState.Playing)
+							{
+								mediaPlayer2.Pause();
+							}
+						}
+						else
+						{
+							long nowBoth = Environment.TickCount64;
+							double origBase = EffectiveOrigStart;
+							double num2 = playbackSession.Position.TotalSeconds;
+							double lRel = num2 - origBase;
+							double rRel = playbackSession2.Position.TotalSeconds;
+							double num3 = Math.Max(0.2, _effRealLen);
+							double wrapLead = Math.Clamp(num3 * 0.08, 0.08, 0.14);
+							// 唯一主时钟 = 右栏效果片(BothPlayerR)：右栏进入中段即重新武装回绕
+							if (num3 > 0.5 && rRel > 0.22 && rRel < num3 - 0.22)
+							{
+								_bothWrapArmed = true;
+							}
+							// 起跑线对齐：回绕后左栏原片先在段首暂停，等右栏 75fps 效果片走出 >=0.02s（或超时 350ms）再同步开跑
+							bool leftHoldingAtStart = false;
+							if (leftWaitStartAt > 0)
+							{
+								if (rRel >= 0.02 || (nowBoth - leftWaitStartAt) >= 350)
+								{
+									leftWaitStartAt = 0;
+									try { mediaPlayer.Play(); } catch { }
+								}
+								else
+								{
+									leftHoldingAtStart = true;
+									if (playbackSession.PlaybackState == MediaPlaybackState.Playing)
+									{
+										try { mediaPlayer.Pause(); } catch { }
+									}
+								}
+							}
+							// 检测右栏效果片原生回绕 / 到达段尾 / 防死锁兜底（右栏意外停在片尾）
+							bool rNativeWrapped = _loopSeg && num3 > 0.4 && _bothLastRRel > num3 * 0.6 && rRel < 0.28;
+							bool rAtEnd = rRel >= num3 - wrapLead;
+							bool rStuckAtEnd = _loopSeg && rRel >= num3 - 0.18
+								&& playbackSession2.PlaybackState != MediaPlaybackState.Playing
+								&& (nowBoth - _bothLastWrapAt) >= 250;
+							// 若左栏原片早于右栏到尾或自行回绕，绝不抢跑截断右栏，只暂停左栏静候右栏播满整段
+							bool lNativeWrapped = _loopSeg && num3 > 0.4 && _bothLastLRel > num3 * 0.6 && lRel < 0.28;
+							bool leftHoldingAtEnd = _loopSeg && !leftHoldingAtStart && !rAtEnd && !rNativeWrapped && (lRel >= num3 - 0.04 || lNativeWrapped);
+							if (leftHoldingAtEnd && playbackSession.PlaybackState == MediaPlaybackState.Playing)
+							{
+								try { mediaPlayer.Pause(); } catch { }
+							}
+							_bothLastLRel = lRel;
+							_bothLastRRel = rRel;
+							if ((rNativeWrapped || rStuckAtEnd || (rAtEnd && _bothWrapArmed)) && (nowBoth - _bothLastWrapAt >= 320))
+							{
+								_bothWrapArmed = false;
+								_bothLastWrapAt = nowBoth;
+								_driftBoost = 0.0;
+								AppLogger.Info($"[双视口] 段尾同拍回绕 L={lRel:0.###}s R={rRel:0.###}s → {origBase:0.###}s · 段长 {num3:0.###}s · 循环={_loopSeg}");
+								if (_loopSeg)
+								{
+									leftWaitStartAt = nowBoth;
+									leftHoldingAtStart = true;
+									leftHoldingAtEnd = false;
+									try
+									{
+										if (mediaPlayer2 != null)
+										{
+											if (!rNativeWrapped)
+											{
+												mediaPlayer2.Position = TimeSpan.Zero;
+											}
+											if (playbackSession2.PlaybackState != MediaPlaybackState.Playing)
+											{
+												mediaPlayer2.Play();
+											}
+										}
+									}
+									catch (Exception ex2)
+									{
+										QuietWarn("VideoView.xaml.cs#bothWrapR", ex2);
+									}
+									try
+									{
+										mediaPlayer.Pause();
+										mediaPlayer.Position = TimeSpan.FromSeconds(origBase);
+									}
+									catch (Exception ex)
+									{
+										QuietWarn("VideoView.xaml.cs#bothWrapL", ex);
+									}
+									num2 = origBase;
+									lRel = 0.0;
+									rRel = 0.0;
+									_bothLastLRel = 0.0;
+									_bothLastRRel = 0.0;
+								}
+								else
+								{
+									_bothUserPlaying = false;
+									leftWaitStartAt = 0;
+									try
+									{
+										mediaPlayer.Pause();
+										mediaPlayer2?.Pause();
+										mediaPlayer.Position = TimeSpan.FromSeconds(origBase + num3 - 0.02);
+										if (mediaPlayer2 != null)
+										{
+											mediaPlayer2.Position = TimeSpan.FromSeconds(Math.Max(0.0, num3 - 0.02));
+										}
+									}
+									catch (Exception ex3)
+									{
+										QuietWarn("VideoView.xaml.cs#bothStopAtEnd", ex3);
+									}
+									_cmpSeekSync = true;
+									try
+									{
+										if (CmpSeek != null)
+										{
+											CmpSeek.Value = 100.0;
+										}
+										if (CmpTime != null)
+										{
+											CmpTime.Text = EffTime(_effStart + num3) + " / " + EffTime(_effStart + num3);
+										}
+									}
+									finally
+									{
+										_cmpSeekSync = false;
+									}
+									SetCmpPlayGlyph(playing: false);
+								}
+							}
+							else
+							{
+								SyncBothRateOnly(mediaPlayer, mediaPlayer2);
+							}
+							double num4 = Math.Clamp(rRel, 0.0, num3);
+							double drift = Math.Abs(rRel - lRel);
+							bool rateBad = Math.Abs(playbackSession.PlaybackRate - _cmpRate) > 0.01 || Math.Abs(playbackSession2.PlaybackRate - _cmpRate) > 0.01;
+							bool inBothWrapQuiet = (nowBoth - _bothLastWrapAt) < 500;
+							// 回绕后 500ms 静默窗与起跑/尾帧等待期内禁止改倍率与硬对齐，防止刚热回绕完再被二次 Flush 闪黑
+							if (!inBothWrapQuiet && !leftHoldingAtStart && !leftHoldingAtEnd)
+							{
+								ApplyDriftRate(playbackSession, playbackSession2, (_cmpRate > 0.0) ? _cmpRate : 1.0);
+								if (_bothUserPlaying && drift > 0.35 && nowBoth - _bothAlignAt >= 1500)
+								{
+									_bothAlignAt = nowBoth;
+									_driftBoost = 0.0;
+									try
+									{
+										// 以右栏(75fps 主时钟)为基准对齐左栏(25fps 快路)，避免高帧率右栏二次 Flush 掉队
+										double wantL = origBase + Math.Clamp(rRel, 0.0, Math.Max(0.0, num3 - 0.03));
+										mediaPlayer.Position = TimeSpan.FromSeconds(wantL);
+										if (playbackSession.PlaybackState != MediaPlaybackState.Playing)
+										{
+											mediaPlayer.Play();
+										}
+										_cmpSyncAction = "大漂移一次性硬对齐";
+									}
+									catch (Exception exAlign)
+									{
+										QuietWarn("VideoView.xaml.cs#bothAlign", exAlign);
+									}
+								}
+								bool leftStopped = playbackSession.PlaybackState != MediaPlaybackState.Playing;
+								bool rightStopped = playbackSession2.PlaybackState != MediaPlaybackState.Playing;
+								if (_bothUserPlaying && (leftStopped || rightStopped) && nowBoth - _bothRestartAt >= 1000)
+								{
+									_bothRestartAt = nowBoth;
+									AppLogger.Info($"[双视口] 掉队拉起 L停={leftStopped} R停={rightStopped}");
+									try
+									{
+										_cmpSyncAction = "重启起播(掉队拉起)";
+										if (leftStopped)
+										{
+											mediaPlayer.Play();
+										}
+										if (rightStopped)
+										{
+											double durR = playbackSession2.NaturalDuration.TotalSeconds;
+											double wantR = Math.Clamp(num2 - origBase, 0.0, (durR > 0.05) ? (durR - 0.03) : num3);
+											if (Math.Abs(playbackSession2.Position.TotalSeconds - wantR) > 0.15)
+											{
+												mediaPlayer2.Position = TimeSpan.FromSeconds(wantR);
+											}
+											mediaPlayer2.Play();
+										}
+									}
+									catch (Exception exRestart)
+									{
+										QuietWarn("VideoView.xaml.cs#bothRestart", exRestart);
+									}
+								}
+								if ((drift > 0.3 || rateBad) && nowBoth - _bothSyncLogAt >= 5000)
+								{
+									_bothSyncLogAt = nowBoth;
+									AppLogger.Info($"[双视口同步] 位置对不上:L {playbackSession.Position.TotalSeconds:0.###}/{playbackSession.NaturalDuration.TotalSeconds:0.###}s {playbackSession.PlaybackState} 倍率{playbackSession.PlaybackRate:0.###} · R {playbackSession2.Position.TotalSeconds:0.###}/{playbackSession2.NaturalDuration.TotalSeconds:0.###}s {playbackSession2.PlaybackState} 倍率{playbackSession2.PlaybackRate:0.###} · 漂移{drift:0.###}s · 目标倍率{_cmpRate:0.###} · 段长{_effRealLen:0.###}s");
+								}
+							}
+							// 【2026-11-24】这条定时器 200ms 一拍,但进度条与时间文字不需要这个频率:
+// 每拍都写一遍 = 每秒 5 次 Slider 模板布局 + TextBlock 重排,和输入抢 UI 线程。
+							// 500ms 闸一次 + 0.5% 阈值;播放状态与倍率仍然每拍对账(那部分不碰布局)。
+							if (Environment.TickCount64 - _bothUiTick >= 500)
+							{
+								_bothUiTick = Environment.TickCount64;
+								_cmpSeekSync = true;
+								try
+								{
+									if (CmpSeek != null)
+									{
+										double pct = num4 / num3 * 100.0;
+										if (Math.Abs(CmpSeek.Value - pct) > 0.5)
+										{
+											CmpSeek.Value = pct;
+										}
+									}
+								}
+								finally
+								{
+									_cmpSeekSync = false;
+								}
+								if (CmpTime != null)
+								{
+									CmpTime.Text = EffTime(num4) + " / " + EffTime(_effRealLen);
+								}
+							}
+						}
+					}
+				}
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#bothTick", ex3);
+			}
+		};
+		_bothTimer.Start();
+	}
+
+	/// <summary>
+	/// 主从时钟:左路是基准,右路按偏差临时调速追上去。绝不碰 Position。
+	/// 【2026-11-24】偏差 60ms 以内不动;超过 60ms 才给 3% 的速差,
+	/// 3% 在 1 秒内能吃掉 30ms,既追得上又看不出画面发飘。
+	/// </summary>
+	private void ApplyDriftRate(MediaPlaybackSession? left, MediaPlaybackSession? right, double baseRate, bool isCmp = false)
+	{
+		try
+		{
+			if (left == null || right == null)
+			{
+				return;
+			}
+			double want = left.Position.TotalSeconds - EffectiveOrigStart;
+			double actual = right.Position.TotalSeconds;
+			double signed = actual - want;
+			// 滞回平滑 PLL：偏差 >45ms 启动 ±3% 速差平滑追平，落回 20ms 以内撤回，绝不 flush 解码器，零频闪。
+			double boost = (isCmp ? _cmpDriftBoost : _driftBoost);
+			if (boost == 0.0 && Math.Abs(signed) > 0.045)
+			{
+				boost = (signed > 0.0) ? -0.03 : 0.03;
+			}
+			else if (boost != 0.0 && Math.Abs(signed) < 0.02)
+			{
+				boost = 0.0;
+			}
+			else if (boost != 0.0 && ((boost > 0.0 && signed > 0.045) || (boost < 0.0 && signed < -0.045)))
+			{
+				boost = (signed > 0.0) ? -0.03 : 0.03;
+			}
+			if (isCmp)
+			{
+				_cmpDriftBoost = boost;
+			}
+			else
+			{
+				_driftBoost = boost;
+			}
+			SetPlayerRate(left, baseRate);
+			SetPlayerRate(right, baseRate * (1.0 + boost));
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#driftRate", ex);
+		}
+	}
+
+	/// <summary>
+	/// 只同步两条播放器的倍率,绝不碰 Position。
+	/// 【2026-11-24】双视口模式下每 200ms 由 _bothTimer 调用。倍率是"速差"层面的微调,
+	/// 不打断解码;而 Position= 是 flush 解码器,一次冻结 100~300ms,比它要纠正的误差还大,
+	/// 越纠正越抖 —— 位置对齐交给用户拖进度条,或者交给呈现节拍器按帧选帧。
+	/// </summary>
+	private void SyncBothRateOnly(MediaPlayer? left, MediaPlayer? right)
+	{
+		double rate = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+		SetPlayerRate(left?.PlaybackSession, rate);
+		SetPlayerRate(right?.PlaybackSession, rate);
+	}
+
+	private void SetPlayerRate(MediaPlaybackSession? session, double rate)
+	{
+		try
+		{
+			if (session == null || Math.Abs(session.PlaybackRate - rate) < 0.001)
+			{
+				return;
+			}
+			// 慢放到 8× 时有些倍率媒体管线不认,直接写会抛异常把整段 tick 打断,先问一句。
+			if (Math.Abs(rate - 1.0) > 0.001 && !session.IsSupportedPlaybackRateRange(rate, rate))
+			{
+				return;
+			}
+			session.PlaybackRate = rate;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#syncRate", ex);
+		}
+	}
+
+	private void ToggleBothPlayback()
+	{
+		try
+		{
+			MediaPlayer mediaPlayer = BothPlayerL?.MediaPlayer;
+			MediaPlayer mediaPlayer2 = BothPlayerR?.MediaPlayer;
+			_bothUserPlaying = !_bothUserPlaying;
+			SetCmpPlayGlyph(_bothUserPlaying);
+			Log($"[双视口] 播放条 → {(_bothUserPlaying ? "播" : "停")} · L={((mediaPlayer == null) ? "无实例" : (mediaPlayer.PlaybackSession?.PlaybackState.ToString() ?? "无会话"))} · R={((mediaPlayer2 == null) ? "无实例" : (mediaPlayer2.PlaybackSession?.PlaybackState.ToString() ?? "无会话"))}");
+			if (_bothUserPlaying)
+			{
+				// 【2026-11-23 自检修复】关掉「循环播放这一段」后,播到段尾会停住并把播放标志置假。
+				// 这时用户再点播放,位置还停在段尾 —— 同步定时器下一拍又判「到段尾」,再按住,
+				// 表现就是「点播放没反应」。所以从段尾(或段前)起播时先回到段首。
+				try
+				{
+					double origBaseT = EffectiveOrigStart;
+					double 段长a = Math.Max(0.2, _effRealLen);
+					double 位置a = mediaPlayer?.Position.TotalSeconds ?? 0.0;
+					if (位置a >= origBaseT + 段长a - 0.08 || 位置a < origBaseT - 0.2)
+					{
+						if (mediaPlayer != null)
+						{
+							mediaPlayer.Position = TimeSpan.FromSeconds(origBaseT);
+						}
+						if (mediaPlayer2 != null)
+						{
+							mediaPlayer2.Position = TimeSpan.Zero;
+						}
+						_cmpSeekSync = true;
+						try
+						{
+							if (CmpSeek != null)
+							{
+								CmpSeek.Value = 0.0;
+							}
+							if (CmpTime != null)
+							{
+								CmpTime.Text = EffTime(0.0) + " / " + EffTime(_effRealLen);
+							}
+						}
+						finally
+						{
+							_cmpSeekSync = false;
+						}
+					}
+				}
+				catch (Exception exRewind)
+				{
+					QuietWarn("VideoView.xaml.cs#bothRewind", exRewind);
+				}
+				try
+				{
+					mediaPlayer?.Play();
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#bothPlayL", ex);
+				}
+				try
+				{
+					mediaPlayer2?.Play();
+					return;
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#bothPlayR", ex2);
+					return;
+				}
+			}
+			try
+			{
+				mediaPlayer?.Pause();
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#bothPauseL", ex3);
+			}
+			try
+			{
+				mediaPlayer2?.Pause();
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#bothPauseR", ex4);
+			}
+			// 零延迟暂停：两路直接定格，不再在暂停瞬间强行写 Position 触发解码器 flush 卡顿
+		}
+		catch (Exception ex6)
+		{
+			QuietWarn("VideoView.xaml.cs#bothToggle", ex6);
+		}
+	}
+
+	private void StopBothSync()
+	{
+		try
+		{
+			_bothTimer?.Stop();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#bothStop", ex);
+		}
+		_bothTimer = null;
+	}
+
+	private void ZoomScroll_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+	{
+		ZoomPane_PointerWheelChanged(sender, e);
+	}
+
+	private void ZoomPane_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			PointerPoint currentPoint = e.GetCurrentPoint(ZoomScroll);
+			if (currentPoint.Timestamp == _lastWheelTs)
+			{
+				e.Handled = true;
+				return;
+			}
+			double num = currentPoint.Properties.MouseWheelDelta;
+			if (!(Math.Abs(num) < 0.1))
+			{
+				_lastWheelTs = currentPoint.Timestamp;
+				double target = ZoomNow() * ((num > 0.0) ? 1.15 : 0.8695652173913044);
+				ZoomTo(target, currentPoint.Position);
+				e.Handled = true;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomWheel", ex);
+		}
+	}
+
+	private void ZoomSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+	{
+		if (!_zoomUiSync && !(ZoomScroll == null))
+		{
+			ZoomTo(e.NewValue / 100.0, null);
+		}
+	}
+
+	private void ZoomScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+	{
+		_panX = ZoomScroll.HorizontalOffset;
+		_panY = ZoomScroll.VerticalOffset;
+		_zoomZ = Math.Clamp(ZoomScroll.ZoomFactor, 1.0, 8.0);
+		if (_twoFileBoth)
+		{
+			ApplyTwoFileSplitClipsForCurrentZoom();
+		}
+		else if (_origHalfLeft)
+		{
+			ApplyOrigHalfClipForCurrentZoom();
+		}
+		else if (!_effHasResult && string.IsNullOrEmpty(_effOutPath) && _previewViewMode == 3)
+		{
+			// 延迟到布局空闲再同步分栏宽度，避免 ViewChanged 内同步写 GridLength 触发 LayoutCycleException
+			DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, SyncPendingSplitColumn);
+		}
+		else
+		{
+			SyncSplitterScroll();
+		}
+		if (!e.IsIntermediate)
+		{
+			UpdateZoomUi();
+		}
+	}
+
+	private void ZoomPane_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		try
+		{
+			if (_splitHandleDrag || _dividerDrag)
+			{
+				return;
+			}
+			if (ZoomNow() <= 1.001)
+			{
+				if (e.GetCurrentPoint(ZoomScroll).Properties.IsRightButtonPressed)
+				{
+					ToggleOriginalPeek();
+					e.Handled = true;
+				}
+			}
+			else if (e.GetCurrentPoint(ZoomScroll).Properties.IsRightButtonPressed)
+			{
+				ToggleOriginalPeek();
+				e.Handled = true;
+			}
+			else if (!_maskSplitActive && !_zmOn)
+			{
+				PointerPoint currentPoint = e.GetCurrentPoint(ZoomScroll);
+				if (currentPoint.Properties.IsLeftButtonPressed)
+				{
+					_zoomPanning = true;
+					_zoomPanPointerId = e.Pointer.PointerId;
+					_zoomPanDragX = currentPoint.Position.X;
+					_zoomPanDragY = currentPoint.Position.Y;
+					_panX = ZoomScroll.HorizontalOffset;
+					_panY = ZoomScroll.VerticalOffset;
+					_zoomPanStartH = _panX;
+					_zoomPanStartV = _panY;
+					ZoomPane.CapturePointer(e.Pointer);
+					e.Handled = true;
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomPanDown", ex);
+		}
+	}
+
+	private void ZoomPane_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (!_zoomPanning || e.Pointer.PointerId != _zoomPanPointerId)
+		{
+			return;
+		}
+		try
+		{
+			PointerPoint currentPoint = e.GetCurrentPoint(ZoomScroll);
+			double panX = _zoomPanStartH - (currentPoint.Position.X - _zoomPanDragX);
+			double panY = _zoomPanStartV - (currentPoint.Position.Y - _zoomPanDragY);
+			_panX = panX;
+			_panY = panY;
+			ClampZoomPan();
+			ApplyZoomTransform();
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomPanMove", ex);
+		}
+	}
+
+	private void ZoomPane_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		if (!_zoomPanning)
+		{
+			return;
+		}
+		_zoomPanning = false;
+		try
+		{
+			ZoomPane.ReleasePointerCapture(e.Pointer);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomPanUp", ex);
+		}
+	}
+
+	private void LayoutZoomPane()
+	{
+		try
+		{
+			if (_bothMode)
+			{
+				LayoutBothPanes();
+				return;
+			}
+			if (_splitMode)
+			{
+				UpdateSplitClips();
+			}
+			if (ZoomPane == null || ZoomScroll == null)
+			{
+				return;
+			}
+			double w = ZoomScroll.ViewportWidth;
+			double h = ZoomScroll.ViewportHeight;
+			if (w < 8.0 || h < 8.0)
+			{
+				w = ZoomScroll.ActualWidth;
+				h = ZoomScroll.ActualHeight;
+			}
+			if (!(w < 8.0) && !(h < 8.0))
+			{
+				w = Math.Round(w);
+				h = Math.Round(h);
+				if (double.IsNaN(ZoomPane.Width) || double.IsNaN(ZoomPane.Height) || ZoomPane.Width != w || ZoomPane.Height != h)
+				{
+					ZoomPane.Width = w;
+					ZoomPane.Height = h;
+					Log($"[缩放] 钉视口 {w:0}×{h:0} · 倍率 {_zoomZ:0.##}(ZoomFactor,不拉伸画面)");
+					ApplyPlayerClip();
+				}
+				if (_twoFileBoth)
+				{
+					ApplyTwoFileSplitClipsForCurrentZoom();
+				}
+				else if (_origHalfLeft)
+				{
+					ApplyOrigHalfClipForCurrentZoom();
+				}
+				else if (!_effHasResult && string.IsNullOrEmpty(_effOutPath) && _previewViewMode == 3)
+				{
+					SyncPendingSplitColumn();
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#layoutZoomPane", ex);
+		}
+	}
+
+	private void ZoomScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+	{
+		LayoutZoomPane();
+	}
+
+
+	private void ZoomPane_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+	{
+		try
+		{
+			if (!_compareMode)
+			{
+				Point position = e.GetPosition(ZoomScroll);
+				if (ZoomNow() > 1.001)
+				{
+					ResetZoomForNewContent();
+				}
+				else
+				{
+					ZoomTo(2.0, new Point(position.X, position.Y));
+				}
+				e.Handled = true;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomDbl", ex);
+		}
+	}
+
+	private void ToggleOriginalPeek()
+	{
+		try
+		{
+			if (_compareMode || _maskSplitActive || _trimMode || (!_effHasResult && string.IsNullOrEmpty(_effOutPath)))
+			{
+				return;
+			}
+			int num = _previewViewMode;
+			if (num == 0 || num == 1)
+			{
+				int num2 = ((num != 1) ? 1 : 0);
+				_keepZoomOnce = true;
+				_previewViewMode = num2;
+				if (PreviewViewRadios != null)
+				{
+					_viewSyncing = true;
+					try
+					{
+						PreviewViewRadios.SelectedIndex = num2;
+					}
+					finally
+					{
+						_viewSyncing = false;
+					}
+				}
+				ApplyPreviewView();
+				Log((num2 == 0) ? "预览:右键 = 原片" : "预览:右键 = 效果");
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#peekOriginal", ex);
+		}
+	}
+
+	private void ZoomReset_Click(object sender, RoutedEventArgs e)
+	{
+		try
+		{
+			ResetZoomForNewContent();
+			Log("缩放:已重置(适应窗口)");
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomReset", ex);
+		}
+	}
+
+	private void ResetZoomForNewContent()
+	{
+		try
+		{
+			_zoomZ = 1.0;
+			_panX = 0.0;
+			_panY = 0.0;
+			if (_compareMode && !_bothMode)
+			{
+				_compareSplit = 0.5;
+				_splitRatio = 0.5;
+			}
+			LayoutZoomPane();
+			ApplyZoomTransform();
+			UpdateZoomUi();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#zoomAutoReset", ex);
+		}
+	}
+
+	// 【2026-11-23 自检清理】这里原来是一个空的滚轮处理器, XAML 的 PlayerArea 上还挂着
+	// PointerWheelChanged 指向它。滚轮缩放早就是由 ZoomSlider / 手势那条路做的,
+	// 这个空实现只会让滚轮事件白跑一趟(还会吞掉冒泡)。已连同 XAML 挂载一起删除。
+	private void ZoomPreset_Click(object sender, RoutedEventArgs e)
+	{
+		try
+		{
+			if (sender is FrameworkElement { Tag: var tag } && int.TryParse(tag?.ToString() ?? "0", out var result))
+			{
+				_zoomPct = result;
+				if (_zoomPct <= 0)
+				{
+					_zoomPanX = (_zoomPanY = 0.0);
+				}
+				ApplyZoom();
+				Log("缩放:" + ((_zoomPct <= 0) ? "适应窗口" : (_zoomPct + "%" + ((_zoomPct == 100) ? "(1:1 原生像素)" : ""))));
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#265", ex);
+		}
+	}
+
+	private void ZoomClip_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+	}
+
+	private void ZoomClip_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (_zmOn)
+		{
+			BothZoom_PointerMoved(e);
+		}
+		else if (_panDragging)
+		{
+			try
+			{
+				Point position = e.GetCurrentPoint(PlayerArea).Position;
+				_zoomPanX = _panOrigX + (position.X - _panStartX);
+				_zoomPanY = _panOrigY + (position.Y - _panStartY);
+				ApplyZoom();
+				e.Handled = true;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#267", ex);
+			}
+		}
+	}
+
+	private void ZoomClip_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		if (_zmOn)
+		{
+			BothZoom_PointerReleased(e);
+		}
+		else if (_panDragging)
+		{
+			_panDragging = false;
+		}
+	}
+
+	private void ResetZoom()
+	{
+		_zoomPct = 0;
+		_zoomScale = 1.0;
+		_zoomPanX = 0.0;
+		_zoomPanY = 0.0;
+		ApplyZoom();
+	}
+
+	private double ComputeFitScale()
+	{
+		try
+		{
+			double num = PlayerArea?.ActualWidth ?? 0.0;
+			double num2 = PlayerArea?.ActualHeight ?? 0.0;
+			if (num < 8.0 || num2 < 8.0)
+			{
+				return 0.0;
+			}
+			MediaPlayer mediaPlayer = (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
+			double num3 = 0.0;
+			double num4 = 0.0;
+			try
+			{
+				num3 = (mediaPlayer?.PlaybackSession?.NaturalVideoWidth).GetValueOrDefault();
+				num4 = (mediaPlayer?.PlaybackSession?.NaturalVideoHeight).GetValueOrDefault();
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#268", ex);
+			}
+			if (num3 <= 0.0 || num4 <= 0.0)
+			{
+				num3 = ((_cmpLoadedW > 0) ? _cmpLoadedW : 1920);
+				num4 = ((_cmpLoadedH > 0) ? _cmpLoadedH : 1080);
+			}
+			if (_maskSplitActive && _maskVw > 20.0)
+			{
+				double num5 = num3 / 2.0;
+				return (num5 > 0.0) ? (_maskVw / num5) : 0.0;
+			}
+			double num6 = num3 / Math.Max(1.0, num4);
+			return ((num / num2 > num6) ? (num2 * num6) : num) / num3;
+		}
+		catch
+		{
+			return 0.0;
+		}
+	}
+
+	private void ApplyZoom()
+	{
+		if (_compareMode && !_zmOn)
+		{
+			_zoomScale = 1.0;
+			_zoomPanX = 0.0;
+			_zoomPanY = 0.0;
+			try
+			{
+				RefreshSplitterPlacement();
+				return;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#269", ex);
+				return;
+			}
+		}
+		try
+		{
+			double num = ComputeFitScale();
+			if (_zoomPct <= 0 || num <= 0.0)
+			{
+				_zoomScale = 1.0;
+				_zoomPanX = 0.0;
+				_zoomPanY = 0.0;
+			}
+			else
+			{
+				_zoomScale = Math.Clamp((double)_zoomPct / 100.0 / num, 0.02, 64.0);
+				double num2 = PlayerArea?.ActualWidth ?? 0.0;
+				double num3 = PlayerArea?.ActualHeight ?? 0.0;
+				if (num2 > 1.0 && num3 > 1.0)
+				{
+					_zoomPanX = Math.Clamp(_zoomPanX, num2 - num2 * _zoomScale, 0.0);
+					_zoomPanY = Math.Clamp(_zoomPanY, num3 - num3 * _zoomScale, 0.0);
+				}
+			}
+			RefreshSplitterPlacement();
+			LogZoomGeometry("缩放");
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#270", ex2);
+		}
+	}
+
+	private void ApplyHostClips()
+	{
+		if (_compareMode)
+		{
+			return;
+		}
+		try
+		{
+			double num = ((_zoomScale <= 0.0001) ? 1.0 : _zoomScale);
+			double num2 = PlayerArea?.ActualWidth ?? 0.0;
+			double num3 = PlayerArea?.ActualHeight ?? 0.0;
+			if (!(num2 < 2.0) && !(num3 < 2.0))
+			{
+				Rect rect = new Rect((0.0 - _zoomPanX) / num, (0.0 - _zoomPanY) / num, num2 / num, num3 / num);
+				if (EffectPlayerHost != null)
+				{
+					EffectPlayerHost.Clip = new RectangleGeometry
+					{
+						Rect = rect
+					};
+				}
+				if (PreviewPlayerHost != null)
+				{
+					Rect rect2 = _baseClipPrev ?? new Rect(0.0, 0.0, double.MaxValue, double.MaxValue);
+					double num4 = Math.Max(rect2.X, rect.X);
+					double num5 = Math.Max(rect2.Y, rect.Y);
+					double num6 = Math.Min(rect2.X + rect2.Width, rect.X + rect.Width);
+					double num7 = Math.Min(rect2.Y + rect2.Height, rect.Y + rect.Height);
+					PreviewPlayerHost.Clip = new RectangleGeometry
+					{
+						Rect = new Rect(num4, num5, Math.Max(0.0, num6 - num4), Math.Max(0.0, num7 - num5))
+					};
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#271", ex);
+		}
+	}
+
+	private double ToZoomLocalX(double x)
+	{
+		return x + (ZoomScroll?.HorizontalOffset ?? 0.0);
+	}
+
+	private double ToZoomLocalY(double y)
+	{
+		return (y - _zoomPanY) / ((_zoomScale <= 0.0) ? 1.0 : _zoomScale);
+	}
+
+	private async void EffectRunBtn_Click(object sender, RoutedEventArgs e)
+	{
+		try
+		{
+			await EffectRunBtn_ClickImpl(sender, e);
+		}
+		catch (Exception ex)
+		{
+			AppLogger.Error("界面操作失败(VideoView.xaml.cs::EffectRunBtn_Click)", ex);
+		}
+	}
+
+	private async Task EffectRunBtn_ClickImpl(object sender, RoutedEventArgs e)
+	{
+		try
+		{
+			if (!CanRunPreview)
+			{
+				if (_effTooShort)
+				{
+					PreviewDeckStatus($"素材不足 2.5 秒 · 无法生成预览");
+				}
+				return;
+			}
+			if (EffectVideoCombo.SelectedItem is VideoItem item)
+			{
+				await StartEffectPreviewAsync(item, _effStart, _effRealLen);
+			}
+		}
+		catch (Exception ex)
+		{
+			AppLogger.Error("预览:按钮处理异常(已拦截,避免闪退)", ex);
+			try
+			{
+				if (!_enginesOk)
+				{
+					PreviewDeckStatus("失败：预览没有生成，缺少运行组件：" + _enginesMissing + "。重装本软件，或把被杀毒软件拦下的文件恢复出来。");
+					return;
+				}
+				PreviewDeckStatus("失败：预览失败:" + ex.Message);
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#272", ex2);
+			}
+		}
+	}
+
+	private async Task StartEffectPreviewAsync(VideoItem item, double startSec, double lenSec, bool keepOld = false)
+	{
+		if (!keepOld)
+		{
+			CleanupEffectResult();
+		}
+		Log("========== 预览处理 开始 ==========");
+		Log($"预览:{item.Name} · {EffTime(startSec)} 起 {lenSec:0.#} 秒(用左侧当前参数真跑)");
+		// 【阶段 2 · PMX-004】计时器提到 try 之外：finally 里的收尾日志要用它。
+		Stopwatch sw = Stopwatch.StartNew();
+		// keepOld=true 时保留旧结果路径：新结果完整对齐并通过取消校验后才替换，取消/异常时恢复旧引用。
+		string? replaceOut = _effOutPath;
+		string? replaceOrig = _effOrigClipPath;
+		string? producedOut = null;
+		string? producedOrig = null;
+		bool committed = false;
+		try
+		{
+			_effBusy = true;
+			_effCts = new CancellationTokenSource();
+			CancellationToken ct = _effCts.Token;
+			EffectCancelBtn.IsEnabled = true;
+			EffectCancelBtn.Visibility = Visibility.Visible;
+			EffectRunBtn.IsEnabled = false;
+			if (PendingQuickRunBtn != null)
+			{
+				PendingQuickRunBtn.IsEnabled = false;
+			}
+			EffectProgress.Visibility = Visibility.Visible;
+			EffectProgress.Value = 0.0;
+			PreviewDeckStatus($"生成预览 · {EffTime(startSec)} · {lenSec:0.#} 秒");
+			UpdatePendingCardState(busy: true, pct: 0.0, stage: $"准备处理 · {EffTime(startSec)} · {lenSec:0.#} 秒");
+			Progress<(int, string)> progress = new Progress<(int, string)>(delegate((int pct, string msg) t)
+			{
+				try
+				{
+					SetEffectProgress(t.pct);
+					if (!string.IsNullOrEmpty(t.msg))
+					{
+						PreviewDeckStatus(t.msg);
+					}
+					UpdatePendingCardState(busy: true, pct: t.pct, stage: t.msg);
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#273", ex);
+				}
+			});
+			string? text2 = await RunPreviewAsync(item, startSec, lenSec, progress, ct);
+			ct.ThrowIfCancellationRequested();
+			if (!IsPreviewOverlayActive)
+			{
+				throw new OperationCanceledException("预览页已关闭或离开");
+			}
+
+			if (text2 == null)
+			{
+				bool flag = _running || _runItems != null;
+				PreviewDeckStatus(ct.IsCancellationRequested ? "已取消预览。" : (flag ? "现在正在处理别的任务(或上一次刚跑完还没收尾)—— 等它结束再点「开始预览」。" : "预览没有生成 —— 请检查左侧参数(超分/补帧是否已启用、引擎是否完整),原因见左下角日志。"));
+				EffectPlayerHint.Text = "点「开始预览」,处理结果会在这里播放";
+				return;
+			}
+			producedOut = text2;
+			// 用 FFmpeg 极速切出与成片严格同起点、同段长、无 B 帧的原片对齐短片（约 0.3s），
+			// 彻底消除长视频 Seek 延迟与左右对比相位差
+			if (item != null && !string.IsNullOrEmpty(item.Path) && File.Exists(item.Path))
+			{
+				PreviewDeckStatus("正在对齐原片与效果时间轴...");
+				UpdatePendingCardState(busy: true, pct: 96.0, stage: "正在对齐原片与效果时间轴...");
+				_effOrigClipPath = await BuildAlignedOrigPreviewClipAsync(item.Path, startSec, _effRealLen, ct);
+				producedOrig = _effOrigClipPath;
+			}
+			// 【P1-3】对齐原片阶段取消/关预览后，绝不继续把半成品交付并起播。
+			ct.ThrowIfCancellationRequested();
+			if (!IsPreviewOverlayActive)
+			{
+				throw new OperationCanceledException("预览页已关闭或离开");
+			}
+			// 到这里才把新成片/新对齐片登记为当前结果（同步完成，中间无 await 可被关闭打断）。
+			_effOutPath = text2;
+			_effHasResult = true;
+			_effForPath = item?.Path;
+			_effDirty = false;
+			committed = true;
+			EffectProgress.Value = 100.0;
+			UpdatePendingCardState(busy: true, pct: 100.0, stage: "预览已就绪");
+			double value = 0.0;
+			try
+			{
+				value = (double)new FileInfo(text2).Length / 1048576.0;
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#274", ex3);
+			}
+			PreviewDeckStatus($"预览已就绪：{value:0.##} MB · 用时 {sw.Elapsed.TotalSeconds:0} 秒" + ((_effRealLen < lenSec - 0.05) ? "(已按素材剩余长度截短)" : ""));
+			_cmpBuildDeferred = false;
+			WarmResultPlayer(text2);
+			PlayEffectResult(text2);
+			_ = ResetCompareToStartWhenReadyAsync();
+			// 【P2-1】等新结果切换进播放器后再安全删旧文件（旧对齐片 + 旧成片），避免「先删正在播放的旧成片」失败残留。
+			if (!string.IsNullOrEmpty(replaceOut) && !string.Equals(replaceOut, text2, StringComparison.OrdinalIgnoreCase))
+			{
+				TryDeleteTempFile(replaceOut);
+			}
+			if (!string.IsNullOrEmpty(replaceOrig) && !string.Equals(replaceOrig, _effOrigClipPath, StringComparison.OrdinalIgnoreCase))
+			{
+				TryDeleteTempFile(replaceOrig);
+			}
+		}
+		catch (OperationCanceledException)
+		{
+			if (!committed)
+			{
+				TryDeleteTempFile(producedOut, retries: 1);
+				TryDeleteTempFile(producedOrig, retries: 1);
+				// keepOld=true 且旧结果仍完整有效时保留（并恢复）旧结果；其余一律回到无结果态，绝不让半成品被保存/起播。
+				if (keepOld && _effHasResult && File.Exists(replaceOut ?? ""))
+				{
+					_effOutPath = replaceOut;
+					_effOrigClipPath = replaceOrig;
+				}
+				else
+				{
+					_effHasResult = false;
+					_effForPath = null;
+					_effOutPath = null;
+					_effOrigClipPath = null;
+					_effDirty = false;
+				}
+			}
+			PreviewDeckStatus("已取消预览。");
+		}
+		catch (Exception ex5)
+		{
+			if (!committed)
+			{
+				TryDeleteTempFile(producedOut, retries: 1);
+				TryDeleteTempFile(producedOrig, retries: 1);
+				if (keepOld && _effHasResult && File.Exists(replaceOut ?? ""))
+				{
+					_effOutPath = replaceOut;
+					_effOrigClipPath = replaceOrig;
+				}
+				else
+				{
+					_effHasResult = false;
+					_effForPath = null;
+					_effOutPath = null;
+					_effOrigClipPath = null;
+					_effDirty = false;
+				}
+			}
+			AppLogger.Error("处理效果预览失败", ex5);
+			PreviewDeckStatus("失败：预览失败:" + ex5.Message);
+			EffectPlayerHint.Text = "预览失败，详见左下角日志";
+		}
+		finally
+		{
+			_effBusy = false;
+			EffectCancelBtn.IsEnabled = false;
+			EffectCancelBtn.Visibility = Visibility.Collapsed;
+			EffectProgress.Visibility = Visibility.Collapsed;
+			UpdatePendingCardState(busy: false);
+			if (PendingQuickRunBtn != null)
+			{
+				PendingQuickRunBtn.IsEnabled = CanRunPreview;
+			}
+			try
+			{
+				_effCts?.Dispose();
+			}
+			catch (Exception ex6)
+			{
+				QuietWarn("VideoView.xaml.cs#275", ex6);
+			}
+			_effCts = null;
+			Log($"========== 预览处理 结束(用时 {sw.Elapsed.TotalSeconds:0} 秒)==========");
+			UpdatePreviewDeck();
+		}
+	}
+
+	/// <summary>
+	/// 极速切出与预览成片严格同起点（t=0）、无 B 帧、密集关键帧的原片短片，
+	/// 让原片与效果在 MediaFoundation 中同起跑线解码，彻底消除左边延迟与左右不同步。
+	/// </summary>
+	private static async Task<string?> BuildAlignedOrigPreviewClipAsync(string inputPath, double startSec, double lenSec, CancellationToken ct)
+	{
+		string? clipOut = null;
+		try
+		{
+			string? ffmpeg = VideoService.FfmpegPath;
+			if (string.IsNullOrEmpty(ffmpeg) || !File.Exists(ffmpeg) || !File.Exists(inputPath))
+			{
+				return null;
+			}
+			string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ALHPro", "preview");
+			Directory.CreateDirectory(dir);
+			clipOut = System.IO.Path.Combine(dir, $"preview_orig_{DateTime.Now:yyyyMMdd_HHmmss_fff}.mp4");
+			CultureInfo inv = CultureInfo.InvariantCulture;
+			double s = Math.Max(0.0, startSec);
+			double dur = Math.Max(0.2, lenSec);
+			// 与 VideoService 拆帧保持相同的 -ss 精确位置（放在 -i 前后结合精确解码），无 B 帧 + 15 帧关键帧间隔，解码零滞后
+			string args = $"-hide_banner -loglevel error -y -ss {s.ToString("0.###", inv)} -i \"{inputPath}\" -t {dur.ToString("0.###", inv)} -c:v libx264 -preset ultrafast -crf 16 -pix_fmt yuv420p -g 15 -bf 0 -movflags +faststart -c:a aac -b:a 128k \"{clipOut}\"";
+			ProcessStartInfo psi = new ProcessStartInfo
+			{
+				FileName = ffmpeg,
+				Arguments = args,
+				UseShellExecute = false,
+				CreateNoWindow = true,
+				RedirectStandardError = true,
+				RedirectStandardOutput = true
+			};
+			using Process? proc = Process.Start(psi);
+			if (proc == null)
+			{
+				return null;
+			}
+			using CancellationTokenRegistration reg = ct.Register(delegate
+			{
+				try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+			});
+			await proc.WaitForExitAsync(ct);
+			ct.ThrowIfCancellationRequested();
+			if (proc.ExitCode == 0 && File.Exists(clipOut) && new FileInfo(clipOut).Length > 1024)
+			{
+				AppLogger.Info($"[预览对齐] 已生成零延迟原片短片: {System.IO.Path.GetFileName(clipOut)} ({s:0.###}s, {dur:0.###}s)");
+				return clipOut;
+			}
+			TryDeleteTempFile(clipOut, retries: 1);
+			return null;
+		}
+		catch (OperationCanceledException)
+		{
+			// 【P1-3】取消必须上抛给 StartEffectPreviewAsync；半成品对齐片先删掉再原样抛出。
+			TryDeleteTempFile(clipOut, retries: 1);
+			throw;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#alignedOrigClip", ex);
+			TryDeleteTempFile(clipOut, retries: 1);
+			return null;
+		}
+	}
+
+	/// <summary>安全删除临时预览文件；被播放器短暂占用时异步重试几次，避免旧对齐片/旧成片永久残留。</summary>
+	private static void TryDeleteTempFile(string? path, int retries = 8)
+	{
+		if (string.IsNullOrEmpty(path))
+		{
+			return;
+		}
+		try
+		{
+			if (File.Exists(path))
+			{
+				File.Delete(path);
+			}
+			return;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#delTemp", ex);
+		}
+		if (retries <= 0)
+		{
+			return;
+		}
+		_ = Task.Run(async () =>
+		{
+			for (int i = 0; i < retries; i++)
+			{
+				await Task.Delay(200).ConfigureAwait(false);
+				try
+				{
+					if (!File.Exists(path))
+					{
+						return;
+					}
+					File.Delete(path);
+					return;
+				}
+				catch
+				{
+				}
+			}
+		});
+	}
+
+	private void PlayEffectResult(string path)
+	{
+		try
+		{
+			// 【P1-2】预览层已关闭/页面已离页：绝不切视图、起双视口或调用任何播放器 Play()。
+			if (!IsPreviewOverlayActive)
+			{
+				AppLogger.Info("[预览] 预览页不可见或页面未加载，跳过预览结果自动播放");
+				return;
+			}
+			_previewViewMode = 2;
+			_viewSyncing = true;
+			try
+			{
+				if (PreviewViewRadios != null)
+				{
+					PreviewViewRadios.SelectedIndex = 2;
+				}
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#288", ex);
+			}
+			_viewSyncing = false;
+			EffectPlayerHint.Visibility = Visibility.Collapsed;
+			_userToggledPlayAfterResult = false;
+			_effAutoPlay = true;
+			ApplyPreviewView();
+		}
+		catch (Exception ex2)
+		{
+			PreviewDeckStatus("预览已生成,但播放失败:" + ex2.Message);
+		}
+	}
+
+	private void PreviewSpaceAccel_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+	{
+		args.Handled = true;
+		DoPreviewSpaceToggle();
+	}
+
+	private void VideoPreviewOverlay_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+	{
+		try
+		{
+			if (FocusManager.GetFocusedElement() is TextBox)
+			{
+				return;
+			}
+			if (e.Key == VirtualKey.Space)
+			{
+				e.Handled = true;
+				DoPreviewSpaceToggle();
+				return;
+			}
+			if (e.Key == VirtualKey.Escape)
+			{
+				e.Handled = true;
+				PreviewClose_Click(this, new RoutedEventArgs());
+				return;
+			}
+			if (!_trimMode && (e.Key == VirtualKey.Left || e.Key == VirtualKey.Right))
+			{
+				e.Handled = true;
+				StepPreviewFrame(e.Key == VirtualKey.Right ? 1 : -1);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#289", ex);
+		}
+	}
+
+	private void SegViewBtn_Click(object sender, RoutedEventArgs e)
+	{
+		if (sender is Button btn && btn.Tag is string s && int.TryParse(s, out int idx))
+		{
+			idx = Math.Clamp(idx, 0, 3);
+			int prevMode = _previewViewMode;
+			bool changed = prevMode != idx;
+			bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
+			bool instantSameCanvas = hasResult && (prevMode == 0 || prevMode == 1 || prevMode == 3) && (idx == 0 || idx == 1 || idx == 3);
+			_previewViewMode = idx;
+			if (idx == 3 && !instantSameCanvas)
+			{
+				_compareSplit = 0.5;
+				_splitRatio = 0.5;
+			}
+			if (PreviewViewRadios != null)
+			{
+				_viewSyncing = true;
+				try
+				{
+					PreviewViewRadios.SelectedIndex = idx;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#segRadioSync", ex);
+				}
+				finally
+				{
+					_viewSyncing = false;
+				}
+			}
+			SyncPreviewSegmentedUi(idx);
+			_previewViewMode = idx;
+			ApplyPreviewView();
+			if (changed && !instantSameCanvas)
+			{
+				if (_keepZoomOnce)
+				{
+					_keepZoomOnce = false;
+				}
+				else
+				{
+					ResetZoomForNewContent();
+				}
+			}
+		}
+	}
+
+	private void SyncPreviewSegmentedUi(int selectedIdx)
+	{
+		try
+		{
+			Button?[] btns = new Button?[] { SegViewOriginalBtn, SegViewEffectBtn, SegViewBothBtn, SegViewSplitBtn };
+			Brush accent = (Application.Current.Resources.TryGetValue("AppAccentBrush", out object? aObj) && aObj is Brush ab)
+				? ab
+				: new SolidColorBrush(Color.FromArgb(255, 59, 130, 246));
+			Brush textMuted = (Application.Current.Resources.TryGetValue("AppTextBrush", out object? tObj) && tObj is Brush tb)
+				? tb
+				: new SolidColorBrush(Color.FromArgb(255, 226, 232, 240));
+			Brush transparent = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+			Brush white = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
+
+			for (int i = 0; i < btns.Length; i++)
+			{
+				Button? b = btns[i];
+				if (b == null) continue;
+				bool active = i == selectedIdx;
+				b.Background = active ? accent : transparent;
+				b.Foreground = active ? white : textMuted;
+				b.Opacity = active ? 1.0 : 0.78;
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#segUi", ex);
+		}
+	}
+
+	private void CmpStepBackBtn_Click(object sender, RoutedEventArgs e)
+	{
+		StepPreviewFrame(-1);
+	}
+
+	private void CmpStepFwdBtn_Click(object sender, RoutedEventArgs e)
+	{
+		StepPreviewFrame(1);
+	}
+
+	private void StepPreviewFrame(int delta)
+	{
+		try
+		{
+			double fps = 24.0;
+			if (_previewItem != null)
+			{
+				if (_previewItem.CustomFps.HasValue && _previewItem.CustomFps.Value > 1.0)
+				{
+					fps = _previewItem.CustomFps.Value;
+				}
+				else if (!string.IsNullOrWhiteSpace(_previewItem.FpsProbe)
+					&& double.TryParse(_previewItem.FpsProbe.Trim().Split(' ')[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedFps)
+					&& parsedFps > 1.0)
+				{
+					fps = parsedFps;
+				}
+			}
+			double step = Math.Clamp(1.0 / fps, 0.008, 0.2) * delta;
+			bool hasRes = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
+
+			// 先暂停全部活跃路再精准步进，确保双路帧号严格对齐
+			double origBase = EffectiveOrigStart;
+			if (_bothMode)
+			{
+				_bothUserPlaying = false;
+				BothPlayerL?.MediaPlayer?.Pause();
+				BothPlayerR?.MediaPlayer?.Pause();
+				MediaPlaybackSession? sL = BothPlayerL?.MediaPlayer?.PlaybackSession;
+				MediaPlaybackSession? sR = BothPlayerR?.MediaPlayer?.PlaybackSession;
+				double durL = sL?.NaturalDuration.TotalSeconds ?? Math.Max(0.2, _effRealLen);
+				double cur = sL?.Position.TotalSeconds ?? origBase;
+				double segEnd = Math.Min(durL, origBase + Math.Max(0.2, _effRealLen));
+				double nextOrig = Math.Clamp(cur + step, origBase, Math.Max(origBase, segEnd - 0.005));
+				double nextRel = Math.Max(0.0, nextOrig - origBase);
+				if (sL != null) sL.Position = TimeSpan.FromSeconds(nextOrig);
+				if (sR != null)
+				{
+					double durR = sR.NaturalDuration.TotalSeconds;
+					sR.Position = TimeSpan.FromSeconds(durR > 0.05 ? Math.Clamp(nextRel, 0.0, durR - 0.005) : nextRel);
+				}
+				SetCmpPlayGlyph(playing: false);
+				if (CmpSeek != null && CmpTime != null)
+				{
+					double span = Math.Max(0.2, _effRealLen);
+					_cmpSeekSync = true;
+					try
+					{
+						CmpSeek.Value = Math.Clamp(nextRel / span * 100.0, 0.0, 100.0);
+						CmpTime.Text = EffTime(nextRel) + " / " + EffTime(span);
+					}
+					finally { _cmpSeekSync = false; }
+				}
+				ShowCompareBarTemporarily();
+				return;
+			}
+
+			if (_instantPairActive && hasRes)
+			{
+				_cmpUserPlaying = false;
+				PreviewPlayer?.MediaPlayer?.Pause();
+				EffectPlayer?.MediaPlayer?.Pause();
+				MediaPlaybackSession? sOrig = PreviewPlayer?.MediaPlayer?.PlaybackSession;
+				MediaPlaybackSession? sEff = EffectPlayer?.MediaPlayer?.PlaybackSession;
+				double span = Math.Max(0.2, _effRealLen);
+				double durE = sEff?.NaturalDuration.TotalSeconds ?? span;
+				double curRel = sEff?.Position.TotalSeconds ?? 0.0;
+				double nextRel = Math.Clamp(curRel + step, 0.0, Math.Max(0.0, Math.Min(durE, span) - 0.005));
+				if (sEff != null) sEff.Position = TimeSpan.FromSeconds(nextRel);
+				if (sOrig != null) sOrig.Position = TimeSpan.FromSeconds(origBase + nextRel);
+				SetCmpPlayGlyph(playing: false);
+				if (CmpSeek != null && CmpTime != null)
+				{
+					_cmpSeekSync = true;
+					try
+					{
+						CmpSeek.Value = Math.Clamp(nextRel / span * 100.0, 0.0, 100.0);
+						CmpTime.Text = EffTime(nextRel) + " / " + EffTime(span);
+					}
+					finally { _cmpSeekSync = false; }
+				}
+				ShowCompareBarTemporarily();
+				return;
+			}
+
+			if (_splitMode && hasRes)
+			{
+				CmpPlayerTop?.MediaPlayer?.Pause();
+				CmpPlayerBottom?.MediaPlayer?.Pause();
+				MediaPlaybackSession? sTop = CmpPlayerTop?.MediaPlayer?.PlaybackSession;
+				MediaPlaybackSession? sBot = CmpPlayerBottom?.MediaPlayer?.PlaybackSession;
+				double cur = sTop?.Position.TotalSeconds ?? _effStart;
+				double durTop = sTop?.NaturalDuration.TotalSeconds ?? Math.Max(0.2, _effStart + _effRealLen);
+				double segEnd = Math.Min(durTop, _effStart + Math.Max(0.2, _effRealLen));
+				double nextOrig = Math.Clamp(cur + step, _effStart, Math.Max(_effStart, segEnd - 0.005));
+				double nextRel = Math.Max(0.0, nextOrig - _effStart);
+				if (sTop != null) sTop.Position = TimeSpan.FromSeconds(nextOrig);
+				if (sBot != null)
+				{
+					double durB = sBot.NaturalDuration.TotalSeconds;
+					sBot.Position = TimeSpan.FromSeconds(durB > 0.05 ? Math.Clamp(nextRel, 0.0, durB - 0.005) : nextRel);
+				}
+				SetCmpPlayGlyph(playing: false);
+				RefreshCompareBar();
+				ShowCompareBarTemporarily();
+				return;
+			}
+
+			MediaPlaybackSession? active = ActiveBarSession();
+			if (active == null)
+			{
+				return;
+			}
+			active.MediaPlayer?.Pause();
+			double dur = active.NaturalDuration.TotalSeconds;
+			double target = Math.Clamp(active.Position.TotalSeconds + step, 0.0, Math.Max(0.0, dur - 0.005));
+			active.Position = TimeSpan.FromSeconds(target);
+			SetCmpPlayGlyph(playing: false);
+			RefreshCompareBar();
+			ShowCompareBarTemporarily();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#stepFrame", ex);
+		}
+	}
+
+	private void DoPreviewSpaceToggle()
+	{
+		try
+		{
+			long tickCount = Environment.TickCount64;
+			if (tickCount - _spaceToggleAt < 150)
+			{
+				return;
+			}
+			_spaceToggleAt = tickCount;
+			Grid videoPreviewOverlay = VideoPreviewOverlay;
+			if ((object)videoPreviewOverlay == null || videoPreviewOverlay.Visibility != 0 || FocusManager.GetFocusedElement() is TextBox)
+			{
+				return;
+			}
+			if (!_trimMode && (_compareMode || _instantPairActive))
+			{
+				CmpPlayBtn_Click(this, new RoutedEventArgs());
+				return;
+			}
+			MediaPlayer mediaPlayer = ((_trimMode || _previewViewMode == 0) ? _srcPlayer : _resPlayer)?.MediaPlayer;
+			if (mediaPlayer == null)
+			{
+				return;
+			}
+			MediaPlaybackSession playbackSession = mediaPlayer.PlaybackSession;
+			if (playbackSession == null)
+			{
+				return;
+			}
+			if (playbackSession.PlaybackState == MediaPlaybackState.Playing)
+			{
+				mediaPlayer.Pause();
+				return;
+			}
+			if (playbackSession.NaturalDuration.TotalSeconds > 0.05 && playbackSession.Position >= playbackSession.NaturalDuration - TimeSpan.FromMilliseconds(80.0))
+			{
+				try
+				{
+					playbackSession.Position = TimeSpan.Zero;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#290", ex);
+				}
+			}
+			ApplyCmpRateToAll(force: false);
+			mediaPlayer.Play();
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#291", ex2);
+		}
+	}
+
+	private void CmpRate_Click(object sender, RoutedEventArgs e)
+	{
+		try
+		{
+			if (!(sender is ToggleButton toggleButton))
+			{
+				return;
+			}
+			double result = 1.0;
+			if (toggleButton.Tag is string s)
+			{
+				double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
+			}
+			if (result <= 0.0)
+			{
+				result = 1.0;
+			}
+			_cmpRate = result;
+			UpdateRateButtons();
+			ApplyCmpRateToAll(force: true);
+			MediaPlayer obj = (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer))?.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = obj?.PlaybackSession;
+			if (obj == null || mediaPlaybackSession == null)
+			{
+				Log("对比:倍率记下 " + CmpRateLabel(result) + "(当前还没装载媒资,装好后自动生效)");
+				return;
+			}
+			bool flag = true;
+			try
+			{
+				flag = mediaPlaybackSession.IsSupportedPlaybackRateRange(result, result);
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#292", ex);
+			}
+			if (!flag)
+			{
+				PreviewDeckStatus($"当前片段不支持 {CmpRateLabel(result)} · 已保持原速");
+				Log("对比:" + CmpRateLabel(result) + " 不被当前片段支持(IsSupportedPlaybackRateRange=false),已保持原速");
+				UpdateRateButtons();
+				return;
+			}
+			ApplyMuteState();
+			ShowCompareBarTemporarily();
+			Log($"对比:慢放切到 {CmpRateLabel(result)}(PlaybackRate={result},左右两条都设)");
+			if (_maskSplitActive)
+			{
+				AlignMaskPairAsync(toMin: true, thenPlay: false, "换倍率后");
+			}
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#293", ex2);
+		}
+	}
+
+	private static string CmpRateLabel(double rate)
+	{
+		if (!(rate >= 0.999))
+		{
+			return $"慢动作{1.0 / rate:0}×";
+		}
+		return "原速1×";
+	}
+
+	private void ApplyCmpRateToAll(bool force)
+	{
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		if (TlActive && _tlCtrl != null)
+		{
+			try
+			{
+				double num = ((_cmpRate > 0.0) ? _cmpRate : 1.0);
+				if (Math.Abs(_tlCtrl.ClockRate - num) > 0.0005)
+				{
+					_tlCtrl.ClockRate = num;
+				}
+			}
+			catch (Exception ex)
+			{
+				AppLogger.Warn("控制器倍率设置异常:" + ex.Message);
+			}
+			ApplyMuteState();
+			return;
+		}
+		if (_compareMode)
+		{
+			if (_cmpSingle)
+			{
+				ApplyCmpRate(EffectPlayer?.MediaPlayer, force);
+			}
+			else
+			{
+				// 直接在 UI 线程统一更新所有对比视图的活跃播放器（含左右对比 CmpPlayerTop/Bottom 与双视口 BothPlayerL/R），
+				// 避免 Task.WaitAll 阻塞 UI 线程及跨线程 COM 竞争，确保所有模式慢放严格同步。
+				ApplyCmpRate(PreviewPlayer?.MediaPlayer, force);
+				ApplyCmpRate(EffectPlayer?.MediaPlayer, force);
+				ApplyCmpRate(CmpPlayerTop?.MediaPlayer, force);
+				ApplyCmpRate(CmpPlayerBottom?.MediaPlayer, force);
+				ApplyCmpRate(BothPlayerL?.MediaPlayer, force);
+				ApplyCmpRate(BothPlayerR?.MediaPlayer, force);
+			}
+		}
+		else
+		{
+			ApplyCmpRate((_barOnOriginal ? _srcPlayer : _resPlayer)?.MediaPlayer, force);
+		}
+		ApplyMuteState();
+		if (force)
+		{
+			double value = -1.0;
+			double value2 = -1.0;
+			try
+			{
+				value = _srcPlayer?.MediaPlayer?.PlaybackSession?.PlaybackRate ?? (-1.0);
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#294", ex2);
+			}
+			try
+			{
+				value2 = _resPlayer?.MediaPlayer?.PlaybackSession?.PlaybackRate ?? (-1.0);
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#295", ex3);
+			}
+			double value3 = -1.0;
+			try
+			{
+				value3 = EffectPlayer?.MediaPlayer?.PlaybackSession?.PlaybackRate ?? (-1.0);
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#296", ex4);
+			}
+			AppLogger.Info($"[性能] 倍率落地:源文件条({ElName(_srcPlayer)})={value:0.###} 成片条({ElName(_resPlayer)})={value2:0.###} 合成片条={value3:0.###}(目标 {_cmpRate:0.###};视图={_lastViewMode};静音={_previewMuted})");
+		}
+		stopwatch.Stop();
+		if (stopwatch.ElapsedMilliseconds > 30)
+		{
+			AppLogger.Info($"[性能] 应用倍率+静音耗时 {stopwatch.ElapsedMilliseconds} ms(切视图路上调用;写 PlaybackRate 会让管线重配置)");
+		}
+	}
+
+	private void ApplyMuteState()
+	{
+		bool previewMuted = _previewMuted;
+		// 【2026-11-23 自检修复】原来只认「PreviewPlayer / EffectPlayer / 上下两条」四个元素,
+		// 而 A/B 双视口真正在播的是 BothPlayerL/R、左右对比真正在播的是 CmpPlayerTop ⇒
+		// 这两种视图下点静音开关完全没有反应:声音开关被写在一个隐藏、而且已经暂停的播放器上。
+		// 现在按当前视图挑出「这个视图里该出声的那一个」,并把双视口的两个播放器也纳入遍历
+		// (右路恒静音,避免左右两条各放一遍同样的声音)。
+		MediaPlayerElement 出声 = (_trimMode ? PreviewPlayer : (_bothMode ? BothPlayerL : (_splitMode ? CmpPlayerTop : (_compareMode ? EffectPlayer : (_barOnOriginal ? _srcPlayer : _resPlayer)))));
+		MediaPlayerElement[] array = new MediaPlayerElement[6] { PreviewPlayer, EffectPlayer, CmpPlayerTop, CmpPlayerBottom, BothPlayerL, BothPlayerR };
+		int 写入数 = 0;
+		foreach (MediaPlayerElement mediaPlayerElement2 in array)
+		{
+			if (mediaPlayerElement2 == null)
+			{
+				continue;
+			}
+			try
+			{
+				MediaPlayer mediaPlayer = mediaPlayerElement2.MediaPlayer;
+				if (!(mediaPlayer == null))
+				{
+					bool flag = (object)mediaPlayerElement2 == 出声;
+					mediaPlayer.IsMuted = !flag || previewMuted;
+					写入数++;
+				}
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#297", ex);
+			}
+		}
+		try
+		{
+			if (CmpMuteIcon != null)
+			{
+				CmpMuteIcon.Glyph = (previewMuted ? "\ue74f" : "\ue767");
+			}
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#298", ex2);
+		}
+		// 【2026-11-23 自检】只在状态变化时记一行,便于从日志确认「哪个视图、静音开了没、真正写了几路」。
+		// A/B 与左右对比以前是"点了没反应",这行让那种情况一眼看得出(写出声=0 路或视图与预期不符)。
+		try
+		{
+			string text3 = (_trimMode ? "裁剪" : (_bothMode ? "A/B 双视口" : (_splitMode ? "左右对比" : (_compareMode ? "单播放器对比" : "单画面"))));
+			string text4 = text3 + "|" + (previewMuted ? "1" : "0") + "|" + 写入数;
+			if (!string.Equals(text4, _muteStateKey, StringComparison.Ordinal))
+			{
+				_muteStateKey = text4;
+				AppLogger.Info($"[静音] 视图={text3} · 静音={(previewMuted ? "开" : "关")} · 写入 {写入数} 路");
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	private void CmpMute_Click(object sender, RoutedEventArgs e)
+	{
+		_previewMuted = !_previewMuted;
+		ApplyMuteState();
+		ShowCompareBarTemporarily();
+		Log(_previewMuted ? "预览:静音" : ("预览:打开声音" + ((_cmpRate < 0.999) ? "(当前是慢动作,声音会变调 —— 播放器把音频重采样,官方没有保音高开关)" : "")));
+	}
+
+	private void ApplyCmpRate(MediaPlayer? mp, bool force = false)
+	{
+		long tickCount = Environment.TickCount64;
+		try
+		{
+			MediaPlaybackSession mediaPlaybackSession = mp?.PlaybackSession;
+			if (mediaPlaybackSession == null)
+			{
+				return;
+			}
+			double num = 1.0;
+			try
+			{
+				num = mediaPlaybackSession.PlaybackRate;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#299", ex);
+			}
+			if (!force && Math.Abs(num - _cmpRate) < 0.001)
+			{
+				_rateSkip++;
+				return;
+			}
+			double value = num;
+			if (Math.Abs(_cmpRate - 1.0) < 0.001)
+			{
+				mediaPlaybackSession.PlaybackRate = 1.0;
+			}
+			else
+			{
+				if (!mediaPlaybackSession.IsSupportedPlaybackRateRange(_cmpRate, _cmpRate))
+				{
+					return;
+				}
+				mediaPlaybackSession.PlaybackRate = _cmpRate;
+			}
+			_rateWrites++;
+			AppLogger.Info($"[性能] 倍率写入 {MpName(mp)} {value:0.###}→{_cmpRate:0.###} · 写耗时 {Environment.TickCount64 - tickCount} ms · 起播累计 {(_playWatch ? (Environment.TickCount64 - _playT0) : (-1))} ms ← 这一下会让媒体管线重定时(实测换倍率冻结 ~455ms);若它落在起播路上,就是「要等一下」的来源");
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#300", ex2);
+		}
+	}
+
+	private void UpdateRateButtons()
+	{
+		try
+		{
+			Set(CmpRate1Btn, 1.0);
+			Set(CmpRate2Btn, 0.5);
+			Set(CmpRate4Btn, 0.25);
+			Set(CmpRate8Btn, 0.125);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#301", ex);
+		}
+		void Set(ToggleButton? b, double r)
+		{
+			if (b != null)
+			{
+				b.IsChecked = Math.Abs(_cmpRate - r) < 0.001;
+			}
+		}
+	}
+
+	private void StartPlaybackWhenReady(MediaPlayerElement el, string path, int tries, long gen)
+	{
+		try
+		{
+			if (gen != _viewGen)
+			{
+				return;
+			}
+			MediaPlayer mp = el.MediaPlayer;
+			if (mp == null)
+			{
+				if (tries < 14)
+				{
+					Microsoft.UI.Dispatching.DispatcherQueueTimer dispatcherQueueTimer = base.DispatcherQueue.CreateTimer();
+					dispatcherQueueTimer.Interval = TimeSpan.FromMilliseconds(150.0);
+					dispatcherQueueTimer.IsRepeating = false;
+					dispatcherQueueTimer.Tick += delegate
+					{
+						StartPlaybackWhenReady(el, path, tries + 1, gen);
+					};
+					dispatcherQueueTimer.Start();
+				}
+				return;
+			}
+			TypedEventHandler<MediaPlayer, object> h = null;
+			h = delegate
+			{
+				try
+				{
+					if (h != null)
+					{
+						mp.MediaOpened -= h;
+					}
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#302", ex);
+				}
+				try
+				{
+					if (gen == _viewGen)
+					{
+						ApplyCmpRateToAll(force: false);
+						EnsureBarSync();
+						Log("[倒装] " + ElName(el) + " 已打开媒体:" + System.IO.Path.GetFileName(path));
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#303", ex2);
+				}
+			};
+			mp.MediaOpened += h;
+			try
+			{
+				mp.MediaFailed -= EffMediaFailed;
+				mp.MediaFailed += EffMediaFailed;
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#304", ex3);
+			}
+			EnsureBarSync();
+		}
+		catch (Exception ex4)
+		{
+			QuietWarn("VideoView.xaml.cs#305", ex4);
+		}
+	}
+
+	private void WarmResultPlayer(string? path)
+	{
+		try
+		{
+			if (!string.IsNullOrEmpty(path) && File.Exists(path) && !string.Equals(_resLoadedPath, path, StringComparison.OrdinalIgnoreCase))
+			{
+				Stopwatch stopwatch = Stopwatch.StartNew();
+				PreviewBusy(on: true, "WarmResultPlayer");
+				CmpPlayerBottom.Source = MediaSource.CreateFromUri(new Uri(path));
+				ResetZoomForNewContent();
+				_resLoadedPath = path;
+				StartPlaybackWhenReady(CmpPlayerBottom, path, 0, _viewGen);
+				stopwatch.Stop();
+				Log($"[性能] 预装结果播放器(看处理效果专用)耗时 {stopwatch.ElapsedMilliseconds} ms —— 目的:切「看处理效果」零装载");
+			}
+		}
+		catch (Exception ex)
+		{
+			AppLogger.Warn("预装结果播放器失败(切过去会按需再装):" + ex.Message);
+		}
+	}
+
+	private void StartEffectPlaybackWhenReady(string path, int tries, long gen = -1L)
+	{
+		try
+		{
+			if (gen >= 0 && gen != _effGen)
+			{
+				return;
+			}
+			MediaPlayer mediaPlayer = EffectPlayer.MediaPlayer;
+			if (mediaPlayer == null)
+			{
+				if (tries < 14)
+				{
+					Microsoft.UI.Dispatching.DispatcherQueueTimer dispatcherQueueTimer = base.DispatcherQueue.CreateTimer();
+					dispatcherQueueTimer.Interval = TimeSpan.FromMilliseconds(150.0);
+					dispatcherQueueTimer.IsRepeating = false;
+					dispatcherQueueTimer.Tick += delegate
+					{
+						StartEffectPlaybackWhenReady(path, tries + 1, gen);
+					};
+					dispatcherQueueTimer.Start();
+				}
+				return;
+			}
+			if (_effOpenedHandler != null)
+			{
+				try
+				{
+					mediaPlayer.MediaOpened -= _effOpenedHandler;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#306", ex);
+				}
+			}
+			_effOpenedHandler = delegate(MediaPlayer s, object _)
+			{
+				if (gen < 0 || gen == _effGen)
+				{
+					try
+					{
+						ApplyCmpRateToAll(force: false);
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#307", ex2);
+					}
+					try
+					{
+						UpdateZoomPixelBase(s);
+					}
+					catch (Exception ex3)
+					{
+						QuietWarn("VideoView.xaml.cs#307b", ex3);
+					}
+					StartBothPlayers(path);
+				}
+			};
+			mediaPlayer.MediaOpened += _effOpenedHandler;
+			try
+			{
+				mediaPlayer.MediaFailed -= EffMediaFailed;
+				mediaPlayer.MediaFailed += EffMediaFailed;
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#308", ex4);
+			}
+			SetCompareSync(_compareMode);
+			EnsureCmpTimer();
+			StartBothPlayers(path);
+		}
+		catch (Exception ex5)
+		{
+			QuietWarn("VideoView.xaml.cs#309", ex5);
+		}
+	}
+
+	private void EffMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
+	{
+		PreviewBusy(on: false, "EffMediaFailed");
+		AppLogger.Info($"[cmp] MediaFailed: {args.Error} {args.ErrorMessage} ext={args.ExtendedErrorCode?.Message}");
+	}
+
+	private async Task ReplayFromStartAsync()
+	{
+		try
+		{
+			MediaPlayer e = EffectPlayer?.MediaPlayer;
+			MediaPlayer o = PreviewPlayer?.MediaPlayer;
+			try
+			{
+				e?.Pause();
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#310", ex);
+			}
+			try
+			{
+				o?.Pause();
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#311", ex2);
+			}
+			Task task = SeekAndVerifyAsync(e, 0.0, 6);
+			Task task2 = SeekAndVerifyAsync(o, 0.0, 6);
+			await Task.WhenAll(task, task2).ConfigureAwait(continueOnCapturedContext: true);
+			ApplyCmpRateToAll(force: false);
+			SetCmpPlayGlyph(playing: true);
+			try
+			{
+				o?.Play();
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#312", ex3);
+			}
+			try
+			{
+				e?.Play();
+			}
+			catch (Exception ex4)
+			{
+				QuietWarn("VideoView.xaml.cs#313", ex4);
+			}
+			Log("[对比] 片尾点播放:两条已归零并校验落地,一起重播");
+			PlayWatchAfterApiCall();
+			ShowCompareBarTemporarily();
+		}
+		catch (Exception ex5)
+		{
+			Log("重播失败:" + ex5.Message);
+		}
+	}
+
+	private void UpdatePreviewLoadWarn()
+	{
+		try
+		{
+			if (PreviewLoadWarn == null)
+			{
+				return;
+			}
+			int result = 0;
+			int result2 = 0;
+			Match match = Regex.Match(_previewItem?.BaseInfo ?? "", "(\\d{3,5})\\s*[×x]\\s*(\\d{3,5})");
+			if (match.Success)
+			{
+				int.TryParse(match.Groups[1].Value, out result);
+				int.TryParse(match.Groups[2].Value, out result2);
+			}
+			string text = null;
+			if (result >= 3840)
+			{
+				text = $"注意：素材 {result}×{result2}，属 4K 以上：预览要解码这么大的画面，容易掉帧或卡顿，慢放、4x 超分时更明显。建议用 2x 预览";
+			}
+			else if (result >= 2560)
+			{
+				text = $"注意：素材 {result}×{result2} 分辨率偏高:预览解码负载较高,慢放时可能卡顿。建议用 2x 预览";
+			}
+			else if ((_cmpOutSpec ?? "").Contains("7680"))
+			{
+				text = "注意：处理后是 8K(7680 宽):解码负载很高,可能卡顿。建议预览用 2x";
+			}
+			try
+			{
+				string lastSourceColorSummary = VideoService.LastSourceColorSummary;
+				if (!string.IsNullOrEmpty(lastSourceColorSummary))
+				{
+					string text2 = (lastSourceColorSummary.Contains("HDR", StringComparison.OrdinalIgnoreCase) ? ("注意：本素材是 " + lastSourceColorSummary + " —— 成片与预览会转成 SDR 8bit(自动色调映射,这一步是有损的):颜色/亮度看起来会与源不同,属预期行为") : ("注意：本素材是 " + lastSourceColorSummary + " —— 中间帧与成片固定输出 SDR 8bit(不做色调映射):10bit 位深/广色域会被截成 BT.709 8bit(有损,但画面亮度不会整体变),颜色看起来可能与源略有不同"));
+					text = (string.IsNullOrEmpty(text) ? text2 : (text2 + "；" + text));
+				}
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#314", ex);
+			}
+			PreviewLoadWarn.Text = text ?? "";
+			PreviewLoadWarn.Visibility = (string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible);
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#315", ex2);
+		}
+	}
+
+
+	private void SetTwoFileBoth(bool on)
+	{
+		try
+		{
+			if (!on)
+			{
+				if (!_twoFileBoth)
+				{
+					return;
+				}
+				_twoFileBoth = false;
+
+				_splitFramePadX = (_splitFrameVw = 0.0);
+				try
+				{
+					NormalizeHostGeometry(PreviewPlayerHost);
+					NormalizePlayerElement(PreviewPlayer);
+					NormalizeHostGeometry(EffectPlayerHost);
+					NormalizePlayerElement(EffectPlayer);
+					if (PlayerArea != null)
+					{
+						PlayerArea.Clip = null;
+					}
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#316", ex);
+				}
+				ApplyPlayerClip();
+			}
+			else
+			{
+				if (string.IsNullOrEmpty(_twoFileSrc) || string.IsNullOrEmpty(_twoFileProc) || !File.Exists(_twoFileSrc) || !File.Exists(_twoFileProc))
+				{
+					try
+					{
+						AppLogger.Info($"[视图] 两文件开不起来: 左={(_twoFileSrc ?? "(null)")}(存在={File.Exists(_twoFileSrc ?? "")}) · 右={(_twoFileProc ?? "(null)")}(存在={File.Exists(_twoFileProc ?? "")})");
+					}
+					catch
+					{
+					}
+					return;
+				}
+				double seekTo = 0.0;
+				bool play = false;
+				try
+				{
+					MediaPlaybackSession mediaPlaybackSession = EffectPlayer.MediaPlayer?.PlaybackSession;
+					if (mediaPlaybackSession != null)
+					{
+						seekTo = mediaPlaybackSession.Position.TotalSeconds;
+						play = mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#317", ex2);
+				}
+				bool flag = _previewViewMode == 3;
+				bool value = false;
+				if (!string.Equals(_previewLoadedPath, _twoFileSrc, StringComparison.OrdinalIgnoreCase))
+				{
+					PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(_twoFileSrc));
+					_previewLoadedPath = _twoFileSrc;
+					RecacheMediaRefs("两文件并排装上原片后");
+					value = true;
+				}
+				if (!string.Equals(_effLoadedPath, _twoFileProc, StringComparison.OrdinalIgnoreCase))
+				{
+					LoadEffectSource(_twoFileProc, seekTo, play);
+					_effLoadedPath = _twoFileProc;
+					value = true;
+				}
+				try
+				{
+					PreviewPlayerHost.Visibility = Visibility.Visible;
+					EffectPlayerHost.Visibility = Visibility.Visible;
+					MediaPlayerElement[] array = new MediaPlayerElement[2] { PreviewPlayer, EffectPlayer };
+					foreach (MediaPlayerElement obj in array)
+					{
+						obj.ClearValue(FrameworkElement.WidthProperty);
+						obj.ClearValue(FrameworkElement.HeightProperty);
+						obj.Stretch = Stretch.Uniform;
+					}
+				}
+				catch (Exception ex3)
+				{
+					QuietWarn("VideoView.xaml.cs#318", ex3);
+				}
+				_twoFileBoth = true;
+				ApplyTwoFileLayout();
+				// 【2026-11-23 自检修复】换成两文件形态时要换原片源,换源会把播放器停住;
+				// 而上面那个 play 标志取的是 EffectPlayer 的状态,在 A/B 视图里它本来就被暂停着,
+				// 结果切到左右对比两条都停在开头,用户得手动点一下播放才动 —— 这就是
+				// 「切过去不动」的真根因。这里统一起播,并把进度条复位到段首。
+				if (flag)
+				{
+					try
+					{
+						MediaPlayer 原片播放器 = PreviewPlayer?.MediaPlayer;
+						MediaPlayer 成片播放器 = EffectPlayer?.MediaPlayer;
+						bool alreadyPlaying = 成片播放器?.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing
+							&& 原片播放器?.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing;
+						// 若两路已经在常驻双流中无缝播放且未换源，绝不倒退回 0 秒
+						if (value || !alreadyPlaying)
+						{
+							double origBase = EffectiveOrigStart;
+							double span = Math.Max(0.2, _effRealLen);
+							double startRel = (_hasPendingResume ? Math.Clamp(_pendingResumeRelSec, 0.0, Math.Max(0.0, span - 0.02)) : Math.Clamp(seekTo, 0.0, Math.Max(0.0, span - 0.02)));
+							bool wantPlay = (_hasPendingResume ? _pendingResumePlaying : true);
+							if (原片播放器 != null)
+							{
+								原片播放器.Position = TimeSpan.FromSeconds(origBase + startRel);
+								if (wantPlay) 原片播放器.Play(); else 原片播放器.Pause();
+							}
+							if (成片播放器 != null)
+							{
+								成片播放器.Position = TimeSpan.FromSeconds(startRel);
+								if (wantPlay) 成片播放器.Play(); else 成片播放器.Pause();
+							}
+							_cmpSeekSync = true;
+							try
+							{
+								CmpSeek.Value = Math.Clamp(startRel / span * 100.0, 0.0, 100.0);
+								if (CmpTime != null)
+								{
+									CmpTime.Text = EffTime(startRel) + " / " + EffTime(_effRealLen);
+								}
+							}
+							finally
+							{
+								_cmpSeekSync = false;
+							}
+						}
+					}
+					catch (Exception exPlay)
+					{
+						QuietWarn("VideoView.xaml.cs#twoFilePlay", exPlay);
+					}
+				}
+				Log($"[{(flag ? "左右对比" : "两者同时")}·两文件] 左=原片({System.IO.Path.GetFileName(_twoFileSrc)}) 右=处理后({System.IO.Path.GetFileName(_twoFileProc)}) —— 各自原生像素、各自解码(本次换源={value})");
+
+			}
+		}
+		catch (Exception ex4)
+		{
+			Log("两文件形态启用失败,退回合成片:" + ex4.Message);
+			_twoFileBoth = false;
+		}
+	}
+
+	private async Task AlignSplitSourceAsync(double absSec, bool play)
+	{
+		try
+		{
+			MediaPlayer mp = PreviewPlayer?.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = mp?.PlaybackSession;
+			if (mp == null || mediaPlaybackSession == null || !_twoFileBoth)
+			{
+				return;
+			}
+			double num = -999.0;
+			try
+			{
+				num = mediaPlaybackSession.Position.TotalSeconds;
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#319", ex);
+			}
+			if (Math.Abs(num - Math.Max(0.0, absSec)) > 0.12)
+			{
+				await SeekAndVerifyAsync(mp, Math.Max(0.0, absSec), 2);
+			}
+			if (!_twoFileBoth || !IsPreviewOverlayActive)
+			{
+				return;
+			}
+			ApplyCmpRateToAll(force: false);
+			if (play)
+			{
+				try
+				{
+					mp.Play();
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#320", ex2);
+				}
+			}
+			else
+			{
+				try
+				{
+					mp.Pause();
+				}
+				catch (Exception ex3)
+				{
+					QuietWarn("VideoView.xaml.cs#321", ex3);
+				}
+			}
+		}
+		catch (Exception ex4)
+		{
+			QuietWarn("VideoView.xaml.cs#322", ex4);
+		}
+	}
+
+	/// <summary>
+	/// 只按当前分割比例重设左右两个宿主容器的裁剪矩形,不碰任何布局属性。
+	/// 【2026-11-24】拖动分割线时每一帧都调它,开销只有两次 Rect 赋值,
+	/// 不会触发测量/排列,画面跟着手走。
+	/// </summary>
+	private void ApplyTwoFileSplitClipsForCurrentZoom()
+	{
+		try
+		{
+			if (!_twoFileBoth)
+			{
+				return;
+			}
+			double viewW = ZoomScroll?.ViewportWidth ?? 0.0;
+			double viewH = ZoomScroll?.ViewportHeight ?? 0.0;
+			if (viewW <= 8.0)
+			{
+				viewW = PlayerArea?.ActualWidth ?? 0.0;
+			}
+			if (viewH <= 8.0)
+			{
+				viewH = PlayerArea?.ActualHeight ?? 0.0;
+			}
+			var (paneW, paneH) = ContentSize();
+			if (viewW <= 8.0 || viewH <= 8.0 || paneW <= 8.0 || paneH <= 8.0)
+			{
+				return;
+			}
+			double z = Math.Max(1.0, ZoomScroll?.ZoomFactor ?? _zoomZ);
+			double ratio = Math.Clamp(_compareSplit, 0.02, 0.98);
+			double screenSplitX = ((z > 1.001 || _splitFrameVw <= 1.0)
+				? Math.Round(viewW * ratio)
+				: Math.Round(_splitFramePadX + _splitFrameVw * ratio));
+			double offX = ((z > 1.001) ? (ZoomScroll?.HorizontalOffset ?? _panX) : 0.0);
+			double clipX = Math.Clamp((offX + screenSplitX) / z, 1.0, Math.Max(2.0, paneW - 1.0));
+			double h = Math.Round(paneH);
+			if (PreviewPlayerHost != null)
+			{
+				if (_splitClipTop == null)
+				{
+					_splitClipTop = new RectangleGeometry();
+				}
+				_splitClipTop.Rect = new Rect(0.0, 0.0, clipX, h);
+				PreviewPlayerHost.Clip = _splitClipTop;
+			}
+			if (EffectPlayerHost != null)
+			{
+				if (_splitClipBottom == null)
+				{
+					_splitClipBottom = new RectangleGeometry();
+				}
+				_splitClipBottom.Rect = new Rect(clipX, 0.0, Math.Max(1.0, paneW - clipX), h);
+				EffectPlayerHost.Clip = _splitClipBottom;
+			}
+			if (CompareSplitter != null)
+			{
+				CompareSplitter.Visibility = Visibility.Visible;
+				PlaceSplitter(screenSplitX);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitZoomClip", ex);
+		}
+	}
+
+	private void ApplySplitClipOnly()
+	{
+		try
+		{
+			if (!_twoFileBoth)
+			{
+				return;
+			}
+			if (ZoomNow() > 1.001)
+			{
+				ApplyTwoFileSplitClipsForCurrentZoom();
+				return;
+			}
+			if (_splitFrameVw <= 1.0)
+			{
+				return;
+			}
+			double ah = PlayerArea?.ActualHeight ?? 0.0;
+			if (ah <= 8.0)
+			{
+				return;
+			}
+			// 【2026-11-24】切分算法抽到 AlhPro.Core.SplitClipGeometry,单测钉住「线在哪、画面就切在哪」。
+			var (clipL, clipR) = SplitClipGeometry.Clip(_splitFramePadX, _splitFrameVw, _compareSplit, ah);
+			double x = clipL.X + clipL.W;
+			double h = clipL.H;
+			if (PreviewPlayerHost != null)
+			{
+				if (_splitClipTop == null)
+				{
+					_splitClipTop = new RectangleGeometry();
+				}
+				_splitClipTop.Rect = new Rect(clipL.X, clipL.Y, clipL.W, clipL.H);
+				PreviewPlayerHost.Clip = _splitClipTop;
+			}
+			if (EffectPlayerHost != null)
+			{
+				if (_splitClipBottom == null)
+				{
+					_splitClipBottom = new RectangleGeometry();
+				}
+				_splitClipBottom.Rect = new Rect(clipR.X, clipR.Y, clipR.W, clipR.H);
+				EffectPlayerHost.Clip = _splitClipBottom;
+			}
+			if (CompareSplitter != null)
+			{
+				CompareSplitter.Visibility = Visibility.Visible;
+				PlaceSplitter(x);
+			}
+			if (Environment.TickCount64 - _splitClipLogAt >= 500)
+			{
+				_splitClipLogAt = Environment.TickCount64;
+				Log($"[分割线] 裁剪位 {x:0.#} · 画面宽 {_splitFrameVw:0.#} · 左边距 {_splitFramePadX:0.#} · 比例 {_compareSplit:0.###}");
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#splitClipOnly", ex);
+		}
+	}
+
+	private void ApplyTwoFileLayout()
+	{
+		if (!_twoFileBoth)
+		{
+			return;
+		}
+		try
+		{
+			var (num, num2) = ContentSize();
+			if (num < 80.0 || num2 < 40.0)
+			{
+				return;
+			}
+			if (_previewViewMode == 3)
+			{
+				ApplyTwoFileSplitLayout(num, num2);
+				return;
+			}
+			double num3 = Math.Floor(num / 2.0);
+			if (PreviewPlayerHost != null)
+			{
+				PreviewPlayerHost.Width = num3;
+				PreviewPlayerHost.Height = num2;
+				PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
+				PreviewPlayerHost.VerticalAlignment = VerticalAlignment.Top;
+				PreviewPlayerHost.Margin = new Thickness(0.0);
+				PreviewPlayerHost.Clip = null;
+			}
+			if (EffectPlayerHost != null)
+			{
+				EffectPlayerHost.Width = num3;
+				EffectPlayerHost.Height = num2;
+				EffectPlayerHost.HorizontalAlignment = HorizontalAlignment.Left;
+				EffectPlayerHost.VerticalAlignment = VerticalAlignment.Top;
+				EffectPlayerHost.Margin = new Thickness(num3, 0.0, 0.0, 0.0);
+				EffectPlayerHost.Clip = null;
+			}
+			if (CompareSplitter != null)
+			{
+				CompareSplitter.Visibility = Visibility.Visible;
+				PlaceSplitter(num3);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#323", ex);
+		}
+	}
+
+	private void ApplyTwoFileSplitLayout(double aw, double ah)
+	{
+		try
+		{
+			double num = 0.0;
+			double num2 = 0.0;
+			try
+			{
+				MediaPlaybackSession mediaPlaybackSession = PreviewPlayer?.MediaPlayer?.PlaybackSession;
+				if (mediaPlaybackSession != null && mediaPlaybackSession.NaturalVideoWidth > 16 && mediaPlaybackSession.NaturalVideoHeight > 16)
+				{
+					num = mediaPlaybackSession.NaturalVideoWidth;
+					num2 = mediaPlaybackSession.NaturalVideoHeight;
+				}
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#324", ex);
+			}
+			if (num <= 16.0 || num2 <= 16.0)
+			{
+				try
+				{
+					MediaPlaybackSession mediaPlaybackSession2 = EffectPlayer?.MediaPlayer?.PlaybackSession;
+					if (mediaPlaybackSession2 != null && mediaPlaybackSession2.NaturalVideoWidth > 16 && mediaPlaybackSession2.NaturalVideoHeight > 16)
+					{
+						num = mediaPlaybackSession2.NaturalVideoWidth;
+						num2 = mediaPlaybackSession2.NaturalVideoHeight;
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#325", ex2);
+				}
+			}
+			double num3 = ((num > 16.0 && num2 > 16.0) ? (num / num2) : ((ah > 8.0) ? (aw / ah) : 1.7777777777777777));
+			if (num3 <= 0.05)
+			{
+				num3 = 1.7777777777777777;
+			}
+			double num4 = ah * num3;
+			double num5 = ah;
+			if (num4 > aw)
+			{
+				num4 = aw;
+				num5 = num4 / num3;
+			}
+			if (num4 < 40.0 || num5 < 30.0)
+			{
+				return;
+			}
+			_splitFramePadX = (aw - num4) / 2.0;
+			_splitFrameVw = num4;
+			double num6 = Math.Round(_splitFramePadX + _splitFrameVw * Math.Clamp(_compareSplit, 0.02, 0.98));
+			double num7 = Math.Round(aw);
+			double height = Math.Round(ah);
+			if (PreviewPlayerHost != null)
+			{
+				PreviewPlayerHost.ClearValue(FrameworkElement.WidthProperty);
+				PreviewPlayerHost.ClearValue(FrameworkElement.HeightProperty);
+				PreviewPlayerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+				PreviewPlayerHost.VerticalAlignment = VerticalAlignment.Stretch;
+				PreviewPlayerHost.Margin = new Thickness(0.0);
+				if ((object)_splitClipTop == null)
+				{
+					_splitClipTop = new RectangleGeometry();
+				}
+				_splitClipTop.Rect = new Rect(0.0, 0.0, Math.Max(1.0, num6), height);
+				PreviewPlayerHost.Clip = _splitClipTop;
+			}
+			if (EffectPlayerHost != null)
+			{
+				EffectPlayerHost.ClearValue(FrameworkElement.WidthProperty);
+				EffectPlayerHost.ClearValue(FrameworkElement.HeightProperty);
+				EffectPlayerHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+				EffectPlayerHost.VerticalAlignment = VerticalAlignment.Stretch;
+				EffectPlayerHost.Margin = new Thickness(0.0);
+				if ((object)_splitClipBottom == null)
+				{
+					_splitClipBottom = new RectangleGeometry();
+				}
+				_splitClipBottom.Rect = new Rect(Math.Max(0.0, num6), 0.0, Math.Max(1.0, num7 - num6), height);
+				EffectPlayerHost.Clip = _splitClipBottom;
+			}
+			if (PlayerArea != null)
+			{
+				PlayerArea.Clip = null;
+			}
+			if (ZoomNow() > 1.001)
+			{
+				ApplyTwoFileSplitClipsForCurrentZoom();
+			}
+			else if (CompareSplitter != null)
+			{
+				CompareSplitter.Visibility = Visibility.Visible;
+				PlaceSplitter(num6);
+			}
+			if (num <= 16.0 || num2 <= 16.0)
+			{
+				EnsureSplitFrameReadyAsync();
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#326", ex3);
+		}
+	}
+
+	private async Task EnsureSplitFrameReadyAsync()
+	{
+		if (_splitFrameWaitBusy)
+		{
+			return;
+		}
+		_splitFrameWaitBusy = true;
+		try
+		{
+			for (int i = 0; i < 12; i++)
+			{
+				await Task.Delay(150);
+				if (!_twoFileBoth)
+				{
+					break;
+				}
+				double num = 0.0;
+				double num2 = 0.0;
+				try
+				{
+					MediaPlaybackSession mediaPlaybackSession = PreviewPlayer?.MediaPlayer?.PlaybackSession;
+					if (mediaPlaybackSession != null)
+					{
+						num = mediaPlaybackSession.NaturalVideoWidth;
+						num2 = mediaPlaybackSession.NaturalVideoHeight;
+					}
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#327", ex);
+				}
+				if (num <= 16.0 || num2 <= 16.0)
+				{
+					try
+					{
+						MediaPlaybackSession mediaPlaybackSession2 = EffectPlayer?.MediaPlayer?.PlaybackSession;
+						if (mediaPlaybackSession2 != null)
+						{
+							num = mediaPlaybackSession2.NaturalVideoWidth;
+							num2 = mediaPlaybackSession2.NaturalVideoHeight;
+						}
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#328", ex2);
+					}
+				}
+				if (num > 16.0 && num2 > 16.0)
+				{
+					ApplyTwoFileLayout();
+					break;
+				}
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#329", ex3);
+		}
+		finally
+		{
+			_splitFrameWaitBusy = false;
+		}
+	}
+
+	private void ApplyWantedSeek()
+	{
+		FlushPendingSeeks();
+	}
+
+	private static async Task SeekAndVerifyAsync(MediaPlayer? mp, double seconds, int maxTries = 8)
+	{
+		if (mp == null)
+		{
+			return;
+		}
+		try
+		{
+			MediaPlaybackSession se = mp.PlaybackSession;
+			for (int i = 0; i < maxTries; i++)
+			{
+				try
+				{
+					se.Position = TimeSpan.FromSeconds(Math.Max(0.0, seconds));
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#330", ex);
+				}
+				for (int p = 0; p < 8; p++)
+				{
+					await Task.Delay(15);
+					try
+					{
+						if (Math.Abs(se.Position.TotalSeconds - seconds) < 0.06)
+						{
+							return;
+						}
+					}
+					catch (Exception ex2)
+					{
+						QuietWarn("VideoView.xaml.cs#331", ex2);
+					}
+				}
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#332", ex3);
+		}
+	}
+
+	private async Task AlignAndPlayAsync()
+	{
+		try
+		{
+			MediaPlayer eff = EffectPlayer.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession = eff?.PlaybackSession;
+			MediaPlayer om = PreviewPlayer.MediaPlayer;
+			MediaPlaybackSession mediaPlaybackSession2 = om?.PlaybackSession;
+			if (!(eff == null) && !(mediaPlaybackSession == null) && !(om == null) && !(mediaPlaybackSession2 == null))
+			{
+				eff.Pause();
+				om.Pause();
+				double num = 0.0;
+				try
+				{
+					num = mediaPlaybackSession.Position.TotalSeconds;
+				}
+				catch (Exception ex)
+				{
+					QuietWarn("VideoView.xaml.cs#333", ex);
+				}
+				double num2 = EffectiveOrigStart + num;
+				double num3 = -999.0;
+				try
+				{
+					num3 = mediaPlaybackSession2.Position.TotalSeconds;
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#334", ex2);
+				}
+				if (Math.Abs(num3 - num2) > 0.12)
+				{
+					await SeekAndVerifyAsync(om, num2, 2);
+				}
+				ApplyCmpRateToAll(force: false);
+				eff.Play();
+				if (_compareMode)
+				{
+					om.Play();
+				}
+				PlayWatchAfterApiCall();
+				OnUiThread(delegate
+				{
+					SetCmpPlayGlyph(playing: true);
+				});
+			}
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#335", ex3);
+		}
+	}
+
+	private void StartBothPlayers(string path)
+	{
+		// 【P1-2】MediaOpened / 重试定时器可能在关闭预览后才回调到点：隐藏态绝不补起播。
+		if (!IsPreviewOverlayActive)
+		{
+			return;
+		}
+		if (_effStarted == path)
+		{
+			return;
+		}
+		_effStarted = path;
+		try
+		{
+			ApplyCmpRateToAll(force: false);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#336", ex);
+		}
+		if (_cmpSingle)
+		{
+			PositionEffectAndPlayAsync();
+		}
+		else if (_compareMode)
+		{
+			if (!_twoFileWant || _cmpPendingPlay)
+			{
+				AlignAndPlayAsync();
+			}
+		}
+		else
+		{
+			if (!_compareMode)
+			{
+				return;
+			}
+			try
+			{
+				MediaPlayer mediaPlayer = EffectPlayer.MediaPlayer;
+				if (mediaPlayer != null)
+				{
+					mediaPlayer.PlaybackSession.Position = TimeSpan.Zero;
+					mediaPlayer.Play();
+				}
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#337", ex2);
+			}
+		}
+	}
+
+	private async Task ResetCompareToStartWhenReadyAsync()
+	{
+		// 双视口/常驻瞬切双流/两文件对比已经同起点自动起播，不再于 20 秒后强行暂停归零引发循环频闪
+		if (_bothMode || _instantPairActive || _twoFileBoth || !_cmpSingle)
+		{
+			return;
+		}
+		try
+		{
+			for (int i = 0; i < 40; i++)
+			{
+				await Task.Delay(500);
+				if ((_cmpClipReady && !string.IsNullOrEmpty(_cmpClipPath) && File.Exists(_cmpClipPath)) || (_cmpBuildDeferred && !string.IsNullOrEmpty(_effLoadedPath) && _effLoadedPath == _effOutPath))
+				{
+					break;
+				}
+			}
+			OnUiThread(delegate
+			{
+				try
+				{
+					if (!IsPreviewOverlayActive)
+					{
+						return;
+					}
+					if (_compareMode)
+					{
+						MediaPlayer mediaPlayer = EffectPlayer.MediaPlayer;
+						MediaPlaybackSession mediaPlaybackSession = mediaPlayer?.PlaybackSession;
+						if (!(mediaPlayer == null) && !(mediaPlaybackSession == null) && !_userToggledPlayAfterResult)
+						{
+							mediaPlayer.Pause();
+							mediaPlaybackSession.Position = TimeSpan.Zero;
+							_seeks.ClearAll();
+							MediaPlayer mediaPlayer2 = PreviewPlayer.MediaPlayer;
+							MediaPlaybackSession mediaPlaybackSession2 = mediaPlayer2?.PlaybackSession;
+							if ((object)mediaPlaybackSession2 != null)
+							{
+								try
+								{
+									mediaPlayer2.Pause();
+									mediaPlaybackSession2.Position = TimeSpan.Zero;
+								}
+								catch (Exception ex)
+								{
+									Log("预览:复位源片失败(忽略): " + ex.Message);
+								}
+							}
+							else if (_twoFileBoth)
+							{
+								AlignSplitSourceAsync(_effStart, play: false);
+							}
+							RefreshCompareBar();
+							Log("[对比] 预览完成:两条已复位到开头(用户要求)");
+						}
+					}
+				}
+				catch (Exception ex2)
+				{
+					QuietWarn("VideoView.xaml.cs#338", ex2);
+				}
+			});
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#339", ex3);
+		}
+	}
+
+	private void EffectCancelBtn_Click(object sender, RoutedEventArgs e)
+	{
+		PreviewDeckStatus("已强制停止预览。");
+		UpdatePendingCardState(busy: false);
+		try
+		{
+			_effCts?.Cancel();
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#340", ex);
+		}
+	}
+
+	private async void SavePreview_Click(object sender, RoutedEventArgs e)
+	{
+		AppLogger.Info($"[save] 点击进入: hasResult={_effHasResult} outPath={_effOutPath ?? "(null)"}");
+		if (string.IsNullOrEmpty(_effOutPath) || !File.Exists(_effOutPath))
+		{
+			PreviewDeckStatus("还没有可保存的预览 —— 先点「开始预览」跑一段。");
+			return;
+		}
+		try
+		{
+			string fileNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(_previewItem?.Path ?? "视频");
+			string value = EffTime(_effStart).Replace(":", "-").Replace(".", "_");
+			string suggested = $"{fileNameWithoutExtension}_预览_{value}_{_effRealLen:0.#}秒";
+			string ext = System.IO.Path.GetExtension(_effOutPath);
+			if (string.IsNullOrEmpty(ext))
+			{
+				ext = ".mp4";
+			}
+			string key = ((ext.ToLowerInvariant() == ".mkv") ? "MKV 视频" : "MP4 视频");
+			string destPath = null;
+			try
+			{
+				var pickFileResult = await new Microsoft.Windows.Storage.Pickers.FileSavePicker(App.MainWindow.AppWindow.Id)
+				{
+					SuggestedFileName = suggested,
+					FileTypeChoices = { 
+					{
+						key,
+						new System.Collections.Generic.List<string> { ext }
+					} }
+				}.PickSaveFileAsync();
+				AppLogger.Info("[save] 新版保存框返回: " + (pickFileResult?.Path ?? "(null)"));
+				if (pickFileResult != null && !string.IsNullOrEmpty(pickFileResult.Path))
+				{
+					destPath = pickFileResult.Path;
+				}
+			}
+			catch (Exception ex)
+			{
+				AppLogger.Info("[save] 新版保存框异常: " + ex.GetType().Name + " " + ex.Message);
+			}
+			if (destPath == null)
+			{
+				Windows.Storage.Pickers.FolderPicker obj = new Windows.Storage.Pickers.FolderPicker
+				{
+					FileTypeFilter = { "*" }
+				};
+				nint windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+				WinRT.Interop.InitializeWithWindow.Initialize(obj, windowHandle);
+				Windows.Storage.StorageFolder storageFolder = await obj.PickSingleFolderAsync();
+				AppLogger.Info("[save] 选文件夹返回: " + (storageFolder?.Path ?? "(null)"));
+				if (storageFolder == null)
+				{
+					return;
+				}
+				destPath = System.IO.Path.Combine(storageFolder.Path, suggested + ext);
+				int num = 2;
+				while (File.Exists(destPath) && num < 100)
+				{
+					destPath = System.IO.Path.Combine(storageFolder.Path, $"{suggested} ({num}){ext}");
+					num++;
+				}
+			}
+			bool flag = false;
+			try
+			{
+				MediaPlaybackSession mediaPlaybackSession = EffectPlayer.MediaPlayer?.PlaybackSession;
+				flag = mediaPlaybackSession != null && mediaPlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+				if (flag)
+				{
+					EffectPlayer.MediaPlayer?.Pause();
+				}
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#341", ex2);
+			}
+			File.Copy(_effOutPath, destPath, overwrite: true);
+			try
+			{
+				if (flag)
+				{
+					EffectPlayer.MediaPlayer?.Play();
+				}
+			}
+			catch (Exception ex3)
+			{
+				QuietWarn("VideoView.xaml.cs#342", ex3);
+			}
+			PreviewDeckStatus("已保存:" + destPath);
+			Log("预览已保存到:" + destPath);
+		}
+		catch (Exception ex4)
+		{
+			AppLogger.Error("保存预览失败", ex4);
+			PreviewDeckStatus("保存失败:" + ex4.Message);
+		}
+	}
+
+	/// <summary>脱离并释放一个自建 MediaPlayer：先清 SeekCoalescer 槽位，再 Pause/Source=null/Dispose（全程容错）。</summary>
+	private void ReleaseDetachedMediaPlayer(MediaPlayer? mp)
+	{
+		if (mp == null)
+		{
+			return;
+		}
+		try { _seeks.Clear(mp); } catch { }
+		try { if (ReferenceEquals(mp, _origMpCache)) { _origMpCache = null; _origSessionCache = null; } } catch { }
+		try { if (ReferenceEquals(mp, _barMpCache)) { _barMpCache = null; _barSession = null; } } catch { }
+		try { if (ReferenceEquals(mp, _cmpPosMpCache)) { _cmpPosMpCache = null; } } catch { }
+		try { mp.Pause(); } catch { }
+		try { mp.Source = null; } catch { }
+		try
+		{
+			// WinRT 投影可能暴露 Dispose() 或 Close()；反射兼容两种投影，确保旧播放器资源真正归还。
+			var dispose = typeof(MediaPlayer).GetMethod("Dispose", Type.EmptyTypes);
+			if (dispose != null)
+			{
+				dispose.Invoke(mp, null);
+			}
+			else
+			{
+				typeof(MediaPlayer).GetMethod("Close", Type.EmptyTypes)?.Invoke(mp, null);
+			}
+		}
+		catch
+		{
+		}
+	}
+
+	/// <summary>把 MediaPlayerElement 上自建的旧 MediaPlayer 摘下并释放，避免对象/文件句柄被强引用泄漏。</summary>
+	private void DetachAndReleaseMediaPlayer(MediaPlayerElement? element)
+	{
+		if (element == null)
+		{
+			return;
+		}
+		MediaPlayer? oldMp = null;
+		try { oldMp = element.MediaPlayer; } catch { }
+		// 【P2-2】脱离前先清掉该播放器的 SeekCoalescer 槽位，避免悬挂的延迟 seek 回访旧对象。
+		if (oldMp != null)
+		{
+			try { _seeks.Clear(oldMp); } catch { }
+		}
+		try { element.SetMediaPlayer(null); } catch { }
+		ReleaseDetachedMediaPlayer(oldMp);
+	}
+
+	/// <summary>目标播放器是否仍是当前预览活跃的播放器实例（旧播放器被摘下/释放后不再接受 seek）。</summary>
+	private bool IsActivePreviewPlayer(MediaPlayer? mp)
+	{
+		if (mp == null)
+		{
+			return false;
+		}
+		try
+		{
+			return (object)mp == PreviewPlayer?.MediaPlayer
+				|| (object)mp == EffectPlayer?.MediaPlayer
+				|| (object)mp == CmpPlayerTop?.MediaPlayer
+				|| (object)mp == CmpPlayerBottom?.MediaPlayer
+				|| (object)mp == BothPlayerL?.MediaPlayer
+				|| (object)mp == BothPlayerR?.MediaPlayer;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	private void CleanupEffectResult()
+	{
+		// 【P2-2】清掉所有播放器的 Seek 合并槽位，旧播放器的待处理 seek 不再存活。
+		try { _seeks.ClearAll(); } catch { }
+		try { _seekTimer?.Stop(); } catch { }
+		try
+		{
+			_effCts?.Cancel();
+		}
+		catch { }
+		// 【P2-1】生成新预览/清结果前先停掉双视口与左右对比，避免旧播放器在耗时生成期间后台循环并锁住旧文件。
+		try { ApplyBothMode(on: false); } catch { }
+		try { ApplySplitMode(on: false); } catch { }
+		try { StopBothSync(); } catch { }
+		try { StopSplitSync(); } catch { }
+		MediaPlayerElement[] array = new MediaPlayerElement[4] { EffectPlayer, CmpPlayerBottom, PreviewPlayer, CmpPlayerTop };
+		foreach (MediaPlayerElement element in array)
+		{
+			try
+			{
+				element?.MediaPlayer?.Pause();
+			}
+			catch (Exception ex)
+			{
+				QuietWarn("VideoView.xaml.cs#343", ex);
+			}
+			try
+			{
+				if (element != null)
+				{
+					element.Source = null;
+				}
+			}
+			catch (Exception ex2)
+			{
+				QuietWarn("VideoView.xaml.cs#344", ex2);
+			}
+		}
+		_resLoadedPath = null;
+		_previewLoadedPath = null;
+		_srcLoadedPath = null;
+		EffectPlayerHint.Visibility = Visibility.Collapsed;
+		EffectProgress.Value = 0.0;
+		_effHasResult = false;
+		_effDirty = false;
+		_effForPath = null;
+		_effLoadedPath = null;
+		_effAutoPlay = false;
+		_instantPairActive = false;
+		_hasPendingResume = false;
+		string? effOrigClipPath = _effOrigClipPath;
+		_effOrigClipPath = null;
+		if (!string.IsNullOrEmpty(effOrigClipPath))
+		{
+			// 播放器已先切源/停下，再安全删（被短暂占用时异步重试）。
+			TryDeleteTempFile(effOrigClipPath);
+		}
+		string effOutPath = _effOutPath;
+		_effOutPath = null;
+		if (!string.IsNullOrEmpty(effOutPath))
+		{
+			TryDeleteTempFile(effOutPath);
+		}
+		try
+		{
+			_cmpCts?.Cancel();
+		}
+		catch (Exception ex6)
+		{
+			QuietWarn("VideoView.xaml.cs#348", ex6);
+		}
+		try
+		{
+			_cmpCts?.Dispose();
+		}
+		catch (Exception ex7)
+		{
+			QuietWarn("VideoView.xaml.cs#349", ex7);
+		}
+		_cmpCts = null;
+		try
+		{
+			_cmpSplitDebounce?.Stop();
+		}
+		catch (Exception ex8)
+		{
+			QuietWarn("VideoView.xaml.cs#350", ex8);
+		}
+		_cmpClipGen++;
+		lock (_cmpBakeLock)
+		{
+			_cmpBakePendingPct = -1;
+		}
+		_cmpClipRendering = false;
+		_cmpClipReady = false;
+		_cmpSplitReady = false;
+		_cmpSingle = false;
+		_cmpClipPct = 0;
+		_cmpClipW = (_cmpClipH = 0);
+		_resNativeW = (_resNativeH = 0);
+		_resNativeLogged = "";
+		_cmpSplitW = (_cmpSplitH = 0);
+		_cmpLoadedW = (_cmpLoadedH = 0);
+		_cmpPendingSeek = 0.0;
+		_cmpPendingPlay = false;
+		UpdateRateButtons();
+		_cmpSrcSpec = "";
+		_cmpOutSpec = "";
+		UpdateCompareLabels();
+		string cmpClipPath = _cmpClipPath;
+		_cmpClipPath = null;
+		if (!string.IsNullOrEmpty(cmpClipPath))
+		{
+			try
+			{
+				if (File.Exists(cmpClipPath))
+				{
+					File.Delete(cmpClipPath);
+				}
+			}
+			catch (Exception ex9)
+			{
+				QuietWarn("VideoView.xaml.cs#351", ex9);
+			}
+		}
+		string cmpSplitPath = _cmpSplitPath;
+		_cmpSplitPath = null;
+		if (!string.IsNullOrEmpty(cmpSplitPath))
+		{
+			try
+			{
+				if (File.Exists(cmpSplitPath))
+				{
+					File.Delete(cmpSplitPath);
+				}
+			}
+			catch (Exception ex10)
+			{
+				QuietWarn("VideoView.xaml.cs#352", ex10);
+			}
+		}
+		try
+		{
+			lock (_cmpBakeLock)
+			{
+				foreach (string value in _cmpSplitCache.Values)
+				{
+					try
+					{
+						if (File.Exists(value))
+						{
+							File.Delete(value);
+						}
+					}
+					catch (Exception ex11)
+					{
+						QuietWarn("VideoView.xaml.cs#353", ex11);
+					}
+				}
+				_cmpSplitCache.Clear();
+			}
+		}
+		catch (Exception ex12)
+		{
+			QuietWarn("VideoView.xaml.cs#354", ex12);
+		}
+		if (CmpBuildingText != null)
+		{
+			CmpBuildingText.Visibility = Visibility.Collapsed;
+		}
+		_compareMode = false;
+		SetCompareSync(on: false);
+		if (CompareSplitter != null)
+		{
+			CompareSplitter.Visibility = Visibility.Collapsed;
+		}
+		ApplyPlayerClip();
+	}
+
+	private void CleanupEffectOutput()
+	{
+		CleanupEffectResult();
+	}
+
+	private void MarkPreviewDirty()
+	{
+		if (_effBusy || !_effHasResult)
+		{
+			return;
+		}
+		_effDirty = true;
+		UpdatePreviewDeck();
+		// 【P1-2】预览页已关闭/已离页时只记脏标记，绝不启动自动预览定时器（不在后台跑编码/起播/出声）。
+		if (!IsPreviewOverlayActive)
+		{
+			try { _autoPreviewTimer?.Stop(); } catch { }
+			return;
+		}
+		try
+		{
+			if (_autoPreviewTimer == null)
+			{
+				_autoPreviewTimer = new DispatcherTimer
+				{
+					Interval = TimeSpan.FromMilliseconds(1300.0)
+				};
+				_autoPreviewTimer.Tick += delegate(object? _, object __)
+				{
+					try
+					{
+						_autoPreviewTimer.Stop();
+						if (!IsPreviewOverlayActive)
+						{
+							AppLogger.Info("[预览] 自动重生成已到点但预览页不可见，跳过");
+							return;
+						}
+						if (!_effBusy && _effDirty && _effHasResult && EffectVideoCombo?.SelectedItem is VideoItem item)
+						{
+							PreviewDeckStatus("参数已更新 · 重新生成预览");
+							_ = StartEffectPreviewAsync(item, _effStart, _effRealLen, keepOld: true);
+						}
+					}
+					catch (Exception ex)
+					{
+						QuietWarn("VideoView.xaml.cs#autoPreview", ex);
+					}
+				};
+			}
+			_autoPreviewTimer.Stop();
+			_autoPreviewTimer.Start();
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#autoPreviewSetup", ex2);
+		}
+	}
+
+	private static string CleanStatusLabel(string? text)
+	{
+		if (string.IsNullOrWhiteSpace(text))
+		{
+			return "";
+		}
+		string s = text.Trim();
+		s = s.Replace("零落盘内存管线：", "", StringComparison.Ordinal)
+			 .Replace("零落盘内存管线", "", StringComparison.Ordinal)
+			 .Replace("零落盘", "", StringComparison.Ordinal)
+			 .Replace("ffmpeg 拆帧", "正在解析视频帧", StringComparison.Ordinal)
+			 .Replace("拆帧[窗口化]", "正在解析视频帧", StringComparison.Ordinal)
+			 .Replace("拆帧[并行]", "正在解析视频帧", StringComparison.Ordinal)
+			 .Replace("...", "", StringComparison.Ordinal)
+			 .Replace("…", "", StringComparison.Ordinal);
+		if (s.Contains("批大小", StringComparison.Ordinal) || s.Contains("批按段切", StringComparison.Ordinal) || s.Contains("批按块切", StringComparison.Ordinal) || s.Contains("临时盘余量", StringComparison.Ordinal))
+		{
+			return "正在准备渲染管线";
+		}
+		if (s.Contains("层批", StringComparison.Ordinal))
+		{
+			return "AI 补帧处理中";
+		}
+		s = s.Trim();
+		while (s.StartsWith("·", StringComparison.Ordinal))
+		{
+			s = s.Substring(1).TrimStart();
+		}
+		while (s.EndsWith("·", StringComparison.Ordinal))
+		{
+			s = s.Substring(0, s.Length - 1).TrimEnd();
+		}
+		return s;
+	}
+
+	private void PreviewDeckStatus(string text)
+	{
+		try
+		{
+			if (EffectStatusText != null)
+			{
+				EffectStatusText.Text = CleanStatusLabel(text);
+			}
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#355", ex);
+		}
+	}
+
+	private static void PruneStalePreviewFiles()
+	{
+		try
+		{
+			string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ALHPro", "preview");
+			if (!Directory.Exists(path))
+			{
+				return;
+			}
+			string[] array = new string[2] { "preview_*", "cmp_*" };
+			foreach (string searchPattern in array)
+			{
+				foreach (string item in Directory.EnumerateFiles(path, searchPattern))
+				{
+					try
+					{
+						if (DateTime.Now - File.GetLastWriteTime(item) > TimeSpan.FromHours(2.0))
+						{
+							File.Delete(item);
+						}
+					}
+					catch (Exception ex)
+					{
+						QuietWarn("VideoView.xaml.cs#356", ex);
+					}
+				}
+			}
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#357", ex2);
+		}
+	}
+
+	private void HideBuiltInTransportControls()
+	{
+		try
+		{
+			PreviewPlayer.AreTransportControlsEnabled = false;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#358", ex);
+		}
+		try
+		{
+			EffectPlayer.AreTransportControlsEnabled = false;
+		}
+		catch (Exception ex2)
+		{
+			QuietWarn("VideoView.xaml.cs#359", ex2);
+		}
+		try
+		{
+			CmpPlayerTop.AreTransportControlsEnabled = false;
+		}
+		catch (Exception ex3)
+		{
+			QuietWarn("VideoView.xaml.cs#360", ex3);
+		}
+		try
+		{
+			CmpPlayerBottom.AreTransportControlsEnabled = false;
+		}
+		catch (Exception ex4)
+		{
+			QuietWarn("VideoView.xaml.cs#361", ex4);
+		}
+		try
+		{
+			PreviewPlayer.TransportControls.Visibility = Visibility.Collapsed;
+		}
+		catch (Exception ex5)
+		{
+			QuietWarn("VideoView.xaml.cs#362", ex5);
+		}
+		try
+		{
+			EffectPlayer.TransportControls.Visibility = Visibility.Collapsed;
+		}
+		catch (Exception ex6)
+		{
+			QuietWarn("VideoView.xaml.cs#363", ex6);
+		}
+		try
+		{
+			CmpPlayerTop.TransportControls.Visibility = Visibility.Collapsed;
+		}
+		catch (Exception ex7)
+		{
+			QuietWarn("VideoView.xaml.cs#364", ex7);
+		}
+		try
+		{
+			CmpPlayerBottom.TransportControls.Visibility = Visibility.Collapsed;
+		}
+		catch (Exception ex8)
+		{
+			QuietWarn("VideoView.xaml.cs#365", ex8);
+		}
+		try
+		{
+			_previewCtrlTimer?.Stop();
+		}
+		catch (Exception ex9)
+		{
+			QuietWarn("VideoView.xaml.cs#366", ex9);
+		}
+	}
+
+	private void PreviewPlayerHost_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		HideBuiltInTransportControls();
+		ShowCompareBarTemporarily();
+	}
+
+	private void PreviewPlayerHost_PointerExited(object sender, PointerRoutedEventArgs e)
+	{
+		HideBuiltInTransportControls();
+	}
+
+	private void TrimTimeline_SizeChanged(object sender, SizeChangedEventArgs e)
+	{
+		BuildTrimTicks();
+		UpdateTrimUI();
+	}
+
+	private double TrimX(double t)
+	{
+		double num = TrimTimeline.ActualWidth - 12.0;
+		if (num <= 4.0 || _duration <= 0.1)
+		{
+			return 6.0;
+		}
+		return 6.0 + Math.Clamp(t, 0.0, _duration) / _duration * num;
+	}
+
+	private double TrimTimeAt(double x)
+	{
+		double num = TrimTimeline.ActualWidth - 12.0;
+		if (num <= 4.0 || _duration <= 0.1)
+		{
+			return 0.0;
+		}
+		return Math.Clamp((x - 6.0) / num * _duration, 0.0, _duration);
+	}
+
+	private void TrimTimeline_PointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		if (TrimTimeline == null || _duration <= 0.1)
+		{
+			return;
+		}
+		try
+		{
+			double x = e.GetCurrentPoint(TrimTimeline).Position.X;
+			_trimDrag = ((Math.Abs(x - TrimX(_trimStart)) <= Math.Abs(x - TrimX(_trimEnd))) ? 1 : 2);
+			TrimTimeline.CapturePointer(e.Pointer);
+			TrimTimeline.Focus(FocusState.Pointer);
+			UpdateTrimFromPointer(e);
+			e.Handled = true;
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#367", ex);
+		}
+	}
+
+	private void TrimTimeline_PointerMoved(object sender, PointerRoutedEventArgs e)
+	{
+		if (_trimDrag != 0)
+		{
+			UpdateTrimFromPointer(e);
+			e.Handled = true;
+		}
+	}
+
+	private void TrimTimeline_PointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		if (_trimDrag == 1)
+		{
+			SeekSourceTo(_trimStart, force: true);
+		}
+		else if (_trimDrag == 2)
+		{
+			SeekSourceTo(Math.Max(0.0, _trimEnd - 0.05), force: true);
+		}
+		_trimDrag = 0;
+		try
+		{
+			TrimTimeline?.ReleasePointerCapture(e.Pointer);
+		}
+		catch (Exception ex)
+		{
+			QuietWarn("VideoView.xaml.cs#368", ex);
+		}
+	}
+
+	private void UpdateTrimFromPointer(PointerRoutedEventArgs e)
+	{
+		if (!(_duration <= 0.1))
+		{
+			double val = TrimTimeAt(e.GetCurrentPoint(TrimTimeline).Position.X);
+			if (_trimDrag == 1)
+			{
+				_trimStart = Math.Min(val, Math.Max(0.0, _trimEnd - 0.1));
+				SeekSourceTo(_trimStart, force: false);
+			}
+			else if (_trimDrag == 2)
+			{
+				_trimEnd = Math.Max(val, Math.Min(_duration, _trimStart + 0.1));
+				SeekSourceTo(Math.Max(_trimStart, _trimEnd - 0.05), force: false);
+			}
+			UpdateTrimUI();
+		}
+	}
+
+	private void UpdateTrimUI()
+	{
+		if (TrimTimeline == null)
+		{
+			return;
+		}
+		if (_duration <= 0.1 || TrimTimeline.ActualWidth <= 4.0)
+		{
+			if (TrimInfo != null && _duration <= 0.1)
+			{
+				TrimInfo.Text = "加载时长...";
+			}
+			return;
+		}
+		double num = TrimX(_trimStart);
+		double num2 = TrimX(_trimEnd);
+		TrimStartThumb.Margin = new Thickness(num - 8.0, 15.0, 0.0, 0.0);
+		TrimEndThumb.Margin = new Thickness(num2 - 8.0, 15.0, 0.0, 0.0);
+		TrimRange.Margin = new Thickness(num, 20.0, 0.0, 0.0);
+		TrimRange.Width = Math.Max(0.0, num2 - num);
+		bool flag = _trimStart > 0.1 || _trimEnd < _duration - 0.1;
+		TrimInfo.Text = (flag ? $"保留 {FormatTime(_trimStart)} ~ {FormatTime(_trimEnd)}，共 {_trimEnd - _trimStart:0.#} 秒 · 总长 {FormatTime(_duration)}" : ("未裁剪 · 总长 " + FormatTime(_duration) + " · 整段保留"));
+	}
+
+	private void BuildTrimTicks()
+	{
+		if (!(TrimTimeline == null) && !(TrimTicks == null))
+		{
+			BuildTicksInto(TrimTicks, TrimTimeline.ActualWidth, (_duration > 0.1) ? _duration : 30.0);
+		}
+	}
+
+	private void ClearTrim_Click(object sender, RoutedEventArgs e)
+	{
+		_trimStart = 0.0;
+		_trimEnd = _duration;
+		UpdateTrimUI();
+		SeekSourceTo(0.0, force: true);
+	}
+
+	private void ToggleDup_Click(object sender, RoutedEventArgs e)
+	{
+		_dupOpen = !_dupOpen;
+		ApplyDeckVisibility();
+	}
+
+	private void ApplyTrim_Click(object sender, RoutedEventArgs e)
+	{
+		if (_previewItem != null && !(_duration <= 0.0))
+		{
+			if (_trimStart <= 0.1 && _trimEnd >= _duration - 0.1)
+			{
+				_previewItem.TrimStart = 0.0;
+				_previewItem.TrimEnd = 0.0;
+				Log("已清除裁剪:" + _previewItem.Name);
+				return;
+			}
+			_previewItem.TrimStart = _trimStart;
+			_previewItem.TrimEnd = _trimEnd;
+			Log($"已应用裁剪 {FormatTime(_trimStart)} ~ {FormatTime(_trimEnd)} → {_previewItem.Name}");
+			SeekSourceTo(_trimStart, force: true);
+		}
+	}
     private async Task ShowMsgAsync(string title, string msg)
     {
         var dlg = new ContentDialog
@@ -12002,14 +18189,31 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         return ctx.Done.Task.Status == TaskStatus.RanToCompletion ? ctx.Done.Task.Result : null;
     }
 
+    private bool _batchEntryActive;
+
+    private async Task RunBatchAsync(PreviewRun? pv)
+    {
+        if (_batchEntryActive || _running || _runItems != null) return;
+        _batchEntryActive = true;
+        try
+        {
+            await RunBatchCoreAsync(pv);
+        }
+        finally
+        {
+            _batchEntryActive = false;
+            // 兼容提示、探测取消等可能发生在处理循环的 finally 之前。
+            if (_running || _runItems != null)
+                ReleaseVideoRun();
+        }
+    }
+
     /// <summary>
     /// 【唯一处理路径】「开始处理」(pv = null)与「预览效果」(pv != null)共用:
     /// 参数快照、引擎校验、流水线调用都只在这里读一次,避免两条路径参数漂移(预览与成片不一致)。
     /// </summary>
-    private async Task RunBatchAsync(PreviewRun? pv)
+    private async Task RunBatchCoreAsync(PreviewRun? pv)
     {
-        // 防重入:处理中(含前置诊断扫描期间)禁止再次点击,避免并发启动两套处理循环
-        if (_running || _runItems != null) return;
         // 只处理选中的项(勾选后):否则处理全部未完成的(已完成/灰色的默认跳过,不重复跑;点「重新处理」可调起)
         // (预览只跑用户点中的那一个视频,「只处理选中的项目」这个开关对它没有意义)
         bool onlySelected = pv == null && SelectedOnlyCheck.IsChecked == true;
@@ -12071,7 +18275,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         //   视频超分/补帧将用 CPU 计算…")` —— **把两件不同的事混成一句话**:
         //     ① 真的没有可用 GPU(那时才走 CPU);
         //     ② 设备偏弱(UltraLow 的另一半语义:显存<3GB 或内存标称<8GB)—— 超分/补帧照旧走 GPU。
-        //   那台 GTX 1050 Ti 机 GPU 探测通过、RIFE 走 ncnn-Vulkan、DirectML 也建会话成功,用户却读到
+        //   那台 GTX 1050 Ti 机 GPU 探测通过、RIFE 走 官方 GPU 引擎、DirectML 也建会话成功,用户却读到
         //   「无 GPU…将用 CPU 计算」⇒ 观感就是"10 系显卡检测不到"。现在文案由 SafeRender.DeviceHintText
         //   统一给(纯函数、有定点案例):**只有"没有可用 GPU"才允许说"将用 CPU"**,偏弱就只说偏弱。
         //   【判据收紧 · 2026-10-17 再修】"没有可用 GPU"必须**自检给出结论**且结论是不可用才成立。
@@ -12135,7 +18339,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             && EngineService.TryGetNcnnVerdict("realesrgan", AppSettings.GpuIndex) == false)
         {
             // 【2026-09-25 视频页移除 waifu2x 后】这里原来"好的 = 换成 waifu2x";现在视频页只有
-            // Real-ESRGAN / Real-CUGAN **两支都是 ncnn-Vulkan**,换过去在同一张卡上大概率同样跑不通
+            // Real-ESRGAN / Real-CUGAN **两支都是 官方 GPU 引擎**,换过去在同一张卡上大概率同样跑不通
             // ⇒ 不再拿"换引擎"当出路:这个对话框只如实告知"会自动改用 ONNX 稳定引擎"。
             await AskBlackwellOldEngineAsync("Real-ESRGAN");
         }
@@ -12179,6 +18383,16 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         catch (Exception ex)
         {
             Log($"输出目录不可用:{baseDir}({ex.Message})");
+            // 不再静默 return：和图片/抠图/音频页一致给出可见错误提示（左栏日志面板恒折叠，只写日志用户看不到）。
+            try
+            {
+                await ShowMsgAsync("输出目录不可用",
+                    $"无法创建或写入输出目录：\n{baseDir}\n\n{ex.Message}\n\n请重新选择可写的输出文件夹，或清空路径以保存到源视频同目录。");
+            }
+            catch
+            {
+                try { VideoStatus.Text = "输出目录不可用，请重新选择输出文件夹"; } catch { }
+            }
             return;
         }
         VideoService.LastDedupShort = null;
@@ -12347,7 +18561,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         //   留在后台线程会抛 0x8001010E(已真机复现:选 Real-ESRGAN 视频必崩)——await 不带
         //   ConfigureAwait(false),让方法自然地回到 UI 线程;内部改 SelectedIndex 的 DispatcherQueue
         //   兜底保留(双保险,即使未来路径变化也不跨线程改控件)。
-        // 【2026-09-24】Real-CUGAN 也走这一段(它同样是 ncnn-Vulkan 引擎、同样会"小图能跑、真帧尺寸出全黑画面",
+        // 【2026-09-24】Real-CUGAN 也走这一段(它同样是 官方 GPU 引擎 引擎、同样会"小图能跑、真帧尺寸出全黑画面",
         // 而且它**没有 ONNX 兜底**)⇒ 预检必须覆盖它,否则选 Real-CUGAN 的用户连一句提示都看不到。
         // waifu2x 不在此列:它的探测入口在别处(denoise 路径)/(与既有行为一致,本次不改)。
         if (up && (SelectedEngineIsReal || SelectedEngineIsRealCugan))
@@ -12409,7 +18623,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                             AppSettings.GpuIndex = 0;
                             try { AppSettings.Save(); } catch { }
                         }
-                        Log("Vulkan 已恢复(此前枚举不到设备)→ 本次按 ncnn-Vulkan 路线处理,并重新实测一次显卡兼容性");
+                        Log("Vulkan 已恢复(此前枚举不到设备)→ 本次按 官方 GPU 引擎 路线处理,并重新实测一次显卡兼容性");
                     }
                 }
             }
@@ -12419,6 +18633,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             AlhPro.Core.NcnnProbeReport probeDecision = AlhPro.Core.NcnnProbeReport.Available;
             if (probePlan.ShouldProbe)
                 probeDecision = await EngineService.EnsureNcnnProbeDecisionAsync(probeEngine, gpuId, probePlan.Model, cts.Token, force: vulkanRecoveredNow);
+            pv?.Token.ThrowIfCancellationRequested();
             bool usable = AlhPro.Core.NcnnProbeRouting.KeepsNcnn(probeDecision);
             _backupEngineApproved = false;   // 本次任务:用户在开跑前有没有点头同意走备用引擎(ONNX)
             if (probeDecision == AlhPro.Core.NcnnProbeReport.NotConcluded)
@@ -12429,11 +18644,11 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             if (!usable)
             {
                 // 【Real-CUGAN 没有 ONNX 版本】探测失败时不能像 Real-ESRGAN 那样"自动换稳定引擎":
-                // 它只剩 ncnn-Vulkan 一条路(重编版的 CPU 档实测会退出)⇒ 处理时会被**明确拒绝**。
+                // 它只剩 官方 GPU 引擎 一条路(重编版的 CPU 档实测会退出)⇒ 处理时会被**明确拒绝**。
                 // 所以在开跑前就把话说清楚,并给出替代方案 —— 不让用户等一轮之后才被告知失败。
                 if (SelectedEngineIsRealCugan)
                 {
-                    await ShowPauseHintAsync($"{probeLabel} 在本机 GPU 上实测跑不通,而它只有 ncnn-Vulkan 权重"
+                    await ShowPauseHintAsync($"{probeLabel} 在本机 GPU 上实测跑不通,而它只有 官方 GPU 引擎 权重"
                         + "(没有 ONNX 版本可换、CPU 档也不可用)。这一批会被拒绝处理。"
                         + "请把「超分引擎」改成 Real-ESRGAN(有 ONNX 稳定路线)后重试。");
                 }
@@ -12443,7 +18658,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     // 必须由用户当场选。选取消就一批都不跑;选了才放行,而且本次不再重复问。
                     string whyBackup = $"本机连测 3 次都没能让「{probeLabel}」在这张显卡上用 GPU 跑起来。"
                         + Environment.NewLine + EngineService.LastProbeUserMessage;
-                    if (await AskBackupEngineAsync($"{probeLabel} 在这张显卡上跑不起来", whyBackup))
+                    if (await AskBackupEngineAsync($"{probeLabel} 在这张显卡上跑不起来", whyBackup, pv?.Token ?? default))
                     {
                         _backupEngineApproved = true;
                         try { Log("用户选择:用备用引擎(ONNX)继续 —— 本次不再重复询问"); } catch { }
@@ -12452,6 +18667,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     {
                         try { Log("用户选择:取消本次(超分只剩备用引擎,慢 20~60 倍)"); } catch { }
                         VideoStatus.Text = "已取消:超分只剩备用引擎(慢 20~60 倍)。先重启电脑或更新显卡驱动,再点开始。";
+                        if (pv != null) throw new OperationCanceledException();
                         return;
                     }
                 }
@@ -12790,7 +19006,8 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     // "少刷一行日志",而是任务再也收不到界面更新、用户只看到"停住",收尾时还会报一堆找不到路径的假错。
                     try
                     {
-                        if (SuppressUiLogUpdates) stepLogFull = stepNewFull;   // 布局循环已检出:只记状态、不碰界面
+                        // 【P2-3】日志面板折叠时只记本地步骤状态，不碰隐藏 TextBlock / 不调 ScrollViewer.ChangeView。
+                        if (SuppressUiLogUpdates || LogPanelHidden(VideoLogPanel)) stepLogFull = stepNewFull;
                         else if (!first && stepLogFull != null
                             && VideoLogText.Text.EndsWith(stepLogFull, StringComparison.Ordinal))
                         {
@@ -12835,12 +19052,15 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 // 同"步骤行刷新":UI 原生操作必须包起来(见上面那段注释与 NoteUiRefreshFailure)
                 try
                 {
-                    if (VideoLogText.Text.EndsWith(stepLogFull, StringComparison.Ordinal))
-                        VideoLogText.Text = VideoLogText.Text.Substring(0, VideoLogText.Text.Length - stepLogFull.Length) + doneFull;
-                    else
+                    if (!LogPanelHidden(VideoLogPanel))
                     {
-                        VideoLogText.Text = (VideoLogText.Text == "日志:等待任务..." ? "" : VideoLogText.Text + "\n") + doneFull;
-                        ScrollLogToBottomDeferred();
+                        if (VideoLogText.Text.EndsWith(stepLogFull, StringComparison.Ordinal))
+                            VideoLogText.Text = VideoLogText.Text.Substring(0, VideoLogText.Text.Length - stepLogFull.Length) + doneFull;
+                        else
+                        {
+                            VideoLogText.Text = (VideoLogText.Text == "日志:等待任务..." ? "" : VideoLogText.Text + "\n") + doneFull;
+                            ScrollLogToBottomDeferred();
+                        }
                     }
                 }
                 catch (Exception ex) { NoteUiRefreshFailure("阶段完成行刷新/自动滚动", ex); }
@@ -12984,7 +19204,8 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         int okCount = 0, failCount = 0;
         _failReasons.Clear();   // 本次任务的失败原因,清空重来
         var outputFiles = new System.Collections.Generic.List<string>();   // 本次成功生成的输出文件(弹窗高亮用)
-        VideoLogText.Text = "";
+        // 【P2-3】隐藏日志面板不再做任何 TextBlock 写入（日志只落文件）。
+        if (!LogPanelHidden(VideoLogPanel)) VideoLogText.Text = "";
         // GPU 型号(按引擎真实 -g 编号取;不能用注册表标签按引擎 id 索引——双卡机上顺序相反)
         string gpuName = "";
         try { gpuName = GpuInfo.GetEngineDeviceName(gpuId); } catch { }
@@ -13196,7 +19417,8 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                         allowFewFrames: allowFew || pv != null,
                         // 预览不接受暂停:传 null 直接跳过暂停等待点
                         // 备用引擎(ONNX)慢 20~60 倍 ⇒ 必须本人点过「用备用引擎继续」才许降级(m11897)
-                        askBackupEngine: _backupEngineApproved ? null : AskBackupEngineAsync,
+                        askBackupEngine: _backupEngineApproved ? null :
+                            (title, reason) => AskBackupEngineAsync(title, reason, pv?.Token ?? default),
                         pauseWait: pv != null ? null : PauseWaitAsync));
                     // 预览:成片直接交回预览面板播放 —— 不标完成、不自动移除、不写列表状态
                     // (全片处理的那套收尾全在 else 分支里,逐字未改)
@@ -13470,17 +19692,22 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 if (it.StatusText == "等待处理..." || it.StatusText.StartsWith("✗") || it.StatusText.StartsWith("✓"))
                     it.StatusText = "";
             }
-            cts.Dispose();
-            _cts = null;
-            _running = false;
-            _paused = false;
-            _resumeTcs = null;
-            _runItems = null;
-            CancelBtn.IsEnabled = false;
-            UpdateListButtons();   // 处理结束,恢复右侧列表删除/清空按钮
-            UpdateRunState();      // 暂停/恢复按钮复位
-            UpdateOptions();
+            ReleaseVideoRun();
         }
+    }
+
+    private void ReleaseVideoRun()
+    {
+        _cts?.Dispose();
+        _cts = null;
+        _running = false;
+        _paused = false;
+        _resumeTcs = null;
+        _runItems = null;
+        CancelBtn.IsEnabled = false;
+        UpdateListButtons();
+        UpdateRunState();
+        UpdateOptions();
     }
 
     /// <summary>按当前列表重新计算进度(暂停删除未处理项后,总数变小,进度条直接跳变更新)。</summary>
@@ -13549,5 +19776,6 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         Log("用户点击「强制结束」,正在停止任务");
         _cts?.Cancel();
     }
+
 }
 #pragma warning restore CS0162

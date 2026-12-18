@@ -83,6 +83,59 @@ public static class VideoEncodeGuard
         return string.Join("\n", taken);
     }
 
+    /// <summary>【2026-12-15 修 · 诊断真因被截掉】从 ffmpeg 输出(或已由 <see cref="DescribeProcessFailure"/>
+    /// 拼装好的「头+尾」诊断文本)里提取真正有用的错误行,拼成一行。
+    ///
+    /// 【为什么不能再用 <see cref="HeadOf"/>】探测/预检失败时传进来的是 <c>ex.Message</c>:
+    /// 它的前 3 行固定是「[命令] 命令失败 (exit -40):」、头部提示、以及 stderr 第一行。
+    /// 而 ffmpeg 第一行常是 `ffmpeg version ...` 横幅或 `Input #0` 输入信息 ——
+    /// 真正的报错(`Cannot load nvcuda.dll` / `Driver does not support the required nvenc API version` /
+    /// `No capable devices found` / `Could not open encoder before EOF`)全在尾部 500 字符里,被二次截断丢光。
+    ///
+    /// 现在:先过滤横幅/输入流/结构标题等纯信息行,再优先取命中错误关键词的行;没有关键词行时取尾部
+    /// 非噪音行;最后才退回原始头部。最多 <paramref name="maxLines"/> 行、总长 ≤ <paramref name="maxChars"/>。</summary>
+    public static string ExtractErrorSummary(string? text, int maxLines = 3, int maxChars = 300)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "(未给出原因)";
+        int lineCap = Math.Max(1, maxLines);
+        int charCap = Math.Max(40, maxChars);
+        var allLines = SplitLines(text);
+        if (allLines.Count == 0) return "(未给出原因)";
+
+        var candidates = new List<string>();
+        foreach (var line in allLines)
+        {
+            if (IsFailureStructuralLine(line) || IsInfoNoiseLine(line)) continue;
+            candidates.Add(line);
+        }
+        if (candidates.Count == 0) candidates = allLines;
+
+        var errorLines = new List<string>();
+        foreach (var line in candidates)
+        {
+            if (IsErrorKeywordLine(line) && !errorLines.Contains(line)) errorLines.Add(line);
+        }
+        // 有明确的错误关键词行就只留它们(避免被流映射/输入信息淹没);
+        // 多行时保最早的几条(常是 "Cannot load nvcuda.dll" / "Could not open encoder")。
+        // 没有关键词行时退而取尾部非噪音行(ffmpeg 的收尾原因通常就在最后)。
+        List<string> picked = errorLines.Count > 0
+            ? errorLines.Take(lineCap).ToList()
+            : candidates.Skip(Math.Max(0, candidates.Count - lineCap)).ToList();
+
+        var sb = new System.Text.StringBuilder();
+        foreach (var line in picked)
+        {
+            string separator = sb.Length > 0 ? " / " : "";
+            int room = charCap - sb.Length - separator.Length;
+            if (room <= 1) break;
+            string piece = line.Length <= room ? line : line.Substring(0, Math.Max(1, room - 12)) + " …(本行被截断)";
+            if (sb.Length + separator.Length + piece.Length > charCap && sb.Length > 0) break;
+            sb.Append(separator).Append(piece);
+        }
+        string result = sb.ToString().Trim();
+        return result.Length > 0 ? result : "(未给出原因)";
+    }
+
     /// <summary>取输出的**结尾** <paramref name="maxChars"/> 个字符(与旧口径的尾部保留一致)。
     /// 起始位置尽量对齐到行首(否则第一行又是一个"半个标识符",正是 1527 那张截图的样子)。</summary>
     public static string TailOf(string? text, int maxChars = FailureTailChars)
@@ -163,11 +216,17 @@ public static class VideoEncodeGuard
          + "之后成功路径的参数与耗时口径均未改动)";
 
     /// <summary>预检失败的**用户可见**提示错误(必须让他知道"现在是开跑前停下的,不是跑完几十分钟才失败")。
-    /// 【文案红线】不许提"去设置里选 CPU 软编" —— 那个选项不存在(<see cref="CpuFallbackPolicy"/> 的 B8 口径)。</summary>
+    /// 【文案红线】默认(未开启 CPU 软编)时不许把用户支去找不存在的「CPU 计算」设置项(<see cref="CpuFallbackPolicy"/> 的 B8 口径);
+    /// 已显式开启 CPU 软编(<paramref name="cpuFallbackEnabled"/> = true)时必须如实说明已开启但本次预检仍失败,
+    /// 绝不误报"不提供 CPU 软编选项"。</summary>
     public static string DescribePreflightFailure(string encoder, int width, int height, double fps,
         string? detail = null, string? triedEncoders = null, bool h264LimitHit = false,
-        bool nvencDriverTooOld = false)
+        bool nvencDriverTooOld = false, bool cpuFallbackEnabled = false)
     {
+        string cpuNote = cpuFallbackEnabled
+            ? "说明:已开启「允许 CPU 软编导出」,但本次仍无法初始化编码器(CPU 软编预检同样失败)—— "
+              + "请检查输入输出分辨率/编码格式/参数、磁盘剩余空间,或换较小尺寸后重试;仍失败可导出诊断包反馈。\n"
+            : "说明:视频处理**不提供** CPU 软编选项(实测慢 7 倍以上)。\n";
         // 【2026-11-16 用户诊断包 · RTX 3060 那台】六档编码器全失败,日志只剩 `exit -40`,
         // 于是一路报「本机没有可用的硬件编码器…也可能是没检测到可用显卡」—— 用户完全不知情:
         // 他的显卡好好的,是 **NVIDIA 驱动太旧**(31.0.15.4630,2023 年的),我们随包的 ffmpeg
@@ -196,7 +255,7 @@ public static class VideoEncodeGuard
                 + "怎么办:① 把输出尺寸降到 4096 以内(降低超分倍率,或把源素材裁小一点再处理);"
                 + "② 换一台带 HEVC 硬编(NVIDIA/AMD/Intel 近几年的卡都支持)的机器;"
                 + "③ 更新显卡驱动后重试(驱动过旧时 HEVC 硬编会打不开)。\n"
-                + "说明:视频处理**不提供** CPU 软编选项(实测慢 7 倍以上)。\n"
+                + cpuNote
                 + "最后一次原因:" + (string.IsNullOrWhiteSpace(detail) ? "(未给出原因)" : detail.Trim());
         }
         return $"编码预检失败:{encoder} 在 {width}×{height} @ {Fmt(fps)} fps 下连 1 帧都编不出来 —— "
@@ -205,7 +264,7 @@ public static class VideoEncodeGuard
             + (string.IsNullOrWhiteSpace(triedEncoders) ? "" : $"已试过的编码器:{triedEncoders}(本机再没有别的实测可用硬编可换了)。\n")
             + "怎么办:① 更新显卡驱动(或重装一次)后重试;② 把补帧倍率/指定帧率降到 240 fps 以内;"
             + "③ 换一个输出分辨率再试。\n"
-            + "说明:视频处理**不提供** CPU 软编选项(实测慢 7 倍以上)。\n"
+            + cpuNote
             + "最后一次原因:" + (string.IsNullOrWhiteSpace(detail) ? "(未给出原因)" : detail.Trim());
     }
 
@@ -443,6 +502,66 @@ public static class VideoEncodeGuard
     // ════════════════════════════════════════════════════════════════════════════
     // 内部小工具(纯函数)
     // ════════════════════════════════════════════════════════════════════════════
+
+    /// <summary>错误关键词(大小写不敏感):命中任意一条即视为 ffmpeg/SDK 给出的真实报错行。
+    /// 只用于从长输出里挑关键行,不参与失败分类(分类仍看 <see cref="EncoderInitMarkers"/> 等写死判据)。</summary>
+    private static readonly string[] ErrorKeywords =
+    {
+        "error", "failed", "failure", "cannot", "could not", "unable", "unsupported",
+        "does not support", "not support", "invalid", "no capable", "not found", "missing",
+        "cannot load", "nvcuda", "nvenc", "nvenc api", "nvencodeapi", "openencodesession",
+        "minimum required", "initializeencoder", "no device", "device creation", "conversion failed",
+        "unrecognized option", "unknown option", "no such file", "permission denied", "access is denied",
+        "out of memory", "insufficient", "initialize", "task finished with error",
+        "terminating thread", "nothing was written", "broken pipe",
+        "失败", "错误", "不支持", "无法", "找不到", "不可用", "无效",
+    };
+
+    private static bool IsErrorKeywordLine(string line)
+    {
+        foreach (var key in ErrorKeywords)
+            if (line.Contains(key, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary><see cref="DescribeProcessFailure"/> 自己拼出来的结构行(阶段标题 / 头部/尾部标题 / 省略提示),
+    /// 不是 ffmpeg 原话,不能当成直因输出。</summary>
+    private static bool IsFailureStructuralLine(string line)
+    {
+        string s = line.Trim();
+        if (s.StartsWith("——", StringComparison.Ordinal)) return true;
+        if (s.StartsWith("[", StringComparison.Ordinal) && s.Contains("命令失败 (exit ", StringComparison.Ordinal)) return true;
+        if (s.Contains("本行被截断", StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    /// <summary>纯信息/横幅行:ffmpeg version / built with / configuration / libav* 版本 /
+    /// Input # / Output # / Duration / Stream # / Stream mapping / Metadata / frame= 统计。
+    /// 这些行里常含编码器名或字面 "error" 之外的噪音,不该占掉诊断摘要的 3 行预算。</summary>
+    private static bool IsInfoNoiseLine(string line)
+    {
+        string s = line.Trim();
+        if (s.Length == 0) return true;
+        if (s.StartsWith("ffmpeg version ", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("built with ", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("configuration:", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("Input #", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("Output #", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("Duration:", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("Stream #", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("Stream mapping:", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("Metadata:", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("Press [q]", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("frame=", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("libav", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("libsw", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("libpostproc", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("major_brand", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("minor_version", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("compatible_brands", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("encoder", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     /// <summary>截到偶数(向下):与拆帧滤镜 `scale=trunc(iw/2)*2:trunc(ih/2)*2` 同口径,
     /// 也是 yuv420p 系编码器的硬要求(奇数尺寸会直接失败)。</summary>

@@ -414,7 +414,7 @@ public sealed partial class MainPage : Page
         "读取显存 / 驱动 / 内存 / CPU",
         "识别并选择最佳独显",
         "核验所选设备是否可用",
-        "检测 DirectML / ONNX 加速",
+        "检测备用显卡加速",
         "检查超分 / 补帧引擎",
         "检查各功能模型",
     };
@@ -1923,7 +1923,7 @@ public sealed partial class MainPage : Page
     /// fromStartup=true(升级后首次弹):只显示【当前版本】内容,无版本列表——简洁弹窗;
     /// 从「关于 → 查看更新详情」打开:附加版本下拉(往期历史可翻)。
     /// 注意:不修改 ContentDialog 的任何尺寸/位置属性——就是尺寸改动导致的偏位,默认即居中。</summary>
-    /// <summary>百度网盘完整版下载页(含模型,解压即用)。更新弹窗/提示条点击跳转。</summary>
+    /// <summary>百度网盘镜像下载页(国内镜像，与官网/GitHub 同内容)。更新弹窗/提示条点击跳转。</summary>
     private const string NetDiskUrl = "https://pan.baidu.com/s/1_heewIWeoPpWQKPJv9blew?pwd=yxfd";
 
     /// <summary>打开百度网盘下载页(用默认浏览器)。</summary>
@@ -2376,7 +2376,7 @@ public sealed partial class MainPage : Page
         "2. 广告素材拉取:启动软件时、以及运行期间定时刷新,首选 GitHub Contents 接口 api.github.com,再按顺序尝试 cdn.jsdelivr.net、gh-proxy.com、ghproxy.net、raw.githubusercontent.com(任一成功即停),只取回公开的广告文案与图片(adN.json 及对应广告图)用于界面广告位展示;取回的内容会在您本机保存一份(仅本地,不回传),下次打开软件先显示上次的内容、再联网检查有没有更新;广告不含个性化推荐,不读取您的设备标识、处理记录或使用行为,也不向广告方回传任何数据。\n" +
         "3. 界面提示文案拉取:启动软件时、以及运行期间约每 10 分钟,同样先访问 api.github.com(GitHub Contents 接口),再按与上一条相同的一组镜像地址,只取回公开的纯文本提示文件(hintN.json,其中可能包含一条可点击的官方链接)用于底部状态栏的提示条;提示条每 30 秒在本机轮换,轮换本身不联网。该过程同样是只读拉取,不回传您的任何信息。\n" +
         "4. 问卷入口:仅当您主动点击问卷链接时,才由浏览器打开问卷页面,由该问卷平台按其自身政策处理(本软件不代为提交、不读取结果)。\n" +
-        "另:除上述四项外,只有当您主动点击「官网下载」「GitHub下载」「网盘下载」「查看更新详情」「专业版」等链接(由默认浏览器打开对应网页),或您主动下载模型包时才会联网;其中点击金色「专业版」入口会打开官网专业版页 https://alhpro.cn/pro.html。这些完全由您的操作触发,不点击、不下载就不会发生,之后的一切由对应网站的规则决定。\n" +
+        "另:除上述四项外,只有当您主动点击「官网下载」「GitHub下载」「网盘下载」「查看更新详情」「专业版」等链接(由默认浏览器打开对应网页)时才会联网;其中点击金色「专业版」入口会打开官网专业版页 https://alhpro.cn/pro.html。这些完全由您的操作触发,不点击就不会发生,之后的一切由对应网站的规则决定。\n" +
         "不传输什么:以上联网行为均为只读拉取,不上传您的文件内容(图片/视频/音频,以及处理过程中产生的中间帧、临时文件)、文件名、文件路径、画面或音频数据,也不上传显卡型号、显存、驱动版本、CPU、内存、系统版本等设备信息;本软件不做使用行为统计,没有埋点、没有第三方统计 SDK。\n" +
         "补充:广告与提示文案托管在公开代码仓库及其公共镜像 / CDN 上,这些服务在技术上会看到请求来自哪台机器(IP 与请求头),这是任何网络请求都无法避免的;我们能控制的是——请求里不含您的文件信息、设备信息或使用记录。\n" +
         "失败会怎样:任一联网失败(断网、内网、GitHub 不可达)均静默忽略,改用本机已缓存的内容(上次成功取回的广告 / 提示文案),本机也没有缓存时才用软件内置的兜底内容(内置提示文案 / 内置广告卡),不影响任何功能与画质。\n\n" +
@@ -2551,12 +2551,13 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
 
         // 功能
         content.Children.Add(new TextBlock
         {
-            Text = "功能:图片超分(waifu2x / Real-ESRGAN)、AI 抠图、视频超分(Real-ESRGAN / Real-CUGAN)+ 光流补帧、\n智能去重、转场识别、批量处理、音频增强。",
+            Text = "功能:图片超分、AI 抠图、视频超分 + 光流补帧、\n智能去重、转场识别、批量处理、音频增强。",
             FontSize = 12,
             TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
         });
@@ -2704,6 +2705,7 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
         var copyright = new TextBlock
         {
@@ -2876,7 +2878,7 @@ public sealed partial class MainPage : Page
     /// <summary>设置弹窗(诊断日志 + 后续更多设置项)。</summary>
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        var content = new StackPanel { Spacing = 10 };
+        var content = new StackPanel { Spacing = 12 };
 
         // ================= 默认打开应用时界面(最顶部) =================
         content.Children.Add(new TextBlock
@@ -2910,6 +2912,7 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
 
         // ================= 处理完成后自动删除项目 =================
@@ -2920,6 +2923,8 @@ public sealed partial class MainPage : Page
         };
         ToolTipService.SetToolTip(autoRemove,
             "开启后:处理完成的项目(图片/视频)等 3 秒自动从列表删除(留 3 秒看完成信息);关闭则保留在列表,已完成的视频会变灰,点「重新激活」可再处理");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(autoRemove,
+            "跑完后自动清空列表,不会删除已输出的文件");
         autoRemove.Checked += (_, _) => { AppSettings.AutoRemoveDone = true; AppSettings.Save(); AppLogger.Info("已开启「完成后自动删除项目」(等 3 秒)"); };
         autoRemove.Unchecked += (_, _) => { AppSettings.AutoRemoveDone = false; AppSettings.Save(); AppLogger.Info("已关闭「完成后自动删除项目」"); };
         content.Children.Add(autoRemove);
@@ -2933,6 +2938,7 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
 
         // ================= 计算设备(全局:图片/抠图/视频共用) =================
@@ -2977,7 +2983,7 @@ public sealed partial class MainPage : Page
         content.Children.Add(gpuCombo);
         content.Children.Add(new TextBlock
         {
-            Text = "各功能(图片放大 / 图片抠图 / 视频处理 / 音频处理)统一使用这里选的计算设备。编号顺序可能与引擎实际识别的设备不一致(Windows 顺序 ≠ 引擎顺序):若选某编号处理崩/慢,换其它编号实测,日志「引擎启动...设备 -g X」会显示所选编号。设备列表里没有显卡时,软件会自动改用 ONNX DirectML,再不行回退到 CPU(软件计算),不需要你手动选 CPU。音频增强/分离(Demucs)会优先用这里选的显卡(DirectML)加速,没有显卡时自动用 CPU;音频升采样率(LavaSR)目前用 CPU 计算(暂不支持显卡)。注意:图片抠图固定使用 CPU(GPU 推理会占满显卡导致整机卡),此处设置对图片抠图不生效。",
+            Text = "图片放大、视频处理和音频增强或分离优先使用这里选的显卡。设备编号可能与 Windows 的顺序不同，处理失败或过慢时可换另一张显卡，所选设备可在诊断日志中核对。主路线不可用时，软件会尝试备用显卡加速，必要时自动用 CPU。图片抠图和音频升采样率固定用 CPU。",
             FontSize = 10, Opacity = 0.5,
             TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
         });
@@ -3104,46 +3110,58 @@ public sealed partial class MainPage : Page
         };
         content.Children.Add(openEngBtn);
 
-        // ================= 专业版:TensorRT-RTX 加速(置灰入口) =================
-        // 免费版只展示能力入口,不引入任何 TensorRT-RTX 推理代码;点击统一引导前往官网专业版页。
-        var tensorRtRow = new Grid { Margin = new Microsoft.UI.Xaml.Thickness(0, 4, 0, 0) };
-        var tensorRtPanel = new StackPanel
+        content.Children.Add(new Border
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-            IsHitTestVisible = false,
-        };
-        tensorRtPanel.Children.Add(new CheckBox
-        {
-            Content = "启用 NVIDIA TensorRT-RTX 加速",
-            IsChecked = false,
-            IsEnabled = false,
-            Opacity = 0.62,
+            Height = 1,
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
-        tensorRtPanel.Children.Add(ALHPro.ProFeatureGate.CreateGoldBadge());
-        tensorRtRow.Children.Add(tensorRtPanel);
-        var tensorRtOverlay = new Border
+
+        // ================= 视频编码兼容(默认关闭:无硬编时允许 CPU 软编导出) =================
+        content.Children.Add(new TextBlock
         {
-            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
-        };
-        ToolTipService.SetToolTip(tensorRtOverlay,
-            "NVIDIA TensorRT-RTX 加速为 ALH Pro 专业版专属功能,点击前往官网了解专业版");
-        tensorRtOverlay.PointerPressed += (_, args) =>
+            Text = "视频编码",
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        });
+        var allowCpuEncodeCheck = new CheckBox
         {
-            args.Handled = true;
-            // 设置页是 Popup(非 ContentDialog),这里直接走统一串行闸门,由 SafeDialog 保证不叠窗。
-            _ = ALHPro.ProFeatureGate.ShowProDialogAsync(this.XamlRoot,
-                "NVIDIA TensorRT-RTX 加速",
-                "专业版支持针对 RTX 30 系及以上显卡启用 TensorRT-RTX 加速推理。");
+            Content = "无硬件编码器时允许 CPU 软编导出（较慢）",
+            FontSize = 12,
+            IsChecked = AppSettings.AllowCpuVideoEncode,
         };
-        tensorRtRow.Children.Add(tensorRtOverlay);
-        content.Children.Add(tensorRtRow);
+        ToolTipService.SetToolTip(allowCpuEncodeCheck,
+            "默认关闭(防误落 CPU 变慢)。若显卡无硬件编码器(如 GT 710 / GT 1030)或驱动不支持硬编，"
+            + "开启后将改用 CPU(libx264/libx265)导出视频，耗时明显更长。");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(allowCpuEncodeCheck,
+            "默认关闭;开启后没有硬件编码器的电脑可用 CPU 软编导出视频(较慢)");
+        allowCpuEncodeCheck.Checked += (_, _) =>
+        {
+            AppSettings.AllowCpuVideoEncode = true;
+            AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(true);
+            AppSettings.Save();
+            AppLogger.Info("已开启「无硬件编码器时允许 CPU 软编导出（较慢）」(无可用硬编时回退 libx264/libx265)");
+        };
+        allowCpuEncodeCheck.Unchecked += (_, _) =>
+        {
+            AppSettings.AllowCpuVideoEncode = false;
+            AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(false);
+            AppSettings.Save();
+            AppLogger.Info("已关闭「无硬件编码器时允许 CPU 软编导出（较慢）」(恢复视频不落 CPU 默认策略)");
+        };
+        content.Children.Add(allowCpuEncodeCheck);
+        content.Children.Add(new TextBlock
+        {
+            Text = "默认关闭（防误落 CPU 变慢）。若显卡无硬件编码器（如 GT 710 / GT 1030）或驱动不支持硬编，开启后将改用 CPU（libx264/libx265）导出视频，耗时明显更长。",
+            FontSize = 10, Opacity = 0.5,
+            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+        });
 
         content.Children.Add(new Border
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
 
         // ================= 安全渲染(显存/内存/CPU 墙,放最上面) =================
@@ -3190,6 +3208,8 @@ public sealed partial class MainPage : Page
             TickFrequency = 1,
             IsThumbToolTipEnabled = true,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(vramSlider, "显存上限");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(vramSlider, "限制 AI 最多使用的显存;调低更稳但更慢,调高更快但大图更容易卡顿");
         var vramVal = new TextBlock
         {
             MinWidth = 30,
@@ -3198,8 +3218,9 @@ public sealed partial class MainPage : Page
         };
         var vramReset = new Button
         {
-            Content = "重置", FontSize = 10,
+            Content = "重置", FontSize = 12,
             Padding = new Microsoft.UI.Xaml.Thickness(10, 4, 10, 4),
+            MinWidth = 52, MinHeight = 28,
             VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
         };
         ToolTipService.SetToolTip(vramReset, "恢复为设备最优值");
@@ -3233,6 +3254,8 @@ public sealed partial class MainPage : Page
             TickFrequency = 1,
             IsThumbToolTipEnabled = true,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ramSlider, "内存上限");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(ramSlider, "限制处理时最多使用的内存;调低更稳,调高更适合大图/长视频");
         var ramVal = new TextBlock
         {
             MinWidth = 30,
@@ -3241,8 +3264,9 @@ public sealed partial class MainPage : Page
         };
         var ramReset = new Button
         {
-            Content = "重置", FontSize = 10,
+            Content = "重置", FontSize = 12,
             Padding = new Microsoft.UI.Xaml.Thickness(10, 4, 10, 4),
+            MinWidth = 52, MinHeight = 28,
             VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
         };
         ToolTipService.SetToolTip(ramReset, "恢复为设备最优值");
@@ -3261,12 +3285,14 @@ public sealed partial class MainPage : Page
             FontSize = 11, Opacity = 0.8,
         };
         ToolTipService.SetToolTip(cpuLabel,
-            "引擎自己的计算线程数:低=1 线程、中≈半核封顶 4、高≈半核封顶 8。控制的是「单个引擎实例用多少核」;想限制所有引擎+ffmpeg 的【总】CPU 百分比,请用下方「限制总 CPU 占用」(那是 Windows Job 硬上限)。");
+            "控制单个处理任务用多少 CPU 线程:低=1 线程,中/高依次增加。想限制所有任务加起来的总 CPU 占用,请用下方「限制总 CPU 占用」。");
         manualPanel.Children.Add(cpuLabel);
         var cpuRadios = new RadioButtons
         {
             SelectedIndex = SafeRender.CpuLevel > 0 ? SafeRender.CpuLevel - 1 : 1,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cpuRadios, "引擎线程量");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cpuRadios, "单个任务用多少 CPU 线程:高=更快但更占 CPU,低=更省 CPU 但更慢");
         cpuRadios.Items.Add(new RadioButton { Content = "低" });
         cpuRadios.Items.Add(new RadioButton { Content = "中" });
         cpuRadios.Items.Add(new RadioButton { Content = "高" });
@@ -3294,7 +3320,9 @@ public sealed partial class MainPage : Page
             IsChecked = SafeRender.LowPriorityEnabled,
         };
         ToolTipService.SetToolTip(lowPriCheck,
-            "处理时把计算进程设为「低于正常」优先级,并预留 1~2 个 CPU 核心给系统/前台软件(处理器亲和性),线程数也相应收紧:即使 CPU 满载,浏览器和其他软件也不卡。代价是处理速度略慢。不卡电脑的现代做法");
+            "处理时降低计算进程的优先级,并预留 1~2 个 CPU 核心给系统:满载时浏览器等前台软件也不卡,代价是处理速度略慢。");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(lowPriCheck,
+            "建议开启:电脑更流畅,处理稍慢");
         lowPriCheck.Checked += (_, _) => { SafeRender.LowPriorityEnabled = true; SafeRender.Save(); RefreshResHint(); };
         lowPriCheck.Unchecked += (_, _) => { SafeRender.LowPriorityEnabled = false; SafeRender.Save(); RefreshResHint(); };
         content.Children.Add(lowPriCheck);
@@ -3308,7 +3336,9 @@ public sealed partial class MainPage : Page
             FontSize = 12, IsChecked = true, IsEnabled = false,   // 强制开启:给其他程序留余量,不允许关闭
         };
         ToolTipService.SetToolTip(limitCpuCheck,
-            "把引擎和 ffmpeg 的总 CPU 占用限制在约 85%,保证其他程序至少有 15% 核可用;开启后即使多任务排队也不卡前台,速度略降。");
+            "把处理任务的总 CPU 占用限制在约 85%,给其它程序留出余量;多任务时前台不卡,处理速度略降。");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(limitCpuCheck,
+            "始终开启:给系统留 15% 左右的 CPU,代价是处理稍慢");
 
         // 手动模式:总 CPU 上限滑条(50~95);自动模式显示固定 85%
         var cpuCapRow = new Grid { ColumnSpacing = 8, Margin = new Microsoft.UI.Xaml.Thickness(24, 0, 0, 0), Visibility = SafeRender.LimitCpuJob ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed };
@@ -3321,7 +3351,9 @@ public sealed partial class MainPage : Page
             Minimum = 50, Maximum = 95, StepFrequency = 1, Value = SafeRender.CpuCapPct, FontSize = 11,
             VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
         };
-        ToolTipService.SetToolTip(cpuCapSlider, "引擎+ffmpeg 的总 CPU 上限(50%~95%):给系统/前台留余量。自动模式固定 85%;切到自定义模式即可拖这条滑条(50~95)。");
+        ToolTipService.SetToolTip(cpuCapSlider, "处理任务的总 CPU 上限(50%~95%):给系统/前台留余量。自动模式固定 85%,切到手动模式才能拖动。");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cpuCapSlider, "总 CPU 上限");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cpuCapSlider, "总占用越低电脑越流畅,处理也越慢");
         var cpuCapVal = new TextBlock { Text = $"{SafeRender.GetEffectiveCpuCapPct():0}%", MinWidth = 40, FontSize = 11, HorizontalTextAlignment = Microsoft.UI.Xaml.TextAlignment.Center, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center };
         // 手动模式:滑条可拖、值实时显示;自动模式:锁定 85%,滑条禁用只作显示
         void RefreshCpuCap()
@@ -3358,8 +3390,8 @@ public sealed partial class MainPage : Page
             FontSize = 12, IsChecked = true, IsEnabled = false,
         };
         ToolTipService.SetToolTip(splitCoresCheck,
-            "始终开启:把超分/补帧引擎线程数除以并发路数,并给每个实例分配独立核,避免多路引擎挤在同一批核上超订;同时给 ffmpeg 拆帧/编码限制线程。"
-            + "关闭它只会让长任务更容易被其它程序抢核,所以不提供关闭(想压低占用请用上面的「CPU 上限」)。");
+            "始终开启:给每个处理任务分配独立的 CPU 核心,并限制转码线程,避免多个任务挤在一起互相抢核。"
+            + "关掉只会让长任务更容易被其它程序拖慢,所以不提供关闭(想压低占用请用「限制总 CPU 占用」)。");
         splitCoresCheck.Checked += (_, _) => { SafeRender.SplitCores = true; SafeRender.Save(); RefreshResHint(); };
         splitCoresCheck.Unchecked += (_, _) => { SafeRender.SplitCores = false; SafeRender.Save(); RefreshResHint(); };
         content.Children.Add(splitCoresCheck);
@@ -3373,6 +3405,10 @@ public sealed partial class MainPage : Page
             FontSize = 12,
             IsChecked = SafeRender.RestEnabled,
         };
+        ToolTipService.SetToolTip(restCheck,
+            "连续处理到设定时长后暂停一会儿让显卡降温,休息时窗口底部会出现「跳过休息」;不长时间连续处理可以不开");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(restCheck,
+            "长时间批量处理时开,能降低过热风险;代价是总耗时变长");
         content.Children.Add(restCheck);
 
         var restRow = new Grid { ColumnSpacing = 8 };
@@ -3428,6 +3464,8 @@ public sealed partial class MainPage : Page
         ToolTipService.SetToolTip(tempCheck, hasNvidia
             ? "N 卡温度超过 85°C 自动暂停 10 分钟,降到 70°C 提前恢复继续"
             : "未检测到 NVIDIA 显卡:本机读不到 GPU 温度,此功能不可用(AMD/Intel 显卡暂不支持温度读取)");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(tempCheck,
+            "N 卡长时间满载时开,可避免过热降频;休息会让总耗时变长");
         content.Children.Add(tempCheck);
 
 
@@ -3557,6 +3595,7 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
         content.Children.Add(new TextBlock
         {
@@ -3769,6 +3808,7 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
         content.Children.Add(new TextBlock
         {
@@ -3870,7 +3910,7 @@ public sealed partial class MainPage : Page
                                 if (willProbe.Count == 0)
                                     StatusText.Text = "本会话已试过这几个引擎(未测通)—— 不再重复实测,报告里照实写「未测通」";
                                 else
-                                    StatusText.Text = $"正在实测 ncnn 引擎({string.Join("/", willProbe)},诊断包,最长约 90 秒)…";
+                                    StatusText.Text = "正在检测显卡兼容性，结果会写入诊断包，最长约 90 秒…";
                             }
                             catch { }
                             // 【2026-09-30 · t64 复核 low】开头这句要按**实际会走哪条路**分情形:
@@ -3879,10 +3919,10 @@ public sealed partial class MainPage : Page
                             info.AppendLine(willProbe.Count > 0
                                 ? $"ncnn 探测:本机此前没有 {string.Join(" / ", needProbe)} 的实测结论,导出时强制实测一次"
                                   + (skippedBySession.Count > 0
-                                      ? $"(其中 {string.Join(" / ", skippedBySession)} 本会话已试过且未测通 ⇒ **本次跳过**(不重复白等;重启软件即可重试),报告照实写「未测通」)"
+                                      ? $"(其中 {string.Join(" / ", skippedBySession)} 本会话已试过且未测通 ⇒ 本次跳过(不重复白等;重启软件即可重试),报告照实写「未测通」)"
                                       : "")
                                 : $"ncnn 探测:本机此前没有 {string.Join(" / ", needProbe)} 的实测结论,"
-                                  + $"但 {string.Join(" / ", skippedBySession)} 本会话已试过且未测通 ⇒ **本次全部跳过**(不重复实测,不重复白等;重启软件即可重试),报告照实写「未测通」");
+                                  + $"但 {string.Join(" / ", skippedBySession)} 本会话已试过且未测通 ⇒ 本次全部跳过(不重复实测,不重复白等;重启软件即可重试),报告照实写「未测通」");
                             AppLogger.Info($"[探测] 诊断包导出:此前无 {string.Join("/", needProbe)} 的实测结论,"
                                 + (willProbe.Count > 0 ? $"强制实测({string.Join("/", willProbe)},GPU {probeGpu})" : "但本会话已试过同一键且未测通 ⇒ 本次全部跳过(不重复白等)")
                                 + (skippedBySession.Count > 0 ? $";跳过:{string.Join("/", skippedBySession)}" : ""));
@@ -4037,6 +4077,7 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
 
         // 按时间清理
@@ -4110,6 +4151,7 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
+            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
         });
         // 广告:本次运行是否**不显示**(2026-09-12 用户要求换思路)。
         // 【为什么把语义倒过来】原来这一项叫「本次运行显示广告」且默认勾选 —— 看着像"一个开着的功能",
@@ -4124,6 +4166,8 @@ public sealed partial class MainPage : Page
         };
         ToolTipService.SetToolTip(hideAdsThisRun,
             "勾选后:本次运行期间左栏底部的「广告」动态区不再显示(点广告卡右上角✕也是 2 小时内不显示)。重启软件后自动恢复显示——这是「本次运行」的意思,不会永久关闭,不影响软件任何功能。");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(hideAdsThisRun,
+            "只在本次运行生效,重启后恢复;不影响任何功能");
         hideAdsThisRun.Checked += (_, _) =>
         {
             _adHiddenUntil = DateTime.MaxValue;   // 本次运行不再显示(只写内存,重启自动恢复)
@@ -4152,6 +4196,8 @@ public sealed partial class MainPage : Page
         };
         ToolTipService.SetToolTip(hideUpd,
             "检测到新版本时,软件顶部会显示「发现新版本」提示条。勾选此项后不再显示(手动检查更新仍可用);取消勾选可恢复提醒。");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(hideUpd,
+            "勾选后不再弹出更新横幅;随时可在设置里取消");
         hideUpd.Checked += (_, _) => { AppSettings.HideUpdatePopup = true; AppSettings.Save(); AppLogger.Info("已开启「不再提示更新」(更新提示条不再显示)"); };
         hideUpd.Unchecked += (_, _) => { AppSettings.HideUpdatePopup = false; AppSettings.Save(); AppLogger.Info("已关闭「不再提示更新」(恢复更新提示条提醒)"); };
         content.Children.Add(hideUpd);
@@ -4396,7 +4442,7 @@ public sealed partial class MainPage : Page
         var popup = new Microsoft.UI.Xaml.Controls.Primitives.Popup { XamlRoot = this.XamlRoot };
         var overlay = new Grid
         {
-            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(150, 0, 0, 0)),
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(176, 5, 6, 8)),
         };
         // 遮罩随窗口尺寸变化自适应;卡片/滚动区高度跟随窗口,窗口过小时也能滚动看全
         Border? card = null;
@@ -4421,20 +4467,20 @@ public sealed partial class MainPage : Page
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppPanelBrush"],
             BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
             BorderThickness = new Microsoft.UI.Xaml.Thickness(1),
-            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(14),
+            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(8),
             Width = width,
             MaxHeight = 700,
             HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Center,
             VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
         };
         var cardPanel = new StackPanel();
-        var header = new Grid { ColumnSpacing = 8, Margin = new Microsoft.UI.Xaml.Thickness(18, 12, 10, 6) };
+        var header = new Grid { ColumnSpacing = 8, Margin = new Microsoft.UI.Xaml.Thickness(18, 14, 12, 8) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(new TextBlock
         {
             Text = title,
-            FontSize = 16,
+            FontSize = 15,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
         });
@@ -4454,13 +4500,13 @@ public sealed partial class MainPage : Page
         {
             Height = 1,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
-            Margin = new Microsoft.UI.Xaml.Thickness(12, 0, 12, 6),
+            Margin = new Microsoft.UI.Xaml.Thickness(12, 0, 12, 8),
         });
         scroll = new ScrollViewer
         {
             Content = content,
             MaxHeight = 620,
-            Padding = new Microsoft.UI.Xaml.Thickness(18, 0, 22, 16),
+            Padding = new Microsoft.UI.Xaml.Thickness(16, 0, 20, 16),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };

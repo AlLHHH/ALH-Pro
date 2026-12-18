@@ -11,8 +11,8 @@
     <!-- 铅笔按钮样式:默认深色底,悬停变蓝、按下变深蓝 -->
     <UserControl.Resources>
         <Style x:Key="PencilButtonStyle" TargetType="Button">
-            <Setter Property="Background" Value="#D0101014"/>
-            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="Background" Value="#CC11141B"/>
+            <Setter Property="Foreground" Value="#EDF1F7"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -23,14 +23,14 @@
                                     <VisualState x:Name="PointerOver">
                                         <Storyboard>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
-                                                <DiscreteObjectKeyFrame KeyTime="0" Value="#5B8DEF"/>
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="#4E83EB"/>
                                             </ObjectAnimationUsingKeyFrames>
                                         </Storyboard>
                                     </VisualState>
                                     <VisualState x:Name="Pressed">
                                         <Storyboard>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="Background">
-                                                <DiscreteObjectKeyFrame KeyTime="0" Value="#4A7BD4"/>
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="#3B6BCB"/>
                                             </ObjectAnimationUsingKeyFrames>
                                         </Storyboard>
                                     </VisualState>
@@ -56,37 +56,46 @@
         </Grid.RowDefinitions>
 
         <!-- ============ 工具栏 ============ -->
-        <Grid Grid.Row="0" ColumnSpacing="8" Margin="0,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <TextBlock Text="图片列表" VerticalAlignment="Center" FontSize="13"
-                       FontWeight="SemiBold" Opacity="0.8"/>
-            <!-- ListCount(文件数)右侧对齐,占列1 -->
-            <TextBlock x:Name="ListCount" Grid.Column="1" VerticalAlignment="Center"
-                       FontSize="11" Opacity="0.4" HorizontalAlignment="Right"
-                       Margin="0,0,16,0"/>
-            <Button x:Name="ClearSelBtn" Grid.Column="2" Content="取消选择"
-                    IsEnabled="False" Click="ClearSelBtn_Click" Margin="0,0,8,0"/>
-            <Button x:Name="BatchRenameBtn" Grid.Column="3" Content="批量改名"
-                    IsEnabled="False" Click="BatchRenameBtn_Click" Margin="0,0,8,0"/>
-            <Button x:Name="RemoveBtn" Grid.Column="4" Content="删除选中"
-                    IsEnabled="False" Click="RemoveBtn_Click" Margin="0,0,8,0"
-                    Visibility="Collapsed"/>   <!-- 空列表不显示;有选中项时 UpdateListState 显示 -->
-            <Button x:Name="ClearBtn" Grid.Column="5" Content="清空"
-                    IsEnabled="False" Click="ClearBtn_Click"
-                    Visibility="Collapsed"/>   <!-- 空列表不显示;有图片时 UpdateListState 显示 -->
-        </Grid>
+        <Border Grid.Row="0" Background="{StaticResource AppPanel2Brush}"
+                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
+                CornerRadius="6" Padding="10,6" Margin="0,0,0,10">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="图片列表" VerticalAlignment="Center" FontSize="13"
+                           FontWeight="SemiBold" Opacity="0.8"/>
+                <!-- ListCount(文件数)右侧对齐,占列1 -->
+                <TextBlock x:Name="ListCount" Grid.Column="1" VerticalAlignment="Center"
+                           FontSize="11" Opacity="0.4" HorizontalAlignment="Left"
+                           Margin="4,0,0,0"/>
+                <Button x:Name="ClearSelBtn" Grid.Column="2" Content="取消选择"
+                        IsEnabled="False" Click="ClearSelBtn_Click" Margin="0,0,8,0"
+                        ToolTipService.ToolTip="取消当前全部选中，不清空图片列表"/>
+                <Button x:Name="BatchRenameBtn" Grid.Column="3" Content="批量改名"
+                        IsEnabled="False" Click="BatchRenameBtn_Click" Margin="0,0,8,0"
+                        ToolTipService.ToolTip="按列表顺序为选中图片设置输出文件名（name、name1…），不改磁盘原文件"/>
+                <Button x:Name="RemoveBtn" Grid.Column="4" Content="删除选中"
+                        IsEnabled="False" Click="RemoveBtn_Click" Margin="0,0,8,0"
+                        Visibility="Collapsed"
+                        ToolTipService.ToolTip="从列表移除选中图片，不删除磁盘原文件；处理中需先暂停"/>   <!-- 空列表不显示;有选中项时 UpdateListState 显示 -->
+                <Button x:Name="ClearBtn" Grid.Column="5" Content="清空"
+                        IsEnabled="False" Click="ClearBtn_Click"
+                        Visibility="Collapsed"
+                        ToolTipService.ToolTip="清空图片列表，不删除磁盘原文件"/>   <!-- 空列表不显示;有图片时 UpdateListState 显示 -->
+            </Grid>
+        </Border>
 
         <!-- ============ 缩略图网格(支持鼠标框选多选) ============
              指针事件挂在 GridHost 上:与橡皮筋 RbRect 同坐标系,框选起点/终点精确 -->
         <Grid x:Name="GridHost" Grid.Row="1"
+              AutomationProperties.HelpText="拖入图片即可导入，支持多张；在列表空白处拖动可框选"
               PointerPressed="GridHost_PointerPressed"
               PointerMoved="GridHost_PointerMoved"
               PointerReleased="GridHost_PointerReleased"
@@ -100,10 +109,10 @@
                       ContainerContentChanging="ImageGrid_ContainerContentChanging"
                       SelectionMode="Multiple"
                       KeyDown="ImageGrid_KeyDown"
-                      CornerRadius="10"
-                      Background="{StaticResource AppPanelBrush}"
-                      BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                      Padding="10"
+                      CornerRadius="0"
+                      Background="Transparent"
+                      BorderBrush="Transparent" BorderThickness="0"
+                      Padding="4"
                       ToolTipService.ToolTip="">   <!-- 显式空提示:覆盖 WinUI 对空网格悬停的默认"删除"伪影提示 -->
                 <GridView.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -164,20 +173,20 @@
                                         </VisualStateManager.VisualStateGroups>
                                         <!-- 背景层(在内容之下):悬停微亮 / 选中淡蓝 -->
                                         <Border x:Name="HoverBorder" Visibility="Collapsed"
-                                                Background="#12FFFFFF" CornerRadius="8"
+                                                Background="#10FFFFFF" CornerRadius="6"
                                                 IsHitTestVisible="False"/>
                                         <Border x:Name="PressedBorder" Visibility="Collapsed"
-                                                Background="#18FFFFFF" CornerRadius="8"
+                                                Background="#18FFFFFF" CornerRadius="6"
                                                 IsHitTestVisible="False"/>
                                         <Border x:Name="SelectedBg" Visibility="Collapsed"
-                                                Background="#335B8DEF" CornerRadius="8"
+                                                Background="#334E83EB" CornerRadius="6"
                                                 IsHitTestVisible="False"/>
                                         <ContentPresenter Content="{TemplateBinding Content}"
                                                           ContentTemplate="{TemplateBinding ContentTemplate}"/>
                                         <!-- 选中框(在内容之上,透明填充只显示描边) -->
                                         <Border x:Name="SelectionBorder" Visibility="Collapsed"
-                                                BorderBrush="#5B8DEF" BorderThickness="2"
-                                                CornerRadius="8" IsHitTestVisible="False"/>
+                                                BorderBrush="#4E83EB" BorderThickness="2"
+                                                CornerRadius="6" IsHitTestVisible="False"/>
                                     </Grid>
                                 </ControlTemplate>
                             </Setter.Value>
@@ -188,6 +197,7 @@
                 <GridView.ItemTemplate>
                     <DataTemplate x:DataType="local:ImageItem">
                         <Grid Width="120" Height="140" Margin="4"
+                              AutomationProperties.HelpText="双击打开大图预览；右上角铅笔可查看信息、改名或裁剪"
                               PointerEntered="Item_PointerEntered"
                               PointerExited="Item_PointerExited"
                               DoubleTapped="Item_DoubleTapped">
@@ -195,9 +205,9 @@
                                 <RowDefinition Height="*"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <Border x:Name="ThumbBorder" Grid.Row="0" CornerRadius="6"
-                                    Background="#12141A"
-                                    BorderBrush="{StaticResource AppBorderBrush}"
+                            <Border x:Name="ThumbBorder" Grid.Row="0" CornerRadius="5"
+                                    Background="{StaticResource AppPanel2Brush}"
+                                    BorderBrush="{StaticResource AppDividerBrush}"
                                     BorderThickness="1">
                                 <Grid>
                                     <Image x:Name="ThumbImg" Source="{Binding Thumb}" Stretch="Uniform"/>
@@ -205,9 +215,10 @@
                                          注意:不能 Opacity=0——WinUI 对空网格的幽灵项悬停时会渲染 Opacity=0 的按钮,
                                          可能呈现为悬停提示"删除"字样;Collapsed 则彻底不渲染,杜绝该提示。 -->
                                     <Button x:Name="PencilBtn" Click="PencilBtn_Click"
-                                            Visibility="Collapsed" Width="24" Height="24" Padding="0"
-                                            CornerRadius="12" Margin="8"
+                                            Visibility="Collapsed" Width="26" Height="26" Padding="0"
+                                            CornerRadius="13" Margin="6"
                                             HorizontalAlignment="Right" VerticalAlignment="Top"
+                                            ToolTipService.ToolTip="编辑这张图片：查看信息、改名或裁剪"
                                             Style="{StaticResource PencilButtonStyle}">
                                         <FontIcon Glyph="&#xE70F;" FontSize="11"/>
                                     </Button>
@@ -224,7 +235,7 @@
             <!-- 框选橡皮筋(必须放在 Canvas 里,Canvas.SetLeft/Top 才生效) -->
             <Canvas IsHitTestVisible="False" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                 <Rectangle x:Name="RbRect" Visibility="Collapsed"
-                           Stroke="#5B8DEF" StrokeThickness="1" Fill="#335B8DEF"
+                           Stroke="#4E83EB" StrokeThickness="1" Fill="#334E83EB"
                            IsHitTestVisible="False"/>
             </Canvas>
 
@@ -233,10 +244,8 @@
                         IsHitTestVisible="False">
                 <FontIcon Glyph="&#xE8B5;" FontSize="40" Opacity="0.3"
                           HorizontalAlignment="Center"/>
-                <TextBlock Text="拖入图片到此处(支持多张)" HorizontalAlignment="Center"
+                <TextBlock Text="拖入图片，支持多张与框选" HorizontalAlignment="Center"
                            FontSize="14" Opacity="0.5"/>
-                <TextBlock Text="鼠标拖拽可框选多张" HorizontalAlignment="Center"
-                           FontSize="11" Opacity="0.35"/>
                 <TextBlock Text="PNG / JPG / JPEG / BMP / TIF / TIFF / GIF / WebP / HEIC" HorizontalAlignment="Center"
                            Style="{StaticResource HintText}"/>
             </StackPanel>
@@ -244,9 +253,9 @@
 
         <!-- ============ 铅笔面板(信息 + 操作) ============ -->
         <Border x:Name="PencilPanel" Grid.Row="2" Visibility="Collapsed"
-                Background="{StaticResource AppPanel2Brush}"
-                BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                CornerRadius="8" Padding="12,10" Margin="0,10,0,0">
+                Background="{StaticResource AppPanelBrush}"
+                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
+                CornerRadius="6" Padding="12,10" Margin="0,10,0,0">
             <Grid ColumnSpacing="16">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -301,18 +310,21 @@
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                             VerticalAlignment="Center">
                     <Button x:Name="RenameBtn" Content="改名" Click="RenameBtn_Click"
-                            MinWidth="70"/>
+                            MinWidth="70"
+                            ToolTipService.ToolTip="设置输出文件名，不改磁盘原文件"/>
                     <Button x:Name="CropBtn" Content="裁剪" Click="CropBtn_Click"
-                            MinWidth="70"/>
+                            MinWidth="70"
+                            ToolTipService.ToolTip="裁剪这张图片并生成新的列表项，原文件保留"/>
                     <Button x:Name="PencilCloseBtn" Content="收回 ✕"
-                            Click="PencilCloseBtn_Click" MinWidth="70"/>
+                            Click="PencilCloseBtn_Click" MinWidth="70"
+                            ToolTipService.ToolTip="收起信息面板"/>
                 </StackPanel>
             </Grid>
         </Border>
 
         <!-- ============ 裁剪浮层 ============ -->
         <Grid x:Name="CropOverlay" Grid.RowSpan="3" Visibility="Collapsed"
-              Background="#E60D0F14">
+              Background="#B0050608">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
@@ -325,7 +337,7 @@
                         PointerReleased="CropCanvas_PointerReleased"
                         PointerCaptureLost="CropCanvas_PointerCaptureLost">
                     <Rectangle x:Name="CropRect" Visibility="Collapsed"
-                               Stroke="#5B8DEF" StrokeThickness="1.5" Fill="#335B8DEF"/>
+                               Stroke="#4E83EB" StrokeThickness="1.5" Fill="#334E83EB"/>
                     <Border x:Name="CropInfo" Background="#99000000" CornerRadius="3"
                             Padding="6,3">
                         <TextBlock x:Name="CropInfoText" FontSize="12" Foreground="#E8ECF2"

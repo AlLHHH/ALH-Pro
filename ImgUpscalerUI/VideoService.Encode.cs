@@ -263,7 +263,7 @@ public static partial class VideoService
             // "这套参数在这台机器上能不能编" —— 两者不等价,差集就得靠整片重跑试出来。
             // "逐级放宽"的候选组合与失败留痕都在 TryProbeEncoderAsync 里(与探测误判补救共用同一段)。
             await TryProbeEncoderAsync(enc, ffmpeg, 5,
-                (args, tmp) => $"-y -f lavfi -i \"testsrc=size=1280x720:rate=30:duration=0.4\" {args} \"{tmp}\"",
+                (args, tmp) => $"-y -hide_banner -f lavfi -i \"testsrc=size=1280x720:rate=30:duration=0.4\" {args} \"{tmp}\"",
                 "", _hwProbeFailures, ct);
         }
         // ===== NVDEC(JPG 序列硬件解码)探测 =====
@@ -383,14 +383,17 @@ public static partial class VideoService
         // 诊断:记录本机可用/不可用的硬件编码器(排查"为什么没走 GPU 编码"一眼可见)
         lock (_hwLock)
         {
+            bool allowCpuFallback = AlhPro.Core.CpuFallbackPolicy.AllowsCpuFallback();
             AppLogger.Info("硬件编码器探测:" + (WorkingHwEncoders.Count > 0
                 ? "可用 [" + string.Join(", ", WorkingHwEncoders) + "]"
-                : "全部不可用 —— 按「视频不落 CPU」策略视频任务开不了;开跑前会用**本次任务的真实尺寸+帧率**"
-                  + "再实测一次(见「探测未认可…」那行),仍不行才提示错误"));
+                : allowCpuFallback
+                    ? "全部不可用 —— 用户已开启「允许 CPU 软编」，开跑前会先用本次任务真实尺寸+帧率再实测一次，仍不行则回退 libx264/libx265"
+                    : "全部不可用 —— 按「视频不落 CPU」策略视频任务开不了;开跑前会用**本次任务的真实尺寸+帧率**"
+                      + "再实测一次(见「探测未认可…」那行),仍不行才提示错误"));
             // 【每一档为什么失败必须留痕】旧写法 catch { } 全吞 ⇒ 日志只剩上面这一句,
             // 1660/1050 Ti 那种"探测说没有、真实参数却能编"的机器无从定性(实证见 RecoverHwEncoderByPreflightAsync)。
             if (WorkingHwEncoders.Count == 0 && _hwProbeFailures.Count > 0)
-                AppLogger.Info("硬件编码探测失败原因(每档第一行):" + string.Join(" | ", _hwProbeFailures));
+                AppLogger.Info("硬件编码探测失败原因(每档关键原因):" + string.Join(" | ", _hwProbeFailures));
             // 【I · 2026-09-13】NVDEC(JPG 序列硬解)探测结论也按【三态】写一行 —— 这样诊断包里一眼能分清
             // "没探(本机无可用 NVENC)"、"确定不支持"、"探测超时(结论未知)"与"可用",不必再靠读异常文案猜。
             AppLogger.Info("JPG 序列硬解码(NVDEC)探测结论:" + _hwJpegDecode switch
@@ -409,8 +412,10 @@ public static partial class VideoService
             {
                 AppLogger.Warn("⚠ 硬件编码不可用,且未找到备用 ffmpeg(engines\\ffmpeg8\\ffmpeg.exe)。"
                     + "若显卡支持硬编:补齐该备用 ffmpeg,或把 NVIDIA 驱动更新到 610 以上(内置 ffmpeg 的 NVENC 需要 610+)。"
-                    + "本机**没有**「CPU 软编」这条退路(「视频不落 CPU」策略):下面会按本次任务真实参数再实测一次,"
-                    + "仍不可用才会在开跑前提示错误。");
+                    + (allowCpuFallback
+                        ? "用户已开启「允许 CPU 软编」:下面会按本次任务真实参数再实测一次,仍不可用则回退 libx264/libx265(明显更慢)。"
+                        : "本机**没有**「CPU 软编」这条退路(「视频不落 CPU」策略):下面会按本次任务真实参数再实测一次,"
+                          + "仍不可用才会在开跑前提示错误。"));
             }
             else if (WorkingHwEncoders.Count > 0 && BackupFfmpegPath == null)
             {
@@ -462,10 +467,23 @@ public static partial class VideoService
             }
         }
         string lastWhy = "(未跑)";
+        // 【2026-12-15 修】旧写法每档只留最后一次 lastWhy:主 ffmpeg / 去 -preset / 备用 ffmpeg8 /
+        // 最老 ffmpeg61 的失败原因被逐次覆盖,诊断时看不出"驱动太旧"还是"硬件不支持"。
+        // 现在把每次尝试(哪支 ffmpeg + 参数 + 关键错误行)都攒进 attemptReasons,最后汇总成一条。
+        var attemptReasons = new System.Collections.Generic.List<string>();
+        string AttemptTag(string ff, bool noPreset)
+        {
+            string which = string.Equals(ff, ffmpeg, StringComparison.OrdinalIgnoreCase) ? "主ffmpeg"
+                : string.Equals(ff, LegacyFfmpegPath, StringComparison.OrdinalIgnoreCase) ? "ffmpeg61"
+                : string.Equals(ff, BackupFfmpegPath, StringComparison.OrdinalIgnoreCase) ? "ffmpeg8"
+                : Path.GetFileName(Path.GetDirectoryName(ff) ?? "") + "/" + Path.GetFileName(ff);
+            return which + (noPreset ? "+去preset" : "+原参数");
+        }
         foreach (var (ff, args, noPreset) in attempts)
         {
             if (ct.IsCancellationRequested) return false;
             var tmp = Path.Combine(EngineService.TempRoot, $"imgup_encprobe_{enc}_{Guid.NewGuid():N}.mp4");
+            string tag = AttemptTag(ff, noPreset);
             try
             {
                 // 探测分辨率 1280×720:之前 320×240 太小,部分编码器(QSV/核显硬编)小图能编出有效文件,
@@ -494,15 +512,24 @@ public static partial class VideoService
                     return true;
                 }
                 lastWhy = $"命令退出 0 但输出不合格(<{minFrames} 帧/解不开)";
+                attemptReasons.Add($"{tag}:{lastWhy}");
             }
             catch (Exception ex)
             {
                 if (ct.IsCancellationRequested) return false;
                 lastWhy = OneLineHead(ex.Message);
+                attemptReasons.Add($"{tag}:{lastWhy}");
             }
             finally { try { File.Delete(tmp); } catch { } }
         }
-        if (failures.Count < 12) failures.Add($"{enc}:{lastWhy}");
+        if (failures.Count < 12)
+        {
+            var distinct = attemptReasons.Distinct().ToList();
+            string summary = distinct.Count <= 1
+                ? (distinct.FirstOrDefault() ?? lastWhy)
+                : string.Join(" || ", distinct.Take(4));
+            failures.Add($"{enc}:{summary}");
+        }
         return false;
     }
 
@@ -526,7 +553,7 @@ public static partial class VideoService
         // 候选顺序与 PickVideoEncoder 同源:厂商匹配的硬编优先,再看其余(hevc 优先时把 hevc 那档提到前面)。
         var name = gpuId >= 0 ? GpuInfo.GetEngineDeviceName(gpuId) : "";
         string vH264 = "", vHevc = "";
-        if (name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)) { vH264 = "h264_nvenc"; vHevc = "hevc_nvenc"; }
+        if (AlhPro.Core.GpuName.IsNvidia(name)) { vH264 = "h264_nvenc"; vHevc = "hevc_nvenc"; }
         else if (name.Contains("AMD", StringComparison.OrdinalIgnoreCase) || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
         { vH264 = "h264_amf"; vHevc = "hevc_amf"; }
         else if (name.Contains("Intel", StringComparison.OrdinalIgnoreCase)) { vH264 = "h264_qsv"; vHevc = "hevc_qsv"; }
@@ -591,6 +618,7 @@ public static partial class VideoService
         chain.AddRange(AlhPro.Core.VideoEncodeGuard.FallbackEncoderChain(
             intendedEncoder, codecPref, HwEncoderSnapshot(), width, height));
         string lastDetail = "";
+        string finalEncoder = intendedEncoder;
         // 每一档失败的真实原因都留一份:最后要判「是不是 NVIDIA 驱动太旧」——
         // 只看最后一档会漏(最后一档常常是 hevc_qsv 之类先撞"根本没有这个编码器")。
         var allDetails = new System.Collections.Generic.List<string>();
@@ -622,10 +650,33 @@ public static partial class VideoService
             if (i + 1 < chain.Count)
                 AppLogger.Warn(AlhPro.Core.VideoEncodeGuard.DescribeEncoderSwitch(encoder, chain[i + 1], OneLineHead(lastDetail)));
         }
+        // 【2026-12-15】用户已在设置里显式开启「无硬件编码器时允许 CPU 软编导出(较慢)」时,
+        // 硬编候选全败不再直接拦停:回退到对应的 CPU 软编器(libx264/libx265)并同样跑 1 帧真实参数预检。
+        // 默认关闭时这一段完全不生效,旧行为(提示错误停在这里)100% 保持。
+        if (AlhPro.Core.CpuFallbackPolicy.AllowsCpuFallback()
+            && !AlhPro.Core.CpuFallbackPolicy.IsCpuEncoder(intendedEncoder))
+        {
+            string cpuEncoder = AlhPro.Core.CpuFallbackPolicy.SelectCpuEncoder(intendedEncoder, codecPref, width, height);
+            AppLogger.Warn($"用户已开启「允许 CPU 软编」，硬件编码预检全部失败 ⇒ 回退至 {cpuEncoder}（CPU 软编，耗时明显更长）");
+            finalEncoder = cpuEncoder;
+            tried.Add(cpuEncoder);
+            var (cpuOk, cpuDetail, _) = await TryPreflightOnceAsync(ffmpeg, cpuEncoder, quality, bitrateKbps,
+                width, height, nominalFps, ct).ConfigureAwait(false);
+            if (cpuOk)
+            {
+                AppLogger.Info(AlhPro.Core.VideoEncodeGuard.DescribePreflightPassed(cpuEncoder, width, height, nominalFps));
+                LastVideoEncoderInfo = $"{cpuEncoder} (CPU 软编，硬件编码预检全败后按用户设置回退)";
+                return cpuEncoder;
+            }
+            lastDetail = cpuDetail;
+            allDetails.Add(cpuDetail);
+            AppLogger.Warn($"⚠ 已开启「允许 CPU 软编」，但 CPU 软编({cpuEncoder})预检也失败:{OneLineHead(cpuDetail)}");
+        }
         // 【2026-11-09】真因判定:输出超 H.264 上限 + 本机**没有实测可用的 HEVC** ⇒ 这个尺寸就是编不出来
         // (实录那趟:试过 hevc_nvenc 失败、h264_amf 因尺寸必失败;文案必须直说尺寸到顶,而不是"编码器坏了")
         bool h264LimitHit = AlhPro.Core.VideoEncodeGuard.ExceedsH264Limit(width, height)
-            && !HwEncoderSnapshot().Any(e => e.StartsWith("hevc", StringComparison.OrdinalIgnoreCase));
+            && !HwEncoderSnapshot().Any(e => e.StartsWith("hevc", StringComparison.OrdinalIgnoreCase))
+            && !AlhPro.Core.CpuFallbackPolicy.IsCpuEncoder(finalEncoder);
         if (h264LimitHit)
             AppLogger.Warn($"⚠ 输出 {width}×{height} 超过 H.264 上限 "
                 + $"{AlhPro.Core.VideoEncodeGuard.H264MaxDimension},且本机没有可用的 HEVC 硬编:"
@@ -635,8 +686,10 @@ public static partial class VideoService
             AppLogger.Warn("⚠ 编码预检全败:ffmpeg 说本机 NVIDIA 驱动太旧(打不开新版 NVENC 接口)"
                 + " —— 显卡没坏,更新驱动即可;这是用户唯一能自己解决的那一类。");
         throw new InvalidOperationException(AlhPro.Core.VideoEncodeGuard.DescribePreflightFailure(
-            intendedEncoder, width, height, nominalFps, lastDetail, string.Join(" / ", tried), h264LimitHit,
-            nvencDriverTooOld));
+            finalEncoder, width, height, nominalFps, lastDetail, string.Join(" / ", tried), h264LimitHit,
+            cpuFallbackEnabled: AlhPro.Core.CpuFallbackPolicy.AllowsCpuFallback()
+                || AlhPro.Core.CpuFallbackPolicy.IsCpuEncoder(finalEncoder),
+            nvencDriverTooOld: nvencDriverTooOld));
     }
 
     /// <summary>预检只编 1 帧:命令由 <see cref="AlhPro.Core.VideoEncodeGuard.BuildPreflightCommand"/> 生成
@@ -679,7 +732,7 @@ public static partial class VideoService
     private static string OneLineHead(string? text)
         => string.IsNullOrWhiteSpace(text)
             ? "(未给出原因)"
-            : AlhPro.Core.VideoEncodeGuard.HeadOf(text, 3, 300).Replace("\r", "").Replace("\n", " / ");
+            : AlhPro.Core.VideoEncodeGuard.ExtractErrorSummary(text, 3, 300);
 
     /// <summary>硬件编码是否因【显卡驱动过旧】而不可用(ffmpeg 的 nvenc 需较新版 NVIDIA 驱动 ≥610.00 / nvenc API 13.1;
     /// 用户驱动旧则报 "Driver does not support the required nvenc API version" / "minimum required Nvidia driver ... 610.00")。
@@ -704,7 +757,7 @@ public static partial class VideoService
         string h264Vendor = "", hevcVendor = "";
         if (gpuId >= 0 && name.Length > 0)
         {
-            bool nv = name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase);
+            bool nv = AlhPro.Core.GpuName.IsNvidia(name);
             bool amd = name.Contains("AMD", StringComparison.OrdinalIgnoreCase) || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase);
             bool intel = name.Contains("Intel", StringComparison.OrdinalIgnoreCase);
             if (nv) { h264Vendor = "h264_nvenc"; hevcVendor = "hevc_nvenc"; }
@@ -721,7 +774,7 @@ public static partial class VideoService
                 else if (WorkingHwEncoders.Any(e => e.StartsWith("hevc", StringComparison.OrdinalIgnoreCase) && e != "hevc_qsv"))
                     chosen = WorkingHwEncoders.First(e => e.StartsWith("hevc", StringComparison.OrdinalIgnoreCase) && e != "hevc_qsv");
                 else if (WorkingHwEncoders.Contains("hevc_qsv")) chosen = "hevc_qsv";
-                else chosen = "libx265";
+                else chosen = AlhPro.Core.CpuFallbackPolicy.SelectCpuEncoder("hevc", codecPref, outWidth, outHeight);
             }
             // H.264:优先厂商匹配硬编;但 qsv(Intel 集显)在双卡机上易输出无效文件(用户① RTX2070+核显实测黑屏),
             // 故 qsv 不作为首选,仅当无任何其它可用硬编时才兜底(避免"匹配到 Intel → 选 QSV → 合成黑屏")。
@@ -729,7 +782,7 @@ public static partial class VideoService
             else if (WorkingHwEncoders.Any(e => e.StartsWith("h264", StringComparison.OrdinalIgnoreCase) && e != "h264_qsv"))
                 chosen = WorkingHwEncoders.First(e => e.StartsWith("h264", StringComparison.OrdinalIgnoreCase) && e != "h264_qsv");
             else if (WorkingHwEncoders.Contains("h264_qsv")) chosen = "h264_qsv";
-            else chosen = "libx264";
+            else chosen = AlhPro.Core.CpuFallbackPolicy.SelectCpuEncoder("h264", codecPref, outWidth, outHeight);
 
             // 【2026-09-29 · 按尺寸选编码器(用户诊断包)】计划输出任一边 > H.264 上限(4096)时,上面任何 H.264 结论都
             // **物理上编不了**(实测 h264_amf 在 5760×4320 直接 Invalid argument;同一台机器 2880×2160 完全正常)

@@ -50,7 +50,7 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
    许可: Apache License 2.0
    版权: Xuebin Qin 等(2021)
 
-6. BiRefNet(抠图模型,完整版/精简版)
+6. BiRefNet(抠图模型: birefnet / birefnet-lite 随免费完整包分发)
    项目: https://github.com/ZhengPeng7/BiRefNet
    许可: MIT License
    版权: Zheng Peng 等(2024)
@@ -113,7 +113,9 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
 
 12. HT-Demucs(音乐源分离:人声/伴奏/其他)
     算法项目: https://github.com/adefossez/demucs
-    模型: htdemucs.onnx / htdemucs_ft_vocals.onnx(人声微调版,官方 fine-tune)
+    模型: htdemucs_ft_vocals.onnx(人声微调版,官方 fine-tune;随免费完整包分发)
+          htdemucs.onnx(上游标准版回退权重;v1.5.0 起不随免费完整包分发,归档于
+          D:\deep\_alhpro_retired_engines_v150\engines\demucs\htdemucs.onnx;许可/版权致谢保留)
     ONNX 导出: https://github.com/StemSplitio/htdemucs-onnx
     许可: MIT License(Demucs 算法/模型;ONNX 导出项目 MIT)
     版权: adefossez / Meta AI(2022)/(StemSplitio 2024)
@@ -122,7 +124,9 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
 13. LavaSR(音频真超分辨率:低采样率源 → 48kHz)
     项目: LavaSR(Sharma 等,Interspeech 2026;
           https://github.com/ysharma3501/LavaSR )
-    模型: backbone.onnx / spec_head.onnx / denoiser_core.onnx(可选)
+    模型: backbone.onnx / spec_head.onnx(随免费完整包分发)
+          denoiser_core.onnx(上游可选权重;v1.5.0 起不随免费完整包分发,归档于
+          D:\deep\_alhpro_retired_engines_v150\engines\lavasr\denoiser_core.onnx;许可/版权致谢保留)
     许可: Apache License 2.0(核心)/ MIT License(部分扩展)
     版权: Kunal Sharma 等(2026)
     说明: 本软件中 LavaSR 的 DSP 管线(STFT/mel/ISTFT/
@@ -230,9 +234,12 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
 【模型权重来源与版权明细】
 
 A. 图片超分模型
-  - models-cunet 系 / models-upconv_7_* 系(ncnn .bin/.param)
+  - models-cunet 系(ncnn .bin/.param;随包,用于降噪/Vulkan 探测)
     算法: waifu2x(nagadomi,MIT)官网 https://github.com/nagadomi/waifu2x
     引擎内置模型: 随 waifu2x-ncnn-vulkan 官方发行版,版权 nihui / nagadomi
+  - models-upconv_7_anime_style_art_rgb / models-upconv_7_photo(ncnn .bin/.param;上游可选)
+    v1.5.0 起不随免费完整包分发(归档于 D:\deep\_alhpro_retired_engines_v150\engines\waifu2x\...),
+    许可与版权致谢保留: waifu2x(nagadomi,MIT)/ nihui / nagadomi
   - realesrgan-x4plus / realesr-animevideov3 系(.bin/.param)
     算法: Real-ESRGAN(xinntao,BSD 3-Clause)https://github.com/xinntao/Real-ESRGAN
     引擎内置模型: 随 realesrgan-ncnn-vulkan 官方发行版,版权 xinntao
@@ -265,14 +272,18 @@ B. 视频补帧模型(随包的实际只有下面 3 支 —— 与 engines\rife 
 
 C. AI 抠图模型(ONNX)
   - u2net.onnx / u2netp.onnx → U²-Net(Xuebin Qin 等,Apache 2.0)https://github.com/xuebinqin/U-2-Net
-  - isnet-anime.onnx / isnet-general-use.onnx → ISNet/DIS(Xuebin Qin 等,Apache 2.0)https://github.com/xuebinqin/DIS
+  - isnet-general-use.onnx → ISNet/DIS(Xuebin Qin 等,Apache 2.0)https://github.com/xuebinqin/DIS
+    (isnet-anime.onnx 已于 2026-09-27 删除,不随包)
   - birefnet.onnx / birefnet-lite.onnx → BiRefNet(Zheng Peng 等,MIT)https://github.com/ZhengPeng7/BiRefNet
     均通过 rembg(danielgatis,MIT)封装/导出,权重版权归各自上游作者。
+  - u2net_human_seg.onnx(上游 U²-Net 人像变体,Apache 2.0)v1.5.0 起不随免费完整包分发,
+    归档于 D:\deep\_alhpro_retired_engines_v150\engines\rembg\models\u2net_human_seg.onnx;
+    免费版抠图页「U²-Net 人像」仅为专业版入口占位、不加载任何权重;许可/版权致谢保留。
 
 D. 音频 AI 模型(ONNX)
-  - htdemucs.onnx / htdemucs_ft_vocals.onnx → HT-Demucs(adefossez / Meta AI,MIT)
+  - htdemucs_ft_vocals.onnx(htdemucs.onnx 已归档不随包)→ HT-Demucs(adefossez / Meta AI,MIT)
     ONNX 导出 StemSplitio/htdemucs-onnx(MIT)
-  - backbone.onnx / spec_head.onnx / denoiser_core.onnx → LavaSR(Kunal Sharma 等,Apache 2.0)
+  - backbone.onnx / spec_head.onnx(denoiser_core.onnx 已归档不随包)→ LavaSR(Kunal Sharma 等,Apache 2.0)
 
 -------------------------------------------------
 附:各开源许可协议全文

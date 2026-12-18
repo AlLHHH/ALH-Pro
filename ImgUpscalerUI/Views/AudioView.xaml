@@ -9,126 +9,128 @@
 
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="300"/>
+            <!-- 参数面板：与专业版及其余三页统一 322 宽 -->
+            <ColumnDefinition Width="322"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- 左侧:参数面板 -->
-        <Border Grid.Column="0" Background="{StaticResource AppPanelBrush}"
-                BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                CornerRadius="12" Margin="0,0,10,10">
+        <!-- 左侧：参数面板（通顶通底，去外边距与圆角卡片，仅右侧 1px 分割线） -->
+        <Grid Grid.Column="0" Background="{StaticResource AppPanelBrush}"
+              BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,1,0"
+              CornerRadius="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
             <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <StackPanel Padding="14,16" Spacing="14">
+                <StackPanel Padding="14,16,14,12" Spacing="8">
 
                     <TextBlock Text="输入" Style="{StaticResource SectionTitle}"/>
-                    <Button x:Name="PickAudioBtn" Content="选择音频文件(可多选)..." Click="PickAudioBtn_Click"
-                            HorizontalAlignment="Stretch"/>
+                    <Button x:Name="PickAudioBtn" Content="添加音频或视频…" Click="PickAudioBtn_Click"
+                            HorizontalAlignment="Stretch"
+                            ToolTipService.ToolTip="可多选，导入视频时自动提取音轨，保留原文件"/>
                     <TextBlock x:Name="AudioInfo" Text="未选择音频"
                                Style="{StaticResource HintText}" TextTrimming="CharacterEllipsis"/>
 
-                    <!-- AI 音乐超分:专业版专属入口(置灰展示,点击引导前往官网) -->
-                    <Grid Margin="0,4,0,0">
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
-                            <CheckBox x:Name="MusicSrProCheck" Content="AI 音乐超分" IsChecked="False" IsEnabled="False" Opacity="0.62"/>
-                            <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                            </Border>
-                        </StackPanel>
-                        <Border x:Name="MusicSrProOverlay" Background="Transparent"
-                                PointerPressed="MusicSrProOverlay_PointerPressed"
-                                ToolTipService.ToolTip="AI 音乐超分为 ALH Pro 专业版专属功能，点击前往官网了解专业版"/>
-                    </Grid>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
-
-                    <!-- 板块1:采样率修复(AI 升采样率,效果;与其他板块可同时勾选,作用到最终输出) -->
-                    <TextBlock Text="采样率修复" Style="{StaticResource SectionTitle}"/>
-                    <CheckBox x:Name="SrsCheck"
-                              Content="AI 升采样率(低采样率源 → 48kHz)"
-                              IsChecked="False"
-                              ToolTipService.ToolTip="电话/老录音等低采样率音频(8k/16k/22k/32k):AI 补出缺失高频并升级到 48kHz,听得见的变清晰;44.1k 音乐已全频带,会自动跳过(不提示)"
+                    <CheckBox x:Name="SrsCheck" Content="AI 升采样率至 48 kHz" IsChecked="False"
+                              ToolTipService.ToolTip="适合电话录音、老磁带等低采样率音频，可与增强、分离一起使用"
+                              AutomationProperties.HelpText="44.1 kHz 及以上素材会自动跳过"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
                     <TextBlock x:Name="SrsHint" Style="{StaticResource HintText}" TextWrapping="Wrap"
-                               FontSize="11" Opacity="0.6"/>
+                               Text="适用于低采样率录音，44.1 kHz 及以上自动跳过。"/>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
-                    <!-- 板块2:增强(音质增强,效果;与升采样率/分离可同时勾选,作用到最终输出) -->
-                    <TextBlock Text="增强" Style="{StaticResource SectionTitle}"/>
-                    <RadioButtons x:Name="SrRadios" SelectedIndex="0" ToolTipService.ToolTip="AI 分轨后分别优化人声/伴奏再重新混音:咬字更清晰、伴奏更有层次(优先显卡加速,无显卡时 CPU 较慢,约 1.5 分钟/分钟音频)"
+                    <TextBlock Text="音质增强" Style="{StaticResource SectionTitle}"/>
+                    <RadioButtons x:Name="SrRadios" SelectedIndex="0" MaxColumns="4"
+                                  ToolTipService.ToolTip="分别优化人声和伴奏。开启 AI 分离时，增强会直接应用到导出的音轨。"
+                                  AutomationProperties.Name="增强档位"
+                                  AutomationProperties.HelpText="让人声更清楚、伴奏更有层次，处理时间比普通降噪长"
                                   SelectionChanged="Options_Changed">
                         <RadioButton Content="关"/>
-                        <RadioButton Content="柔和(推荐)"/>
+                        <RadioButton Content="柔和"/>
                         <RadioButton Content="标准"/>
                         <RadioButton Content="强力"/>
                     </RadioButtons>
-                    <TextBlock Text="效果:勾选后作用到最终输出(不单独出文件);不勾「AI分离」时才单独输出一个「_增强」文件"
-                               Style="{StaticResource HintText}" TextWrapping="Wrap" FontSize="11" Opacity="0.6"/>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
-
-                    <!-- 板块3:AI 分离(神经网络):拆人声/伴奏;勾选自定义组合时 支持多轨同时输出+各自调音量 -->
-                    <TextBlock Text="AI 分离(人声 / 伴奏)" Style="{StaticResource SectionTitle}"/>
-                    <RadioButtons x:Name="DemucsRadios" SelectedIndex="0" ToolTipService.ToolTip="神经网络分离(Demucs):提取人声/去人声(伴奏)/分离导出两文件——需分轨时用(优先显卡加速,无显卡时 CPU 较慢,一首歌约几至十几分钟)"
+                    <TextBlock Text="AI 分离" Style="{StaticResource SectionTitle}" Margin="0,4,0,0"/>
+                    <RadioButtons x:Name="DemucsRadios" SelectedIndex="0" MaxColumns="2"
+                                  ToolTipService.ToolTip="可单独导出人声、伴奏，分别保存为两个文件，或按各轨音量混为一个文件"
+                                  AutomationProperties.Name="人声分离方式"
+                                  AutomationProperties.HelpText="分离音轨会增加处理时间"
                                   SelectionChanged="Options_Changed">
                         <RadioButton Content="关"/>
                         <RadioButton Content="提取人声"/>
-                        <RadioButton Content="去人声(卡拉OK伴奏)"/>
-                        <RadioButton Content="分离(导出人声+伴奏两个文件)"/>
-                        <RadioButton Content="自定义组合(选轨道+调音量)"/>
+                        <RadioButton Content="提取伴奏"/>
+                        <RadioButton Content="分别导出" ToolTipService.ToolTip="人声和伴奏各导出一个文件"/>
+                        <RadioButton Content="自定义组合"/>
                     </RadioButtons>
 
-                    <!-- 自定义组合:勾选要输出的轨(可多选=同时输出)+ 每轨音量(0~200%)+ 输出方式 -->
+                    <!-- 自定义组合将选中的音轨按各自音量混成一个文件。 -->
                     <StackPanel x:Name="CustomMixPanel" Visibility="Collapsed" Margin="24,2,0,8" Spacing="2">
                         <!-- 人声 -->
                         <CheckBox x:Name="CmVocals" Content="人声" Checked="Options_Changed" Unchecked="Options_Changed"
-                                  ToolTipService.ToolTip="歌手的嗓音"/>
+                                  ToolTipService.ToolTip="歌手的演唱声部;勾选后按右边音量混进最终文件"/>
                         <Grid ColumnSpacing="6" Margin="22,0,0,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <Slider x:Name="CmVolV" Grid.Column="0" Minimum="0" Maximum="200" Value="100"
-                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"/>
+                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"
+                                    AutomationProperties.Name="人声音量"
+                                    AutomationProperties.HelpText="人声在混合文件里的音量:100% 为原音量,0% 静音,200% 为两倍"
+                                    ToolTipService.ToolTip="人声在最终混合文件里的音量:100%=原音量,0%=静音,200%=两倍;只影响这次输出的文件"/>
                             <TextBlock x:Name="CmVolVText" Grid.Column="1" Text="100%" FontSize="10" Opacity="0.7"
                                        Width="34" TextAlignment="Right" VerticalAlignment="Center"/>
                         </Grid>
                         <!-- 伴奏 -->
-                        <CheckBox x:Name="CmAcc" Content="伴奏(含鼓/贝斯等全部乐器)" Checked="Options_Changed" Unchecked="Options_Changed"
-                                  ToolTipService.ToolTip="原曲去掉人声 = 全部乐器(鼓/贝斯/吉他/键盘都在里面)"/>
+                        <CheckBox x:Name="CmAcc" Content="伴奏" Checked="Options_Changed" Unchecked="Options_Changed"
+                                  ToolTipService.ToolTip="原曲去掉人声后的全部乐器(鼓/贝斯/吉他/键盘都在里面);再单独勾「其他」细分轨会重复叠加"/>
                         <Grid ColumnSpacing="6" Margin="22,0,0,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <Slider x:Name="CmVolA" Grid.Column="0" Minimum="0" Maximum="200" Value="100"
-                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"/>
+                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"
+                                    AutomationProperties.Name="伴奏音量"
+                                    AutomationProperties.HelpText="伴奏在混合文件里的音量:100% 为原音量,0% 静音,200% 为两倍"
+                                    ToolTipService.ToolTip="伴奏在最终混合文件里的音量:100%=原音量,0%=静音,200%=两倍;只影响这次输出的文件"/>
                             <TextBlock x:Name="CmVolAText" Grid.Column="1" Text="100%" FontSize="10" Opacity="0.7"
                                        Width="34" TextAlignment="Right" VerticalAlignment="Center"/>
                         </Grid>
                         <!-- 其他1 -->
-                        <CheckBox x:Name="CmOther1" Content="其他 1(细分)" Checked="Options_Changed" Unchecked="Options_Changed"
-                                  ToolTipService.ToolTip="从伴奏里再拆出来的一堆(官方标注=鼓/贝斯之一,实听未确认具体对应);单独勾=单独提取,和伴奏同勾会重复叠加"/>
+                        <CheckBox x:Name="CmOther1" Content="其他 1" Checked="Options_Changed" Unchecked="Options_Changed"
+                                  ToolTipService.ToolTip="从伴奏里进一步细分出的乐器轨;单独勾=单独提取,和伴奏同时勾会重复叠加"/>
                         <Grid ColumnSpacing="6" Margin="22,0,0,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <Slider x:Name="CmVolO1" Grid.Column="0" Minimum="0" Maximum="200" Value="100"
-                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"/>
+                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"
+                                    AutomationProperties.Name="其他 1 音量"
+                                    AutomationProperties.HelpText="其他 1 这条细分轨在混合文件里的音量:100% 为原音量"
+                                    ToolTipService.ToolTip="其他 1 在最终混合文件里的音量:100%=原音量,0%=静音,200%=两倍;只影响这次输出的文件"/>
                             <TextBlock x:Name="CmVolO1Text" Grid.Column="1" Text="100%" FontSize="10" Opacity="0.7"
                                        Width="34" TextAlignment="Right" VerticalAlignment="Center"/>
                         </Grid>
                         <!-- 其他2 -->
-                        <CheckBox x:Name="CmOther2" Content="其他 2(细分)" Checked="Options_Changed" Unchecked="Options_Changed"
-                                  ToolTipService.ToolTip="同上(另一堆细分);单独勾=单独提取,和伴奏同勾会重复叠加"/>
+                        <CheckBox x:Name="CmOther2" Content="其他 2" Checked="Options_Changed" Unchecked="Options_Changed"
+                                  ToolTipService.ToolTip="另一条从伴奏细分出的乐器轨;单独勾=单独提取,和伴奏同时勾会重复叠加"/>
                         <Grid ColumnSpacing="6" Margin="22,0,0,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <Slider x:Name="CmVolO2" Grid.Column="0" Minimum="0" Maximum="200" Value="100"
-                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"/>
+                                    StepFrequency="5" VerticalAlignment="Center" ValueChanged="CmVol_ValueChanged"
+                                    AutomationProperties.Name="其他 2 音量"
+                                    AutomationProperties.HelpText="其他 2 这条细分轨在混合文件里的音量:100% 为原音量"
+                                    ToolTipService.ToolTip="其他 2 在最终混合文件里的音量:100%=原音量,0%=静音,200%=两倍;只影响这次输出的文件"/>
                             <TextBlock x:Name="CmVolO2Text" Grid.Column="1" Text="100%" FontSize="10" Opacity="0.7"
                                        Width="34" TextAlignment="Right" VerticalAlignment="Center"/>
                         </Grid>
@@ -137,75 +139,88 @@
                                    FontSize="11" Opacity="0.6"/>
                     </StackPanel>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
-                    <!-- 降噪:独立板块(去噪声/修复,与音色调色不同性质) -->
-                    <TextBlock Text="降噪" Style="{StaticResource SectionTitle}"/>
-                    <RadioButtons x:Name="DenoiseRadios" SelectedIndex="0" ToolTipService.ToolTip="FFT 降噪(afftdn):去底噪/电流声/压缩噪点(仅录音/降噪场景适用;对已混音音乐可能削细节)"
-                                  SelectionChanged="Options_Changed">
-                        <RadioButton Content="关"/>
-                        <RadioButton Content="弱(轻降噪,推荐)"/>
-                        <RadioButton Content="中"/>
-                        <RadioButton Content="强(重降噪,可能有损失)"/>
-                    </RadioButtons>
+                    <!-- 折叠区：高级处理（降噪 / 音色调整，默认收起不占屏；纯视觉折叠，原控件名/事件/默认值不变） -->
+                    <Button x:Name="AudioAdvToggleBtn" Content="高级处理 ▾" HorizontalAlignment="Stretch" MinHeight="28"
+                            Click="AudioAdvToggleBtn_Click"
+                            ToolTipService.ToolTip="展开或收起降噪与音色调整：响度归一、低切、清晰增强"/>
+                    <StackPanel x:Name="AudioAdvPanel" Visibility="Collapsed" Spacing="10" Margin="0,2,0,0">
+                        <TextBlock Text="降噪" Style="{StaticResource SectionTitle}"/>
+                        <RadioButtons x:Name="DenoiseRadios" SelectedIndex="0" MaxColumns="4" ToolTipService.ToolTip="降低底噪、电流声和压缩产生的沙沙声:适合录音、语音和现场素材;已混音的音乐开太强可能损失细节"
+                                      AutomationProperties.Name="降噪强度"
+                                      AutomationProperties.HelpText="底噪明显时开,弱档最稳妥;音乐素材开强档可能削掉细节"
+                                      SelectionChanged="Options_Changed">
+                            <RadioButton Content="关"/>
+                            <RadioButton Content="弱"/>
+                            <RadioButton Content="中"/>
+                            <RadioButton Content="强"/>
+                        </RadioButtons>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                        <TextBlock Text="音色调整" Style="{StaticResource SectionTitle}"/>
+                        <CheckBox x:Name="LoudnessCheck" Content="响度归一" ToolTipService.ToolTip="把忽大忽小的音量统一到相近水平,适合多首音频连续播放;本身已经很响的素材会自动跳过,避免压坏动态"
+                                  AutomationProperties.HelpText="多首音量不一时开;本身已经很响的素材会自动跳过"
+                                  Checked="Options_Changed" Unchecked="Options_Changed"/>
 
-                    <!-- 音色调整:独立板块(美化,与去噪声不同) -->
-                    <TextBlock Text="音色调整" Style="{StaticResource SectionTitle}"/>
-                    <CheckBox x:Name="LoudnessCheck" Content="响度归一(音量统一)" ToolTipService.ToolTip="EBU R128 响度标准化:音量忽大忽小统一,听感更稳"
-                              Checked="Options_Changed" Unchecked="Options_Changed"/>
+                        <CheckBox x:Name="LowcutCheck" Content="低切" ToolTipService.ToolTip="切掉 40Hz 以下的低频轰鸣和隆隆声,人声更干净;本身低频就少的素材可以不开"
+                                  AutomationProperties.HelpText="有低频轰鸣或桌面震动噪声时开;低频本来就少的素材不用开"
+                                  Checked="Options_Changed" Unchecked="Options_Changed"/>
 
-                    <CheckBox x:Name="LowcutCheck" Content="低切(去低频隆隆声)" ToolTipService.ToolTip="40Hz 高通:去掉低频轰鸣/底噪,人声/音乐更干净"
-                              Checked="Options_Changed" Unchecked="Options_Changed"/>
+                        <CheckBox x:Name="EqCheck" Content="清晰增强" ToolTipService.ToolTip="在 3.5kHz 附近做轻微提升,让说话和乐器更明亮清晰;本身偏亮、齿音重的素材慎用"
+                                  AutomationProperties.HelpText="人声发闷时开;齿音重或本身偏亮的素材慎用"
+                                  Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    </StackPanel>
 
-                    <CheckBox x:Name="EqCheck" Content="清晰增强(高频微调)" ToolTipService.ToolTip="3.5kHz 柔和提升 2dB:话语/乐器更明亮清晰"
-                              Checked="Options_Changed" Unchecked="Options_Changed"/>
-
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
                     <TextBlock Text="输出格式" Style="{StaticResource SectionTitle}"/>
-                    <RadioButtons x:Name="FmtRadios" SelectedIndex="0" ToolTipService.ToolTip="WAV/FLAC 无损;MP3 有损(文件小)"
+                    <RadioButtons x:Name="FmtRadios" SelectedIndex="0" MaxColumns="3" HorizontalAlignment="Left"
+                                  ToolTipService.ToolTip="MP3：320kbps，文件小、兼容性最好；WAV/FLAC：无损，文件更大"
+                                  AutomationProperties.Name="输出格式"
+                                  AutomationProperties.HelpText="要兼容和体积选 MP3;要无损或继续剪辑选 WAV/FLAC"
                                   SelectionChanged="Options_Changed">
-                        <RadioButton Content="MP3 (推荐,兼容)"/>
-                        <RadioButton Content="WAV (无损)"/>
-                        <RadioButton Content="FLAC (无损)"/>
+                        <RadioButton Content="MP3"/>
+                        <RadioButton Content="WAV"/>
+                        <RadioButton Content="FLAC"/>
                     </RadioButtons>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
-
-                    <!-- 参数管理:重置所有参数 / 记住上次(与视频/图片页同布局) -->
-                    <TextBlock Text="参数管理" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Text="输出目录" Style="{StaticResource SectionTitle}"/>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="ResetAllAudioBtn" Grid.Column="0" Content="重置所有参数"
-                                ToolTipService.ToolTip="恢复全部默认参数(采样率/增强/AI分离/降噪/音色/输出格式)"
+                        <TextBox x:Name="AudioOutDirBox" PlaceholderText="留空则与源文件同目录"
+                                 IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                                 TextChanged="AudioOutDirBox_TextChanged"
+                                 AutomationProperties.Name="音频输出目录"
+                                 AutomationProperties.HelpText="输入或选择文件夹。清空后保存在各自的源音频或视频旁。"
+                                 ToolTipService.ToolTip="可粘贴文件夹路径，留空则与源音频或视频同目录"/>
+                        <Button x:Name="PickAudioOutDirBtn" Grid.Column="1" Content="浏览…"
+                                Click="PickAudioOutDir_Click" VerticalAlignment="Stretch"
+                                AutomationProperties.Name="选择音频输出目录"
+                                ToolTipService.ToolTip="选择输出文件夹"/>
+                    </Grid>
+
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,4"/>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="ResetAllAudioBtn" Content="重置所有参数"
+                                ToolTipService.ToolTip="恢复默认音频参数、输出格式和目录"
                                 HorizontalAlignment="Stretch" Click="ResetAllAudioBtn_Click"/>
                         <CheckBox x:Name="RememberAudioCheck" Grid.Column="1" Content="记住上次" IsChecked="True"
-                                  ToolTipService.ToolTip="记住处理参数,下次启动自动恢复"
+                                  ToolTipService.ToolTip="下次启动时恢复处理参数和输出目录"
                                   VerticalAlignment="Center"
                                   Checked="RememberAudio_Changed" Unchecked="RememberAudio_Changed"/>
                     </Grid>
 
-                    <TextBlock Text="控制" Style="{StaticResource SectionTitle}"/>
-                    <Button x:Name="RunBtn" Content="开始处理" HorizontalAlignment="Stretch"
-                            Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="RunBtn_Click"/>
-                    <!-- 【2026-09-16 用户反馈】「强制结束」在其它页面都是红色危险按钮
-                         (视频页 / 抠图页 / 图片页都用 Background="#E5484D" Foreground="White"),
-                         只有音频页漏了这一行 —— 于是它看起来像个普通灰按钮,不像"能停任务"的那个。 -->
-                    <Button x:Name="CancelBtn" Content="强制结束" HorizontalAlignment="Stretch"
-                            Background="#E5484D" Foreground="White"
-                            IsEnabled="False" Click="CancelBtn_Click"/>
-                    <ProgressBar x:Name="AudioProgress" Minimum="0" Maximum="100" Value="0"/>
-                    <TextBlock x:Name="AudioStatus" Text="" Style="{StaticResource HintText}" TextWrapping="Wrap"/>
-
-                    <!-- 日志(左下,仿视频页) -->
-                    <Border Background="{StaticResource AppBgBrush}"
-                            BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="8,6">
+                    <!-- 日志(仅后台文件记录，界面隐藏；保留控件名兼容既有代码) -->
+                    <Border Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                            BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
+                            CornerRadius="5" Padding="8,6">
                         <!-- 滚动条常驻:与视频页同一处修复(见 VideoView.xaml 的说明)。
                              Auto + 自动折行 + StackPanel 会成"滚动条出现↔换行变高"的布局循环(LayoutCycleException),
                              常驻滚动条让内容宽度恒定,环路断掉。 -->
@@ -219,10 +234,30 @@
 
                 </StackPanel>
             </ScrollViewer>
-        </Border>
 
-        <!-- 右侧:工具 + 列表 + 预览(带裁剪) -->
-        <Grid Grid.Column="1">
+            <!-- 展开分轨或高级选项时，开始、停止和进度仍然可见。 -->
+            <StackPanel Grid.Row="1" Spacing="6" Padding="14,12"
+                        BorderThickness="0,1,0,0" BorderBrush="{StaticResource AppDividerBrush}">
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="RunBtn" Content="开始处理" HorizontalAlignment="Stretch" MinHeight="40"
+                            Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="RunBtn_Click"
+                            ToolTipService.ToolTip="按当前参数处理列表中的全部音频"/>
+                    <Button x:Name="CancelBtn" Grid.Column="1" Content="强制结束" MinHeight="40"
+                            Background="#E5484D" Foreground="White" IsEnabled="False"
+                            Click="CancelBtn_Click" ToolTipService.ToolTip="停止当前批次"/>
+                </Grid>
+                <ProgressBar x:Name="AudioProgress" Minimum="0" Maximum="100" Value="0"/>
+                <TextBlock x:Name="AudioStatus" Text="" Style="{StaticResource HintText}" TextWrapping="Wrap"
+                           MaxLines="2" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- 右侧：工具栏 + 列表 + 预览(带裁剪) -->
+        <Grid Grid.Column="1" Padding="14,12,14,12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
@@ -237,17 +272,21 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <Button x:Name="AddAudioBtn" Content="添加音频" FontSize="12"
-                        Padding="10,5" Click="PickAudioBtn_Click"/>
-                <Button x:Name="RemoveAudioBtn" Grid.Column="1" Content="删除选中" FontSize="12"
-                        Padding="10,5" IsEnabled="False" Click="RemoveAudio_Click"/>
-                <Button x:Name="ClearAudioBtn" Grid.Column="2" Content="清空" FontSize="12"
-                        Padding="10,5" IsEnabled="False" Click="ClearAudio_Click"/>
-                <Button x:Name="ClearDoneAudioBtn" Grid.Column="3" Content="清除已完成" FontSize="12"
+                <Button x:Name="AddAudioBtn" Content="添加音频" FontSize="12" MinHeight="28"
+                        Padding="10,5" Click="PickAudioBtn_Click"
+                        ToolTipService.ToolTip="添加音频文件(可多选);也可以把音频或视频直接拖进右侧列表"/>
+                <Button x:Name="RemoveAudioBtn" Grid.Column="1" Content="删除选中" FontSize="12" MinHeight="28"
+                        Padding="10,5" IsEnabled="False" Click="RemoveAudio_Click"
+                        ToolTipService.ToolTip="从列表移除选中的音频,不会删除原文件"/>
+                <Button x:Name="ClearAudioBtn" Grid.Column="2" Content="清空" FontSize="12" MinHeight="28"
+                        Padding="10,5" IsEnabled="False" Click="ClearAudio_Click"
+                        ToolTipService.ToolTip="清空整个列表,不会删除原文件"/>
+                <Button x:Name="ClearDoneAudioBtn" Grid.Column="3" Content="清除已完成" FontSize="12" MinHeight="28"
                         Padding="10,5" IsEnabled="False" Click="ClearDoneAudio_Click"
-                        ToolTipService.ToolTip="清除所有已完成的项目"/>
+                        ToolTipService.ToolTip="把已完成的项目从列表移除,不会删除输出文件"/>
                 <TextBlock Grid.Column="4" Text="双击预览 · 拖动波形两端裁剪" FontSize="11"
-                           Opacity="0.5" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                           Opacity="0.5" VerticalAlignment="Center" HorizontalAlignment="Right"
+                           ToolTipService.ToolTip="双击列表项打开波形预览;在波形上拖动左右两个蓝色把手可裁掉首尾"/>
             </Grid>
 
             <!-- 列表(支持框选多选 + Delete 删除) -->
@@ -258,14 +297,15 @@
                   PointerReleased="AudioListHost_PointerReleased"
                   PointerCaptureLost="AudioListHost_PointerCaptureLost">
                 <ListView x:Name="AudioList" SelectionMode="Multiple"
-                          Background="{StaticResource AppPanelBrush}"
-                          BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                          CornerRadius="12" Padding="8" Margin="0,0,0,10"
+                          Background="Transparent"
+                          BorderThickness="0"
+                          CornerRadius="0" Padding="4" Margin="0"
                           AllowDrop="True" DragOver="DropAudio_DragOver" Drop="DropAudio_Drop"
                           SelectionChanged="AudioList_SelectionChanged"
                           DoubleTapped="AudioList_DoubleTapped"
                           KeyDown="AudioList_KeyDown"
-                          ToolTipService.ToolTip="">   <!-- 显式空提示:覆盖 WinUI 对空列表悬停的默认"删除"伪影提示 -->
+                          AutomationProperties.HelpText="可把音频或视频文件拖进列表;双击项目打开预览,拖动波形两端把手裁剪"
+                          ToolTipService.ToolTip="拖入音频或视频。双击文件可预览并裁剪。">
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Grid>
@@ -274,16 +314,24 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
+                <!-- 空状态提示(纯视觉;列表空时显示、有条目时隐藏,不拦截拖放) -->
+                <StackPanel x:Name="AudioDropHint" Visibility="Visible"
+                            VerticalAlignment="Center" HorizontalAlignment="Center"
+                            Spacing="10" IsHitTestVisible="False" Opacity="0.55">
+                    <FontIcon Glyph="&#xE8D6;" FontSize="40"/>
+                    <TextBlock Text="拖入音频或视频文件" FontSize="15" HorizontalAlignment="Center"/>
+                    <TextBlock Text="支持批量添加，视频会自动提取音轨" FontSize="11" Opacity="0.75" HorizontalAlignment="Center"/>
+                </StackPanel>
                 <!-- 框选矩形(橡皮筋) -->
                 <Canvas IsHitTestVisible="False">
-                    <Rectangle x:Name="RbRectA" Stroke="#4C8DFF" StrokeThickness="1"
+                    <Rectangle x:Name="RbRectA" Stroke="{StaticResource AppAccentBrush}" StrokeThickness="1"
                                Fill="#404C8DFF" Visibility="Collapsed"/>
                 </Canvas>
                 <!-- 【2026-11-19】视频拖进来要当场提取音轨,大文件要几秒;
                      和视频页同一个口径,只在列表顶上占一行,不弹窗、不挡操作。 -->
                 <Border x:Name="AudioImportBox" Visibility="Collapsed" VerticalAlignment="Top"
                         HorizontalAlignment="Stretch" Margin="2,2,2,12" Padding="8,2"
-                        Background="{StaticResource AppPanel2Brush}" CornerRadius="6"
+                        Background="{StaticResource AppPanel2Brush}" CornerRadius="5"
                         BorderThickness="1" BorderBrush="{StaticResource AppBorderBrush}">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
@@ -299,9 +347,9 @@
             </Grid>
 
             <!-- 预览区:波形 + 播放 + 首尾裁剪(双击列表项才展开) -->
-            <Border Grid.Row="2" Background="{StaticResource AppPanel2Brush}"
+            <Border Grid.Row="2" Background="{StaticResource AppPanelBrush}"
                     BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                    CornerRadius="8" Padding="12,10" Margin="0,0,0,8"
+                    CornerRadius="6" Padding="12,10" Margin="0,10,0,0"
                     Visibility="Collapsed" x:Name="PreviewPanel">
                 <StackPanel Spacing="8">
                     <Grid ColumnSpacing="12">
@@ -316,13 +364,17 @@
                                    Text=""/>
                         <Button x:Name="PreviewCloseBtn" Grid.Column="2" Content="✕" FontSize="14"
                                 Width="32" Height="30" Padding="0" Background="Transparent" BorderThickness="0"
-                                Click="PreviewCloseBtn_Click" ToolTipService.ToolTip="关闭预览"/>
+                                Click="PreviewCloseBtn_Click" AutomationProperties.Name="关闭预览"
+                                ToolTipService.ToolTip="关闭预览"/>
                     </Grid>
 
                     <!-- 波形图:自绘(峰值条 + 播放进度线 + 裁剪把手) -->
                     <Grid x:Name="WaveHost" Height="72" PointerPressed="WaveHost_PointerPressed"
-                          PointerMoved="WaveHost_PointerMoved" PointerReleased="WaveHost_PointerReleased">
-                        <Border Background="{StaticResource AppBgBrush}" CornerRadius="6"/>
+                          PointerMoved="WaveHost_PointerMoved" PointerReleased="WaveHost_PointerReleased"
+                          AutomationProperties.Name="音频波形"
+                          AutomationProperties.HelpText="点或拖动波形可跳转播放位置;拖动左右两个蓝色把手可裁剪首尾"
+                          ToolTipService.ToolTip="点波形跳转播放位置;拖动两端蓝色把手裁剪首尾">
+                        <Border Background="{StaticResource AppBgBrush}" CornerRadius="5"/>
                         <Canvas x:Name="WaveCanvas" SizeChanged="WaveCanvas_SizeChanged"/>
 
                         <!-- 裁剪区间高亮 -->
@@ -330,16 +382,16 @@
                                    HorizontalAlignment="Left" VerticalAlignment="Stretch"
                                    Visibility="Collapsed"/>
                         <!-- 播放进度线 -->
-                        <Rectangle x:Name="PlayLine" Width="2" Fill="#4C8DFF"
+                        <Rectangle x:Name="PlayLine" Width="2" Fill="{StaticResource AppAccentBrush}"
                                    HorizontalAlignment="Left" VerticalAlignment="Stretch"
                                    Visibility="Collapsed"/>
                         <!-- 裁剪把手:左右各一个(可拖) -->
-                        <Rectangle x:Name="TrimStartThumb" Width="10" Fill="#4C8DFF" RadiusX="3" RadiusY="3"
+                        <Rectangle x:Name="TrimStartThumb" Width="10" Fill="{StaticResource AppAccentBrush}" RadiusX="3" RadiusY="3"
                                    HorizontalAlignment="Left" VerticalAlignment="Stretch"
                                    PointerPressed="TrimThumb_PointerPressed" PointerMoved="TrimThumb_PointerMoved"
                                    PointerReleased="TrimThumb_PointerReleased"
                                    Visibility="Collapsed"/>
-                        <Rectangle x:Name="TrimEndThumb" Width="10" Fill="#4C8DFF" RadiusX="3" RadiusY="3"
+                        <Rectangle x:Name="TrimEndThumb" Width="10" Fill="{StaticResource AppAccentBrush}" RadiusX="3" RadiusY="3"
                                    HorizontalAlignment="Left" VerticalAlignment="Stretch"
                                    PointerPressed="TrimThumb_PointerPressed" PointerMoved="TrimThumb_PointerMoved"
                                    PointerReleased="TrimThumb_PointerReleased"
@@ -358,17 +410,23 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Button x:Name="PlayBtn" Width="44" Height="36" Padding="0"
-                                Background="{StaticResource AppPanelBrush}" Click="PlayBtn_Click">
+                                Background="{StaticResource AppPanel2Brush}" Click="PlayBtn_Click"
+                                AutomationProperties.Name="播放或暂停"
+                                ToolTipService.ToolTip="播放或暂停预览">
                             <FontIcon x:Name="PlayIcon" Glyph="&#xE768;" FontSize="14"/>
                         </Button>
-                        <Button x:Name="ResetBtn" Grid.Column="1" Content="再听一次" FontSize="11" Padding="10,4"
-                                Click="ResetBtn_Click"/>
+                        <Button x:Name="ResetBtn" Grid.Column="1" Content="再听一次" FontSize="11" Padding="10,4" MinHeight="28"
+                                Click="ResetBtn_Click"
+                                ToolTipService.ToolTip="从 0:00 开始重新播放整段音频"/>
                         <TextBlock x:Name="TimeText" Grid.Column="2" Text="0:00 / 0:00" FontSize="12"
                                    VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <!-- 音量:拖动滑动条调音量(拖到最左=静音) -->
                         <Slider x:Name="VolSlider" Grid.Column="3" Width="130" Minimum="0" Maximum="100"
                                 Value="100" VerticalAlignment="Center" StepFrequency="5"
-                                ValueChanged="VolSlider_ValueChanged"/>
+                                ValueChanged="VolSlider_ValueChanged"
+                                AutomationProperties.Name="预览音量"
+                                AutomationProperties.HelpText="只调预览时的音量,拖到最左为静音,不影响输出文件"
+                                ToolTipService.ToolTip="预览音量:拖到最左为静音;只影响试听,不影响输出文件"/>
                         <TextBlock Grid.Column="5" Text="点波形跳位置" FontSize="11" Opacity="0.5"
                                    VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <TextBlock Grid.Column="6" Text="拖两端裁剪" FontSize="11" Opacity="0.5"

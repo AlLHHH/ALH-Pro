@@ -67,9 +67,9 @@ namespace AlhPro.Tests
         public void The_dialog_defaults_to_cancel_and_passes_the_asker_in()
         {
             var vv = ReadFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
-            Assert.Contains("askBackupEngine: _backupEngineApproved ? null : AskBackupEngineAsync,", vv);   // 界面确实把它接上了
+            Assert.Matches(@"askBackupEngine: _backupEngineApproved \? null :\s*\(title, reason\) => AskBackupEngineAsync\(title, reason, pv\?\.Token \?\? default\)", vv);
 
-            int start = vv.IndexOf("private Task<bool> AskBackupEngineAsync(string what, string reason)", StringComparison.Ordinal);
+            int start = vv.IndexOf("private Task<bool> AskBackupEngineAsync(", StringComparison.Ordinal);
             Assert.True(start > 0, "找不到询问框实现");
             var block = vv.Substring(start, vv.IndexOf("private async Task AskBlackwellOldEngineAsync(", start, StringComparison.Ordinal) - start);
 
@@ -79,6 +79,8 @@ namespace AlhPro.Tests
             Assert.Contains("重启", block);                                       // 先给"怎么回正常路线"
             Assert.Contains("更新显卡驱动", block);
             Assert.Contains("DispatcherQueue.TryEnqueue", block);                 // 后台线程问话必须回 UI 线程
+            Assert.Contains("cancellationToken: previewToken", block);
+            Assert.Contains("tcs.TrySetCanceled(previewToken)", block);
         }
 
         [Fact]

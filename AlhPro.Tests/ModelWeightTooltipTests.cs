@@ -41,9 +41,9 @@ public class ModelWeightTooltipTests
         //   (realesr-animevideov3)本身就是上表第 0 项。
         ("anime4k", "", "@handwritten", "着色器(无权重)"),
         // Real-CUGAN 组合(3 项)
-        ("models-se:-1", "动漫 · models-se -1（中）", "realcugan", "models-se:-1"),
-        ("models-se:0", "动漫 · models-se 0（快）", "realcugan", "models-se:0"),
-        ("models-se:3", "动漫 · models-se 3（慢）", "realcugan", "models-se:3"),
+        ("models-se:-1", "动漫 · Real-CUGAN 保守（中）", "realcugan", "models-se:-1"),
+        ("models-se:0", "动漫 · Real-CUGAN 不降噪（快）", "realcugan", "models-se:0"),
+        ("models-se:3", "动漫 · Real-CUGAN 强降噪（慢）", "realcugan", "models-se:3"),
     };
 
     private static string Expect(string engine, string model)
@@ -86,35 +86,37 @@ public class ModelWeightTooltipTests
         }
     }
 
-    /// <summary>绿字色值唯一、且**只**出现在这些超分模型项上(补帧等其它提示一行都没有)。</summary>
+    /// <summary>超分项和五个专业版补帧项使用同一权重绿色。</summary>
     [Fact]
-    public void The_weight_line_uses_the_project_green_and_only_super_resolution_items_have_one()
+    public void The_weight_line_uses_the_project_green_for_super_resolution_and_pro_interpolation()
     {
         string xaml = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml");
         int green = xaml.Split(Green).Length - 1;
-        Assert.Equal(Items.Length, green);                       // 9 项,一项不多一项不少
+        Assert.Equal(Items.Length + 5, green);
         Assert.Equal(green, xaml.Split("#7BD88F").Length - 1);    // 色值只许这一种写法(没有 #7bd88f / #7BD88F 混写)
         Assert.DoesNotContain("Foreground=\"#7bd88f\"", xaml);
         Assert.DoesNotContain("Foreground=\"#7BD88E\"", xaml);   // 防手误改色值
     }
 
-    /// <summary>补帧(RIFE)模型的提示**不加**权重行 —— 本轮只做超分模型(non-goal)。
-    /// 【怎么钉】那三项没有 Tag,按 Content 定位它们的提示属性,断言里面没有绿字、也没有「权重」二字。</summary>
+    /// <summary>三个免费补帧模型沿用已有的纯文字提示。</summary>
     [Theory]
-    [InlineData("通用画质最新 (RIFE v4.13)")]
-    [InlineData("通用画质 (RIFE v4.6)")]
-    [InlineData("通用画质再新 (RIFE v4.26)")]
+    [InlineData("通用 · RIFE v4.13（推荐）")]
+    [InlineData("通用 · RIFE v4.6（备用）")]
+    [InlineData("通用 · RIFE v4.26（新）")]
     public void Interp_model_items_have_no_weight_line(string content)
     {
         string xaml = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml");
-        int at = xaml.IndexOf($"Content=\"{content}\"", StringComparison.Ordinal);
+        // 免费补帧项现在统一为 StackPanel + TextBlock，标签同时写在 AutomationProperties.Name 与 Text 上。
+        int at = xaml.IndexOf($"AutomationProperties.Name=\"{content}\"", StringComparison.Ordinal);
         Assert.True(at > 0, $"找不到补帧模型项:{content}");
-        int tipPos = xaml.IndexOf("ToolTipService.ToolTip=", at, StringComparison.Ordinal);
+        Assert.Contains($"<TextBlock Text=\"{content}\"", xaml);
+        int tipPos = xaml.IndexOf("ToolTipService.ToolTip=\"", at, StringComparison.Ordinal);
         Assert.True(tipPos > 0, $"{content}: 这一项没有悬停提示?");
-        int endQuote = xaml.IndexOf("\"/>", tipPos, StringComparison.Ordinal);
-        string tip = xaml[tipPos..endQuote];
-        // 【注意】不能用「权重」二字判:补帧提示里本来就有"权重与代码同为 MIT"这种合法用法 ⇒
-        // 只判"没有绿字行"(而全文件绿字行总数 = Items.Length 的断言已经保证了没有多出来的一行)。
+        int valueStart = tipPos + "ToolTipService.ToolTip=\"".Length;
+        int valueEnd = xaml.IndexOf('"', valueStart);
+        Assert.True(valueEnd > valueStart, $"{content}: 悬停提示属性未闭合");
+        string tip = xaml[valueStart..valueEnd];
+        // 正文可能提到权重，这里只确认没有格式化的绿色行。
         Assert.DoesNotContain("#7BD88F", tip);
         Assert.DoesNotContain("<Run ", tip);
     }

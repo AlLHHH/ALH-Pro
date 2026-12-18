@@ -74,7 +74,14 @@ public class LegacyFfmpegFallbackTests
     {
         var iss = Read("installer.iss");
 
-        Assert.Contains("Source: \"发布版\\engines\\ffmpeg61\\*\"; DestDir: \"{app}\\engines\\ffmpeg61\"", iss);
-        Assert.Contains("Source: \"发布版\\engines\\ffmpeg8\\*\"; DestDir: \"{app}\\engines\\ffmpeg8\"", iss);
+        // v1.5.0 起 installer.iss 统一为单一 Source: "发布版\*" 递归打包,不再写 ffmpeg8/ffmpeg61 重复显式 Source;
+        // 因此这里钉住:单一 Source 覆盖全部子目录,且 Excludes 里绝不许排除 ffmpeg61 / ffmpeg8。
+        Assert.Contains("Source: \"发布版\\*\"; DestDir: \"{app}\"; Flags: ignoreversion recursesubdirs createallsubdirs", iss);
+        int exAt = iss.IndexOf("Excludes:", StringComparison.Ordinal);
+        Assert.True(exAt > 0, "installer.iss 找不到 Excludes");
+        int exEnd = iss.IndexOf('\n', exAt);
+        string excludes = exEnd > exAt ? iss.Substring(exAt, exEnd - exAt) : iss.Substring(exAt);
+        Assert.DoesNotContain("ffmpeg61", excludes);
+        Assert.DoesNotContain("ffmpeg8", excludes);
     }
 }

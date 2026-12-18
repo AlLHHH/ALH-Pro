@@ -6,8 +6,8 @@ using Xunit;
 namespace AlhPro.Tests;
 
 /// <summary>
-/// 免费版 6 处金色「专业版」占位与跳转门禁契约测试：
-/// 确认只展示入口与金色徽章、点击后跳 https://alhpro.cn/pro.html，绝不引入 Max 独有权重或底层推理代码。
+/// 免费版保留的专业版模型、透明底与设置入口使用统一门禁和官方链接。
+/// 免费版保留对比预览，并与 Max 独有底层实现隔离。
 /// </summary>
 public class ProFeatureGateTests
 {
@@ -32,39 +32,62 @@ public class ProFeatureGateTests
     {
         string gate = Read("ImgUpscalerUI", "ProFeatureGate.cs");
         Assert.Contains("https://alhpro.cn/pro.html", gate);
+        Assert.Contains("ProTagPrefix = \"pro:\"", gate);
+        Assert.Contains("CreateProComboItem", gate);
+        Assert.Contains("CreateGroupHeader", gate);
+        Assert.Contains("IsProItem", gate);
         Assert.Contains("专业版", gate);
         Assert.Contains("CreateGoldBadge", gate);
         Assert.Contains("ShowProDialogAsync", gate);
     }
 
     [Fact]
-    public void All_six_pro_badge_entry_points_are_wired_and_free_repo_stays_isolated()
+    public void Retained_pro_entries_are_wired_and_free_repo_stays_isolated()
     {
         string videoXaml = Read("ImgUpscalerUI", "Views", "VideoView.xaml");
         string videoCs = Read("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
         string upscaleXaml = Read("ImgUpscalerUI", "Views", "UpscaleView.xaml");
         string upscaleCs = Read("ImgUpscalerUI", "Views", "UpscaleView.xaml.cs");
-        string audioXaml = Read("ImgUpscalerUI", "Views", "AudioView.xaml");
-        string audioCs = Read("ImgUpscalerUI", "Views", "AudioView.xaml.cs");
+        string cutoutXaml = Read("ImgUpscalerUI", "Views", "CutoutView.xaml");
+        string cutoutCs = Read("ImgUpscalerUI", "Views", "CutoutView.xaml.cs");
         string mainCs = Read("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
 
-        // 1 & 2: 视频超分(6支) + 视频补帧(5支) = 11 支 pro: 占位项
-        Assert.Equal(11, Regex.Matches(videoXaml, "Tag=\"pro:").Count);
-        Assert.Contains("ProFeatureGate.IsProItem", videoCs);
+        // 视频超分展示项由统一列表构建，XAML 只保留补帧的 5 个专业版项。
+        Assert.Equal(11, Regex.Matches(videoCs, @"CreateProComboItem\(").Count);
+        Assert.Equal(5, Regex.Matches(videoXaml, "Tag=\"pro:").Count);
+        Assert.Contains("ProFeatureGate.IsProItem(InterpModelCombo.SelectedItem)", videoCs);
+        Assert.Contains("ProFeatureGate.IsProTag(", videoCs);
         Assert.Contains("ProFeatureGate.ShowProDialogAsync", videoCs);
+        // 全收紧：视频页非模型独立专业版占位不再保留。
+        Assert.DoesNotContain("ProAdvToggleBtn", videoXaml);
+        Assert.DoesNotContain("ProAdvancedPanel", videoXaml);
 
-        // 3 & 4: 图片超分 14 支 + 置灰「保留透明底」
+        // 图片超分模型统一入口仍受门禁保护；非模型的独立专业版占位已移除。
         Assert.Contains("CreateProComboItem", upscaleCs);
-        Assert.Contains("PreserveAlphaProCheck", upscaleXaml);
-        Assert.Contains("PreserveAlphaProOverlay_PointerPressed", upscaleCs);
+        Assert.Contains("ProFeatureGate.IsProTag(", upscaleCs);
+        Assert.Contains("ProFeatureGate.ShowProDialogAsync", upscaleCs);
+        Assert.Contains("UnifiedImageModelCombo", upscaleXaml);
+        Assert.DoesNotContain("PreserveAlphaProCheck", upscaleXaml);
+        Assert.DoesNotContain("PreserveAlphaProOverlay", upscaleXaml);
+        Assert.DoesNotContain("TileSizeProRow", upscaleXaml);
 
-        // 5: 音频页置灰「AI 音乐超分」
-        Assert.Contains("MusicSrProCheck", audioXaml);
-        Assert.Contains("MusicSrProOverlay_PointerPressed", audioCs);
+        // 抠图页 U²-Net 人像通过统一模型下拉金标入口展示；旧的独立卡片/按钮已移除。
+        Assert.Contains("ProFeatureGate.CreateProComboItem(", cutoutCs);
+        Assert.Contains("\"U²-Net 人像\"", cutoutCs);
+        Assert.Contains("\"cutout-u2net-portrait\"", cutoutCs);
+        Assert.Contains("ProFeatureGate.IsProItem(selected)", cutoutCs);
+        Assert.Contains("ProFeatureGate.ShowProDialogAsync", cutoutCs);
+        Assert.DoesNotContain("ProMoreModelBtn", cutoutXaml + cutoutCs);
+        Assert.DoesNotContain("ProBrushFixBtn", cutoutXaml + cutoutCs);
 
-        // 6: 设置页置灰「TensorRT-RTX 加速」
-        Assert.Contains("启用 NVIDIA TensorRT-RTX 加速", mainCs);
-        Assert.Contains("ProFeatureGate.CreateGoldBadge", mainCs);
+        // 设置页非模型独立专业版占位（外观/TensorRT）已移除，保留默认关闭的 CPU 软编开关。
+        Assert.DoesNotContain("appearanceProBtn", mainCs);
+        Assert.DoesNotContain("外观与语言", mainCs);
+        Assert.DoesNotContain("启用 NVIDIA TensorRT-RTX 加速", mainCs);
+        Assert.DoesNotContain("TensorRT", mainCs);
+        Assert.Contains("无硬件编码器时允许 CPU 软编导出（较慢）", mainCs);
+        Assert.Contains("AppSettings.AllowCpuVideoEncode", mainCs);
+        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(true)", mainCs);
 
         // 红线：免费版绝不带入 Max 独有底层文件
         Assert.False(File.Exists(Path.Combine(RepoRoot(), "ImgUpscalerUI", "ZeroDiskPipeline.cs")));

@@ -869,19 +869,32 @@ public static partial class VideoService
             // 探测写死 1280×720@30,与"这次这组尺寸+帧率能不能编"不等价:真机日志里同一分钟出现过
             // 探测「全部不可用」而紧跟着参数级预检 h264_nvenc 编 1920×3416@480fps 通过(2026-09-27 16:54)。
             // 旧写法只认探测 ⇒ 那台其实编得动的机器上视频功能整会话不可用(闩锁不放开,只能重启)。
-            if (!AlhPro.Core.CpuFallbackPolicy.AllowsCpuFallback() && !HasAnyWorkingHwEncoder())
+            bool allowCpuFallback = AlhPro.Core.CpuFallbackPolicy.AllowsCpuFallback();
+            if (!HasAnyWorkingHwEncoder())
             {
                 var recovered = await RecoverHwEncoderByPreflightAsync(ffmpeg, gpuId, plannedOutW, plannedOutH,
                     plannedNominalFps, codecPref, ct);
                 ct.ThrowIfCancellationRequested();
                 if (recovered == null)
                 {
-                    AppLogger.Error("视频处理未开始:本机没有可用的硬件编码器 —— 按「视频不落 CPU」策略直接提示错误"
-                        + "(已用本次任务真实尺寸+帧率逐档实测过,一个都编不出来)"
-                        + $"(设置里的计算设备 = {(AppSettings.GpuIndex >= 0 ? "GPU " + AppSettings.GpuIndex : "未检测到可用显卡/仅本次会话降级")})");
-                    throw new InvalidOperationException(AlhPro.Core.CpuFallbackPolicy.DescribeNoHwEncoder());
+                    if (!allowCpuFallback)
+                    {
+                        AppLogger.Error("视频处理未开始:本机没有可用的硬件编码器 —— 按「视频不落 CPU」策略直接提示错误"
+                            + "(已用本次任务真实尺寸+帧率逐档实测过,一个都编不出来)"
+                            + $"(设置里的计算设备 = {(AppSettings.GpuIndex >= 0 ? "GPU " + AppSettings.GpuIndex : "未检测到可用显卡/仅本次会话降级")})");
+                        throw new InvalidOperationException(AlhPro.Core.CpuFallbackPolicy.DescribeNoHwEncoder());
+                    }
+                    // 用户已在设置里显式开启允许 CPU 软编:不再拦停,自动回退对应 CPU 软编器并继续预检/导出。
+                    string fallbackEncoder = AlhPro.Core.CpuFallbackPolicy.SelectCpuEncoder(
+                        codecPref == 2 ? "hevc" : "h264", codecPref, plannedOutW, plannedOutH);
+                    AppLogger.Warn($"用户已开启「允许 CPU 软编」，本机无可用硬件编码器，回退至 {fallbackEncoder}"
+                        + "（CPU 软编，耗时明显更长）");
+                    progress?.Report((6, $"⚠ 本机无可用硬件编码器，已按设置开启 CPU 软编({fallbackEncoder})，导出会明显变慢..."));
                 }
-                progress?.Report((6, $"· 探测未认可,但实测 {recovered} 能编本次尺寸,继续"));
+                else
+                {
+                    progress?.Report((6, $"· 探测未认可,但实测 {recovered} 能编本次尺寸,继续"));
+                }
             }
 
             AppLogger.Info($"编码预检计划:输出 {plannedOutW}×{plannedOutH}(源 {srcW}×{srcH}"
@@ -4176,13 +4189,7 @@ public static partial class VideoService
             // 牺牲一点文件体积把 GOP 压到 12,拖动立刻跟手。**用户成片不受影响**(成片输出不落在预览目录里)。
             // 判定方式:输出路径落在 %TEMP%\ALHPro\preview 下 = 这就是预览片段(VideoView 的预览出口就在这里)。
             // 为什么用路径判定而不是加参数:这里是流水线很深的内部函数,一路透传要改十几处签名,风险更大。
-            bool isPreviewClip = false;
-            try
-            {
-                isPreviewClip = outputVideo.Contains(System.IO.Path.Combine("ALHPro", "preview"),
-                                                     StringComparison.OrdinalIgnoreCase);
-            }
-            catch { }
+            bool isPreviewClip = IsPreviewOutput(outputVideo);
             if (isPreviewClip) encArgs += " -g 12";
             // MP4 加 faststart 便于流式播放;MKV 不需要。
             // 【大成片保护】faststart 会把整个 mdat 挪一遍 = 一次全文件读+写;NVMe 上几秒,但机械盘/快满的盘
@@ -4342,6 +4349,29 @@ public static partial class VideoService
                 int hwAttempt = 0;
                 // 【2026-09-30 · t64 C】本次已经用过的编码器(打不开就换下一个,不许再拿同一个重试)
                 var triedEncoders = new System.Collections.Generic.List<string>();
+                // 【2026-12-15】仅当用户显式开启「无硬件编码器时允许 CPU 软编导出(较慢)」时:
+                // 硬编在编码阶段打不开/重试耗尽也不再死停,回退到对应 CPU 软编器(libx264/libx265)。
+                // 默认关闭时本函数恒返回 false,旧行为 100% 不变。
+                bool SwitchToCpuFallback(string reasonText)
+                {
+                    if (!AlhPro.Core.CpuFallbackPolicy.AllowsCpuFallback()) return false;
+                    if (AlhPro.Core.CpuFallbackPolicy.IsCpuEncoder(encoder)) return false;
+                    string softEncoder = AlhPro.Core.CpuFallbackPolicy.SelectCpuEncoder(
+                        encoder, codecPref, plannedOutW, plannedOutH);
+                    AppLogger.Warn($"用户已开启「允许 CPU 软编」，硬件编码({encoder}){reasonText} ⇒ 回退至 {softEncoder}"
+                        + "（CPU 软编，耗时明显更长）");
+                    progress?.Report((96, $"⚠ 硬件编码({encoder})不可用 —— 按设置回退至 {softEncoder} CPU 软编(较慢)..."));
+                    encoder = softEncoder;
+                    recipe = GetHwRecipe(encoder);
+                    encFfmpeg = recipe?.Ffmpeg ?? ffmpeg;
+                    encArgs = BuildEncArgsFor(encoder);
+                    muxArgs = BuildMuxArgsWith(encArgs);
+                    encMuxArgs = recipe?.NoPreset == true ? StripPreset(muxArgs) : muxArgs;
+                    LastVideoEncoderInfo = $"{encoder} (CPU 软编，硬件编码不可用后按用户设置回退)";
+                    hwAttempt = 0;
+                    try { if (File.Exists(outTmp)) File.Delete(outTmp); } catch { }
+                    return true;
+                }
                 while (true)
                 {
                     hwAttempt++;
@@ -4439,6 +4469,8 @@ public static partial class VideoService
                             triedEncoders.Add(encoder);
                             if (next == null)
                             {
+                                if (SwitchToCpuFallback("打不开编码器(初始化失败)"))
+                                    continue;
                                 AppLogger.Error($"⚠ 硬件编码({encoder})打不开编码器(初始化失败),本机也没有别的实测可用硬编可换"
                                     + $" —— 已停止(已试过:{string.Join(" / ", triedEncoders)})" + filterNote);
                                 progress?.Report((96, $"⚠ 硬件编码({encoder})打不开编码器,已停止(不退回 CPU 软编)..."));
@@ -4465,6 +4497,10 @@ public static partial class VideoService
                         int delayMs = driverOld ? 0 : AlhPro.Core.CpuFallbackPolicy.RetryDelayMsAfterAttempt(hwAttempt);
                         if (delayMs <= 0)
                         {
+                            if (SwitchToCpuFallback(driverOld
+                                ? "驱动过旧"
+                                : $"连续 {hwAttempt} 次失败"))
+                                continue;
                             AppLogger.Error($"⚠ 硬件编码({encoder})第 {hwAttempt} 次失败:{why}"
                                 + " —— 已停止(按「视频不落 CPU」策略不退回 CPU 软编)" + filterNote);
                             progress?.Report((96, $"⚠ 硬件编码({encoder})失败,已停止(不退回 CPU 软编)..."));
@@ -8401,6 +8437,21 @@ public static partial class VideoService
     internal static bool IsV4Model(string model) =>
         model == "rife-v4" || model.StartsWith("rife-v4.", StringComparison.Ordinal);
 
+    /// <summary>输出路径是否落在免费版预览隔离目录(%TEMP%\ALHPro\preview)下。
+    /// 只匹配免费版 ALHPro\preview，不与专业版 ALHProMax\preview 串台；路径异常一律按非预览处理。</summary>
+    internal static bool IsPreviewOutput(string outputVideo)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(outputVideo)) return false;
+            return outputVideo.Contains(Path.Combine("ALHPro", "preview"), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static void EnsureDedupResultSane(int frameCount, int origEst)
     {
         if (frameCount < Math.Max(3, (int)(origEst * 0.15)))
@@ -8640,6 +8691,10 @@ public static partial class VideoService
         string vuiBsf = encoder.StartsWith("hevc", StringComparison.OrdinalIgnoreCase) || encoder == "libx265"
             ? " -bsf:v hevc_metadata=" + vuiCodes
             : " -bsf:v h264_metadata=" + vuiCodes;
+        // 【2026-12-15】CPU 软编(libx264/libx265)核心参数统一由 Core 的纯函数生成(可单测):
+        // 只带 -preset veryfast / -crf 或码率 / -pix_fmt yuv420p / 线程,绝不会混入硬编专属参数。
+        if (AlhPro.Core.CpuFallbackPolicy.IsCpuEncoder(encoder))
+            return AlhPro.Core.CpuFallbackPolicy.BuildCpuEncoderCoreArgs(encoder, q, bitrateKbps, th) + colorArgs + vuiBsf;
         if (bitrateKbps > 0)
         {
             int k = (int)Math.Max(100, bitrateKbps);
@@ -8648,8 +8703,8 @@ public static partial class VideoService
                 "h264_nvenc" or "hevc_nvenc" => $"-c:v {encoder} -preset p4 -rc vbr -cq 18 -b:v {k}K -maxrate {k}K -bufsize {k * 2}K -pix_fmt yuv420p",
                 "h264_amf" or "hevc_amf" => $"-c:v {encoder} -quality quality -rc cbr -b:v {k}K -pix_fmt nv12",
                 "h264_qsv" or "hevc_qsv" => $"-c:v {encoder} -b:v {k}K -pix_fmt yuv420p",
-                "libx265" => $"-c:v libx265 -preset veryfast -b:v {k}K -maxrate {k}K -bufsize {k * 2}K -pix_fmt yuv420p -x265-params threads={th}",
-                _ => $"-c:v libx264 -preset veryfast -b:v {k}K -maxrate {k}K -bufsize {k * 2}K -pix_fmt yuv420p -threads {th}",
+                _ => AlhPro.Core.CpuFallbackPolicy.BuildCpuEncoderCoreArgs(
+                    AlhPro.Core.CpuFallbackPolicy.SelectCpuEncoder(encoder), q, bitrateKbps, th),
             };
             return core + colorArgs + vuiBsf;
         }
@@ -8661,9 +8716,9 @@ public static partial class VideoService
             "hevc_nvenc" => $"-c:v hevc_nvenc -preset p4 -cq {q} -pix_fmt yuv420p",
             "hevc_amf" => $"-c:v hevc_amf -quality quality -rc cqp -qp_i {q} -qp_p {q} -pix_fmt nv12",
             "hevc_qsv" => $"-c:v hevc_qsv -global_quality {q} -pix_fmt yuv420p",
-            "libx265" => $"-c:v libx265 -preset veryfast -crf {q} -pix_fmt yuv420p -x265-params threads={th}",
             // 轻量 CPU 模式:限制线程 + 快速预设,不把 CPU 跑满;线程数按"安全渲染"CPU 墙
-            _ => $"-c:v libx264 -preset veryfast -crf {q} -pix_fmt yuv420p -threads {th}",
+            _ => AlhPro.Core.CpuFallbackPolicy.BuildCpuEncoderCoreArgs(
+                AlhPro.Core.CpuFallbackPolicy.SelectCpuEncoder(encoder), q, bitrateKbps, th),
         };
         return core2 + colorArgs + vuiBsf;
     }

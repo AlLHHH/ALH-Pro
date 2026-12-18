@@ -275,12 +275,14 @@ public class RememberParamsPresetTests
         string apply = BlockCode(src, "private void ApplyImgSettings(UpscaleSettings d)", "private async void SavePresetBtn_Click(object sender, RoutedEventArgs e)");
         int byName = apply.IndexOf("int mi = FindModelIndexByName(d.W2xModelName, d.Mode == 1);", StringComparison.Ordinal);
         int byIndex = apply.IndexOf("if (mi < 0) mi = d.W2xModel;", StringComparison.Ordinal);
-        int assign = apply.IndexOf("if (mi >= 0 && mi < ModelCombo.Items.Count) ModelCombo.SelectedIndex = mi;", StringComparison.Ordinal);
-        int fallback = apply.IndexOf("else ModelCombo.SelectedIndex = 0;", StringComparison.Ordinal);
+        int assign = apply.IndexOf("ModelCombo.SelectedIndex = IsFreeModelIndex(mi) ? mi : 0;", StringComparison.Ordinal);
         Assert.True(byName > 0, "找不到「按名定位」那句");
         Assert.True(byIndex > byName, "找不到「退回下标」那句");
-        Assert.True(assign > byIndex, "找不到「合法就赋值」那句");
-        Assert.True(fallback > assign, "F5:两个都无效时必须显式回落(ModelCombo.SelectedIndex = 0)");
+        Assert.True(assign > byIndex, "预设的模型序号无效时必须回落到免费项 0");
+        string load = BlockCode(src, "private void LoadSettings()", "private void SaveSettings()");
+        Assert.Contains("ModelCombo.SelectedIndex = IsFreeModelIndex(lmi) ? lmi : 0;", load);
+        string free = BlockCode(src, "private bool IsFreeModelIndex(int index)", "private UpscaleSettings CollectSettings()");
+        Assert.Contains("index >= 0 && index < ModelCombo.Items.Count && !ProFeatureGate.IsProItem(ModelCombo.Items[index])", free);
         // 回落的就是该模式的首选项(PopulateModelCombo 只允许落在免费项 freeCount 范围内,绝不选中末尾专业版占位项)
         string populate = BlockCode(src, "void PopulateModelCombo(bool isCugan)", "ModelCombo.SelectionChanged += (_, _) =>");
         Assert.Contains("int pick = saved >= 0 && saved < freeCount ? saved : _lastFreeModelIdx;", populate);

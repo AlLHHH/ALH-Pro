@@ -100,7 +100,11 @@ public class PreviewEstimateTests
         var code = StripComments(cs);
         // 预览的进度接收器:把消息原样写进预览页状态行(不刷主界面进度条,免得用户以为全片在跑)
         Assert.Contains("PreviewDeckStatus(t.msg)", code);
-        Assert.Contains("EffectProgress.Value = Math.Clamp(t.pct, 0, 100)", code);
+        Assert.Contains("SetEffectProgress(t.pct)", code);
+        Assert.Contains("Math.Clamp(pct, 0.0, 100.0)", code);
+        Assert.Contains("EffectProgress.Value = v", code);
+        Assert.Contains("PendingProgressBar.Value = v", code);
+        Assert.Contains("PendingProgressText.Text = text", code);
         // 预览用的就是预览自己的进度通道(不是主界面那个兜底 Progress)
         Assert.Contains("IProgress<(int pct, string msg)> progress = pv != null ? pv.Progress", code);
 

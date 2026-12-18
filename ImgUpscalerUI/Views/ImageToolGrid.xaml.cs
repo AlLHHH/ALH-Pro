@@ -98,93 +98,232 @@ public sealed partial class ImageToolGrid : UserControl
     public async Task AddImagesAsync(IEnumerable<string> paths)
     {
         // 【2026-11-05】批量导入时逐张解码/转码,几十张就是几十秒没动静(用户以为卡死)。
-        // 只在表头计数处显示「正在导入 3/80」,不动导入顺序、不改解码方式、不改变任何结果。
+        // 【2026-12-07】先把扩展名过滤、WebP/HEIC 转码、去重这些轻量工作做完,再每批 6 张
+        // 丢到后台线程做"只读容器头"的尺寸探测;缩略图只解码到 240 DIP。
+        // 绝不在 UI 线程逐张同步解码整图或等 ffprobe,也不改变导入顺序。
         var pathList = paths as System.Collections.Generic.IList<string> ?? paths.ToList();
         int impTotal = pathList.Count, impIndex = 0;
+        string? rejectMsg = null;
         try
         {
-        foreach (var p in pathList)
-        {
-            impIndex++;
-            if (impTotal > 1)
+            var candidates = new List<(string Path, string OriginalPath, FileInfo Info)>();
+            var knownPaths = new HashSet<string>(Items.Select(i => i.Path), StringComparer.OrdinalIgnoreCase);
+            foreach (var p in pathList)
             {
-                ListCount.Text = $"正在导入 {impIndex}/{impTotal}:{Path.GetFileName(p)}";
-                await Task.Yield();   // 先让这行画出来,再开始解码
-            }
-            var path = p;
-            // WebP/HEIC/HEIF/AVIF 引擎(System.Drawing)不支持 → WinRT 自动转码为 PNG(存应用私有目录,启动自动清理)
-            var ext = Path.GetExtension(path);
-            // 【2026-11-19】兜底:这是图片导入的唯一入口,别的页面误把视频送进来时在这里挡掉,
-            // 不然它会当成一张读不出尺寸的图片混进列表(用户看到的就是「视频能放在图片页」)。
-            if (!IsImageExt(ext))
-            {
-                AppLogger.Warn($"图片页拒收非图片文件:{Path.GetFileName(path)}");
-                ListCount.Text = "这是视频:拖到「视频处理」页(图片页只收图片)";
-                continue;
-            }
-            if (ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)
-                || ext.Equals(".heic", StringComparison.OrdinalIgnoreCase)
-                || ext.Equals(".heif", StringComparison.OrdinalIgnoreCase)
-                || ext.Equals(".avif", StringComparison.OrdinalIgnoreCase))
-            {
-                try
+                impIndex++;
+                if (impTotal > 1)
                 {
-                    var converted = await ConvertToPngAsync(path);
-                    if (converted == null)
+                    ListCount.Text = $"正在导入 {impIndex}/{impTotal}:{Path.GetFileName(p)}";
+                    await Task.Yield();   // 先让这行画出来,再开始转码/探测
+                }
+                var path = p;
+                // WebP/HEIC/HEIF/AVIF 引擎(System.Drawing)不支持 → WinRT 自动转码为 PNG(存应用私有目录,启动自动清理)
+                var ext = Path.GetExtension(path);
+                // 【2026-11-19】兜底:这是图片导入的唯一入口,别的页面误把视频送进来时在这里挡掉,
+                // 不然它会当成一张读不出尺寸的图片混进列表(用户看到的就是「视频能放在图片页」)。
+                if (!IsImageExt(ext))
+                {
+                    AppLogger.Warn($"图片页拒收非图片文件:{Path.GetFileName(path)}");
+                    ListCount.Text = "这是视频:拖到「视频处理」页(图片页只收图片)";
+                    continue;
+                }
+                if (ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".heic", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".heif", StringComparison.OrdinalIgnoreCase)
+                    || ext.Equals(".avif", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
                     {
-                        // HEIC/AVIF 转码失败(系统缺对应解码器)——跳过并提示,不假装成功
-                        if (ext.Equals(".heic", StringComparison.OrdinalIgnoreCase) || ext.Equals(".heif", StringComparison.OrdinalIgnoreCase))
-                            AppLogger.Warn($"⚠ HEIC/HEIF 导入失败({Path.GetFileName(p)}):系统缺 HEIF 图像扩展(Windows 商店免费安装),已跳过");
-                        else if (ext.Equals(".avif", StringComparison.OrdinalIgnoreCase))
-                            AppLogger.Warn($"⚠ AVIF 导入失败({Path.GetFileName(p)}):系统缺 AV1 图像扩展(Windows 商店免费安装),已跳过");
+                        var converted = await ConvertToPngAsync(path);
+                        if (converted == null)
+                        {
+                            // HEIC/AVIF 转码失败(系统缺对应解码器)——跳过并提示,不假装成功
+                            if (ext.Equals(".heic", StringComparison.OrdinalIgnoreCase) || ext.Equals(".heif", StringComparison.OrdinalIgnoreCase))
+                                AppLogger.Warn($"⚠ HEIC/HEIF 导入失败({Path.GetFileName(p)}):系统缺 HEIF 图像扩展(Windows 商店免费安装),已跳过");
+                            else if (ext.Equals(".avif", StringComparison.OrdinalIgnoreCase))
+                                AppLogger.Warn($"⚠ AVIF 导入失败({Path.GetFileName(p)}):系统缺 AV1 图像扩展(Windows 商店免费安装),已跳过");
+                            continue;
+                        }
+                        path = converted;
+                    }
+                    catch { continue; }   // 转码失败(文件损坏等)跳过
+                }
+                if (!knownPaths.Add(path)) continue;
+                candidates.Add((path, p, new FileInfo(path)));
+            }
+
+            // 每批 6 张并发探测:任务内是 Task.Run,后台读头/等 ffprobe/GDI+ 兜底都在线程池;
+            // await 回来后仍在 UI 线程,缩略图 BitmapImage 的创建与赋值留在这里(WIC 异步解码)。
+            const int ProbeBatchSize = 6;
+            for (int offset = 0; offset < candidates.Count; offset += ProbeBatchSize)
+            {
+                int take = Math.Min(ProbeBatchSize, candidates.Count - offset);
+                if (impTotal > 1)
+                {
+                    ListCount.Text = $"正在导入 {Math.Min(offset + take, candidates.Count)}/{candidates.Count}:{Path.GetFileName(candidates[offset].Path)}";
+                    await Task.Yield();
+                }
+                var probeTasks = new Task<(bool Ok, int Width, int Height)>[take];
+                for (int i = 0; i < take; i++)
+                    probeTasks[i] = ProbeImageAsync(candidates[offset + i].Path);
+                var results = await Task.WhenAll(probeTasks);
+                for (int j = 0; j < take; j++)
+                {
+                    var candidate = candidates[offset + j];
+                    var probe = results[j];
+                    // 探测失败或 0×0:文件损坏/不完整,拒绝入列(避免引擎之后解成纯色成品)
+                    if (!probe.Ok || probe.Width <= 0 || probe.Height <= 0)
+                    {
+                        AppLogger.Warn($"图片页拒收读不出来的文件:{Path.GetFileName(candidate.Path)}");
+                        rejectMsg = "失败:这张图读不出来(文件可能损坏或不完整):" + Path.GetFileName(candidate.Path);
+                        ListCount.Text = rejectMsg;
                         continue;
                     }
-                    path = converted;
-                }
-                catch { continue; }   // 转码失败(文件损坏等)跳过
-            }
-            if (Items.Any(i => i.Path == path)) continue;
-            var fi = new FileInfo(path);
-            var item = new ImageItem
-            {
-                Path = path,
-                OriginalPath = p,
-                Name = fi.Name,
-                Info = $"{fi.Length / 1024} KB",
-            };
-            try
-            {
-                // 【修复 加图长时间无响应】System.Drawing.Bitmap 是全图同步解码,在 UI 线程执行会逐张卡顿(大图+多张=未响应)。
-                // 移到后台线程读尺寸/EXIF,主线程只做轻量赋值。
-                int pw = 0, ph = 0;
-                await Task.Run(() =>
-                {
-                    using var b = new System.Drawing.Bitmap(path);
-                    pw = b.Width;
-                    ph = b.Height;
-                    // 手机照片 EXIF 旋转修正:预览按旋转后方向显示,尺寸基准必须一致(否则框选/涂抹坐标错位)
-                    foreach (System.Drawing.Imaging.PropertyItem pi in b.PropertyItems)
+                    var item = new ImageItem
                     {
-                        if (pi.Id == 0x0112 && pi.Value is { Length: > 0 } && pi.Value[0] is 6 or 8)
-                        {
-                            (pw, ph) = (ph, pw);
-                            break;
-                        }
-                    }
-                });
-                item.PixelWidth = pw;
-                item.PixelHeight = ph;
+                        Path = candidate.Path,
+                        OriginalPath = candidate.OriginalPath,
+                        Name = candidate.Info.Name,
+                        Info = $"{candidate.Info.Length / 1024} KB",
+                        PixelWidth = probe.Width,
+                        PixelHeight = probe.Height,
+                    };
+                    try { item.Thumb = CreateThumbnail(candidate.Path); }
+                    catch (Exception ex) { AppLogger.Warn($"缩略图创建失败({Path.GetFileName(candidate.Path)}):{ex.Message}"); }
+                    Items.Add(item);
+                }
             }
-            catch { }
-            try { item.Thumb = new BitmapImage(new Uri(path)); } catch (Exception) { }
-            Items.Add(item);
-        }
         }
         finally
         {
             // 收尾统一刷新表头计数(导入中出现过临时文案,这里必定覆盖掉)
             UpdateListState();
+            // 有坏图时把拒收提示留在表头,直到用户下次操作刷新
+            if (rejectMsg != null) ListCount.Text = rejectMsg;
         }
+    }
+
+    /// <summary>后台轻量探测宽高:优先 BitmapDecoder 只读容器头/EXIF 方向(不解码整图像素);
+    /// 头探测失败才回退 ffprobe,最后才用 GDI+ 兜底。整个过程都在 Task.Run 里,
+    /// 绝不在 UI 线程 WaitForExit,也绝不对大图做 GDI+ 整图解码。</summary>
+    private static Task<(bool Ok, int Width, int Height)> ProbeImageAsync(string path)
+    {
+        return Task.Run(async () =>
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var stream = fs.AsRandomAccessStream();
+                // WinRT/WinUI 的 BitmapDecoder 只有 CreateAsync(IRandomAccessStream)：
+                // 它只读容器头，不会解整图像素（WPF 那套缓存选项在这里不存在）。
+                var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+                uint w = decoder.OrientedPixelWidth;
+                uint h = decoder.OrientedPixelHeight;
+                if (w == 0 || h == 0)
+                {
+                    w = decoder.PixelWidth;
+                    h = decoder.PixelHeight;
+                }
+                if (w > 0 && h > 0) return (true, (int)w, (int)h);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"图片头探测(WIC)失败,回退 ffprobe:{Path.GetFileName(path)}:{ex.GetType().Name} {ex.Message}");
+            }
+
+            var ff = ProbeWithFfprobe(path);
+            if (ff.Available) return (ff.Readable && ff.Width > 0 && ff.Height > 0, ff.Width, ff.Height);
+
+            // 找不到 ffprobe 时才做 GDI+ 兜底(仍在 Task.Run 内,解码后立即 Dispose,只取尺寸)
+            if (ProbeWithGdi(path, out int gw, out int gh)) return (true, gw, gh);
+            return (false, 0, 0);
+        });
+    }
+
+    /// <summary>用随包 ffprobe 读一次宽高:读不到(截断、空文件、不是图)就判为坏文件。
+    /// 只在后台线程调用(ProbeImageAsync 内部),绝不阻塞 UI。</summary>
+    private static (bool Available, bool Readable, int Width, int Height) ProbeWithFfprobe(string path)
+    {
+        try
+        {
+            if (new FileInfo(path).Length == 0) return (true, false, 0, 0);
+            var ffmpeg = VideoService.FfmpegPath;
+            if (ffmpeg == null) return (false, true, 0, 0);
+            var dir = Path.GetDirectoryName(ffmpeg);
+            var probe = dir != null ? Path.Combine(dir, "ffprobe.exe") : null;
+            if (probe == null || !File.Exists(probe)) return (false, true, 0, 0);
+
+            var psi = AudioService.NewFfmpegPsi(probe,
+                $"-v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 \"{AudioService.FfmpegSafePath(path)}\"");
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p == null) return (false, true, 0, 0);
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(5000))
+            {
+                try { p.Kill(true); } catch { }
+                return (false, true, 0, 0);   // 超时不判坏图 → 交给 GDI+ 兜底,宁可漏拦不误伤
+            }
+            var text = outTask.GetAwaiter().GetResult().Trim();
+            _ = errTask.GetAwaiter().GetResult();
+            var parts = text.Split(',');
+            if (parts.Length >= 2 && int.TryParse(parts[0].Trim(), out int w) && int.TryParse(parts[1].Trim(), out int h))
+                return (true, w > 0 && h > 0, w, h);
+            return (true, false, 0, 0);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"图片尺寸探测(ffprobe)失败:{Path.GetFileName(path)}:{ex.GetType().Name} {ex.Message}");
+            return (false, true, 0, 0);
+        }
+    }
+
+    /// <summary>最后兜底:仅当 BitmapDecoder 与 ffprobe 都不可用时才做一次 GDI+ 读取(仍在后台线程)。</summary>
+    private static bool ProbeWithGdi(string path, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        try
+        {
+            using var b = new System.Drawing.Bitmap(path);
+            width = b.Width;
+            height = b.Height;
+            // 手机照片 EXIF 旋转修正:预览按旋转后方向显示,尺寸基准必须一致(否则框选/涂抹坐标错位)
+            foreach (System.Drawing.Imaging.PropertyItem pi in b.PropertyItems)
+            {
+                if (pi.Id == 0x0112 && pi.Value is { Length: > 0 } && pi.Value[0] is 6 or 8)
+                {
+                    (width, height) = (height, width);
+                    break;
+                }
+            }
+            return width > 0 && height > 0;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"图片尺寸探测(GDI+)失败:{Path.GetFileName(path)}:{ex.GetType().Name} {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>列表缩略图只解码到 240 DIP(200% DPI 下约 480 物理像素),足够 120×140 的显示区,
+    /// 不会把 12–50 MP 原图整张解码进内存(几十张原图就能吃掉几 GB)。
+    /// 必须在 UI 线程创建:UriSource 的解码由 WIC 异步完成,不阻塞 UI。</summary>
+    private static BitmapImage CreateThumbnail(string path) => new()
+    {
+        DecodePixelType = DecodePixelType.Logical,
+        DecodePixelWidth = 240,
+        UriSource = new Uri(path),
+    };
+
+    /// <summary>清空 UriSource 引用,帮助列表项移除/替换后尽快释放解码后的缩略图表面。</summary>
+    private static void ReleaseThumb(ImageItem? item)
+    {
+        if (item == null) return;
+        try { item.Thumb = new BitmapImage(); }
+        catch (Exception ex) { AppLogger.Warn($"缩略图释放失败:{ex.Message}"); }
     }
 
     /// <summary>用 WinRT 图像解码器把引擎/System.Drawing 不支持的格式(WebP/HEIC/HEIF)转码为 PNG。
@@ -389,7 +528,7 @@ private async Task RemoveBtn_ClickImpl(object sender, RoutedEventArgs e)
                 await ShowInfoAsync("选中的项目已处理或正在处理,不能删除;\n只能删除还没处理的项目(暂停状态下)。");
                 return;
             }
-            foreach (var item in pending) Items.Remove(item);
+            foreach (var item in pending) { ReleaseThumb(item); Items.Remove(item); }
             HidePencilPanel();
             UpdateListState();
             AppLogger.Info($"删除了 {pending.Count} 张图片(处理中暂停,只删未处理项)");
@@ -397,7 +536,7 @@ private async Task RemoveBtn_ClickImpl(object sender, RoutedEventArgs e)
                 await ShowInfoAsync($"已删除 {pending.Count} 个未处理的项目;\n其余 {blocked.Count} 个已处理/处理中的项目不能删除。");
             return;
         }
-        foreach (var item in selected) Items.Remove(item);
+        foreach (var item in selected) { ReleaseThumb(item); Items.Remove(item); }
         HidePencilPanel();
         UpdateListState();
         AppLogger.Info($"删除了 {selected.Count} 张图片(列表剩 {Items.Count} 张)");
@@ -407,6 +546,7 @@ private async Task RemoveBtn_ClickImpl(object sender, RoutedEventArgs e)
     {
         if (_processing) { return; }   // 处理中锁死,不允许清空
         int n = Items.Count;
+        foreach (var item in Items.ToList()) ReleaseThumb(item);
         Items.Clear();
         HidePencilPanel();
         UpdateListState();
@@ -965,7 +1105,8 @@ private async Task RegionUpscale_ClickImpl(object sender, RoutedEventArgs e)
             item.Name = Path.GetFileName(newPath) + " (裁剪)";
             item.CustomName = "";
             item.Info = $"裁剪 {w}×{h}";
-            try { item.Thumb = new BitmapImage(new Uri(newPath)); } catch (Exception) { }
+            ReleaseThumb(item);   // 先放掉旧缩略图(原文件仍保留)
+            try { item.Thumb = CreateThumbnail(newPath); } catch (Exception) { }
 
             CropOverlay.Visibility = Visibility.Collapsed;
             ShowPencilPanel(item);

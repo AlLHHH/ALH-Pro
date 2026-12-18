@@ -169,7 +169,10 @@ public static class AudioResample
         double fc = Math.Clamp(cutoffHz, transitionHz * 0.5, nyq - transitionHz * 0.5);
 
         // Kaiser β=6(≈60dB 阻带):全频带(16k 源)时阻带残留 ≈1e-4,不污染保留的原声频段
-        double[] hL = FirKaiserLowpass(fc / nyq, transitionHz / sampleRate, n);
+        // 【分频点翻倍修复】FirKaiserLowpass 的 fcNorm 是 cycles/sample(0.5=Nyquist),
+        // 不是"Nyquist 的比例";旧代码除 nyq 会让实际截止频率变成目标的 2 倍
+        // (8kHz 实际切到 16kHz,5~8kHz 真实原声被交给 AI 猜)。必须按采样率归一。
+        double[] hL = FirKaiserLowpass(fc / sampleRate, transitionHz / sampleRate, n);
         int m = (hL.Length - 1) / 2;
 
         var output = new double[n];
@@ -195,8 +198,8 @@ public static class AudioResample
     /// <summary>
     /// 零相位线性相位低通(Kaiser 窗窗化 sinc),长度取最接近的奇数,DC 增益归一为 1。
     /// </summary>
-    /// <param name="fcNorm">归一化截止频率(1.0 = 奈奎斯特)。</param>
-    /// <param name="transNorm">归一化过渡带宽度(1.0 = 奈奎斯特)。tap 数 ≈ 4/transNorm。</param>
+    /// <param name="fcNorm">归一化截止频率,单位 cycles/sample:1.0 = 采样率,0.5 = 奈奎斯特。</param>
+    /// <param name="transNorm">归一化过渡带宽度,单位 cycles/sample:1.0 = 采样率。tap 数 ≈ 4/transNorm。</param>
     /// <param name="signalLen">信号长度(信号很短时收紧 tap 数,避免核长于信号)。</param>
     internal static double[] FirKaiserLowpass(double fcNorm, double transNorm, int signalLen)
     {

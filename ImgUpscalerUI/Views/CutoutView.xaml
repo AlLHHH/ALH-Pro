@@ -8,25 +8,26 @@
     xmlns:local="using:ALHPro.Views"
     mc:Ignorable="d">
 
-    <!-- 内容区(背景由 MainPage 统一,这里只做内部圆角卡片) -->
+    <!-- 内容区:左栏参数面(通顶通底) + 右侧主画布一体衔接 -->
     <Grid>
         <Grid.ColumnDefinitions>
-            <!-- 参数面板 -->
-            <ColumnDefinition Width="300"/>
+            <!-- 参数面板：与专业版及其余三页统一 322 宽 -->
+            <ColumnDefinition Width="322"/>
             <!-- 右侧 -->
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- ============ 参数面板(圆角卡片) ============ -->
+        <!-- ============ 参数面板(通顶通底，仅右侧 1px 分割线) ============ -->
         <Border Grid.Column="0" Background="{StaticResource AppPanelBrush}"
-                BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                CornerRadius="12" Margin="0,0,10,10">
+                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,1,0"
+                CornerRadius="0" Margin="0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel Padding="14,16" Spacing="14">
 
                     <TextBlock Text="输入" Style="{StaticResource SectionTitle}"/>
                     <Button x:Name="PickBtn" Content="添加图片(可多选)..." Click="PickBtn_Click"
-                            HorizontalAlignment="Stretch"/>
+                            HorizontalAlignment="Stretch"
+                            ToolTipService.ToolTip="添加要抠图的图片(可多选);也可以把图片或文件夹直接拖进右侧列表"/>
                     <TextBlock x:Name="FileInfo" Text="未添加图片" Style="{StaticResource HintText}"
                                TextTrimming="CharacterEllipsis"/>
 
@@ -38,158 +39,185 @@
                                        Foreground="#E8A33D"/>
                             <TextBlock x:Name="ModelMissingText" FontSize="11" Opacity="0.9"
                                        TextWrapping="Wrap" Foreground="#E8ECF2"
-                                       Text="安装软件时勾选「下载并安装模型包」;或下载 models_v1.1.zip(含中文安装说明),解压到程序目录的 engines\rembg\ 文件夹(5 个.onnx 平铺,不要再多套一层文件夹)"/>
-                            <HyperlinkButton Content="查看安装方法(图文步骤)" FontSize="11" Padding="0"
-                                             Click="ShowModelHelp_Click"/>
+                                       Text="安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 ALHPro_v1.5.0_Setup.exe 覆盖安装修复（不会丢失设置与输出文件）"/>
+                            <HyperlinkButton Content="查看修复方法(覆盖安装步骤)" FontSize="11" Padding="0"
+                                             Click="ShowModelHelp_Click"
+                                             ToolTipService.ToolTip="打开覆盖安装修复说明"/>
                         </StackPanel>
                     </Border>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
-                    <TextBlock Text="输出" Style="{StaticResource SectionTitle}"/>
-                    <TextBox x:Name="OutDirBox" PlaceholderText="默认与源图同目录"
-                             IsSpellCheckEnabled="False"
-                             TextChanged="OutDirBox_TextChanged"
-                             ToolTipService.ToolTip="输出文件夹:留空=和源图同目录"/>
-                    <Button Content="选择输出文件夹..." Click="BrowseOut_Click"
-                            HorizontalAlignment="Stretch"/>
-                    <TextBlock Text="多张图片时自动在输出目录创建子文件夹"
-                               Style="{StaticResource HintText}" TextWrapping="Wrap"/>
-
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
-
-                    <TextBlock Text="抠图模型" Style="{StaticResource SectionTitle}"/>
-                    <ComboBox x:Name="ModelCombo" HorizontalAlignment="Stretch"
-                              SelectedIndex="0" SelectionChanged="ParamsCombo_Changed"
-                              ToolTipService.ToolTip="ISNet 精细边缘:边缘/发丝最细,速度最快(轻量模型);BiRefNet 高精度:2025 年 SOTA,暗光/复杂背景/远景多人判别力强(模型大得多,实测约 5 秒/张);U²-Net 轻量快速:老牌轻量模型,速度与 ISNet 相当、细节略逊。&#x0a;注意:**图片抠图固定用 CPU 推理**(GPU 推理会把显卡占满,处理时整机卡顿),所以本页没有「显卡加速」。">
-                        <ComboBoxItem Content="BiRefNet 高精度"/>
-                        <ComboBoxItem Content="BiRefNet 完整版 (复杂背景)"/>
-                        <ComboBoxItem Content="ISNet 精细边缘 (推荐)"/>
-                        <ComboBoxItem Content="U²-Net 通用 (简单背景)"/>
-                        <ComboBoxItem Content="U²-Net 轻量 (快速,效果一般)"/>
-                    </ComboBox>
-
-                    <TextBlock Text="预处理" Style="{StaticResource SectionTitle}"/>
-                    <!-- 【2026-11-14】去掉「(waifu2x)」后缀:界面不露引擎名(底层仍是 1x 降噪模型,没换实现)。 -->
-                    <CheckBox x:Name="PreDenoiseCheck" Content="抠图前降噪"
-                              ToolTipService.ToolTip="先用 AI 1x 降噪再抠图:噪点多、压缩痕迹重的图片边缘更干净"
-                              Checked="Params_Changed" Unchecked="Params_Changed"/>
-                    <Grid ColumnSpacing="8" Margin="24,0,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="PreDenoiseLevelLabel" Text="降噪强度" VerticalAlignment="Center" FontSize="11" Opacity="0.7"/>
-                        <ComboBox x:Name="PreDenoiseLevelCombo" Grid.Column="1" SelectedIndex="1"
-                                  SelectionChanged="ParamsCombo_Changed"
-                                  ToolTipService.ToolTip="降噪强度:弱/中/强">
-                            <ComboBoxItem Content="弱"/>
-                            <ComboBoxItem Content="中"/>
-                            <ComboBoxItem Content="强"/>
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="抠图模型" Style="{StaticResource SectionTitle}"/>
+                        <ComboBox x:Name="ModelCombo" HorizontalAlignment="Stretch"
+                                  SelectedIndex="0" SelectionChanged="ModelCombo_SelectionChanged"
+                                  AutomationProperties.Name="抠图模型"
+                                  AutomationProperties.HelpText="人像、商品和发丝细节选精细边缘;复杂背景、暗光或多人场景选高精度"
+                                  ToolTipService.ToolTip="BiRefNet 高精度:复杂背景、暗光、远景多人的判别更稳,模型更大、单张更慢;BiRefNet 完整版:复杂背景下再稳一点,也更慢;ISNet 精细边缘:发丝和边缘最细,速度最快;U²-Net:老牌轻量模型,速度快,细节略逊。&#x0a;图片抠图固定用 CPU 推理(GPU 推理会把显卡占满,处理时整机卡顿),所以本页没有「显卡加速」。&#x0a;金色项「U²-Net 人像」需专业版。">
+                            <ComboBoxItem Content="BiRefNet 高精度"/>
+                            <ComboBoxItem Content="BiRefNet 完整版 (复杂背景)"/>
+                            <ComboBoxItem Content="ISNet 精细边缘 (推荐)"/>
+                            <ComboBoxItem Content="U²-Net 通用 (简单背景)"/>
+                            <ComboBoxItem Content="U²-Net 轻量 (快速,效果一般)"/>
                         </ComboBox>
-                    </Grid>
-                    <CheckBox x:Name="PreUpscaleCheck" Content="抠图前超分 2x"
-                              ToolTipService.ToolTip="先 AI 放大再抠图:小图输出更大更精细(速度变慢)"
-                              Checked="Params_Changed" Unchecked="Params_Changed"/>
+                    </StackPanel>
 
-                    <TextBlock Text="参数" Style="{StaticResource SectionTitle}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
-                    <!-- 前景阈值 -->
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="前景阈值" VerticalAlignment="Center" FontSize="12"/>
-                        <Slider x:Name="FgSlider" Grid.Column="1" Minimum="0" Maximum="255"
-                                StepFrequency="1" ValueChanged="ParamsSlider_Changed"
-                                ToolTipService.ToolTip="前景阈值:高于这个值的像素算主体(保留);调大=多保留边缘"/>
-                        <TextBlock x:Name="FgVal" Grid.Column="2" Text="128" MinWidth="34"
-                                   HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                        <Button Grid.Column="3" Content="重置" FontSize="10" Padding="10,4"
-                                Click="ResetFgBtn_Click"
-                                ToolTipService.ToolTip="恢复当前模型的前景阈值预设"/>
-                    </Grid>
-                    <!-- 背景阈值 -->
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="背景阈值" VerticalAlignment="Center" FontSize="12"/>
-                        <Slider x:Name="BgSlider" Grid.Column="1" Minimum="0" Maximum="255"
-                                StepFrequency="1" ValueChanged="ParamsSlider_Changed"
-                                ToolTipService.ToolTip="背景阈值:低于这个值的像素算背景(透明);调大=多去除背景"/>
-                        <TextBlock x:Name="BgVal" Grid.Column="2" Text="64" MinWidth="34"
-                                   HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                        <Button Grid.Column="3" Content="重置" FontSize="10" Padding="10,4"
-                                Click="ResetBgBtn_Click"
-                                ToolTipService.ToolTip="恢复当前模型的背景阈值预设"/>
-                    </Grid>
-                    <!-- 自适应阈值:在上下两个阈值滑条下面(勾选时滑条自动置灰失效) -->
-                    <CheckBox x:Name="AutoThresholdCheck" Content="自适应阈值 (按图自动定界)"
-                              IsChecked="True" Checked="Params_Changed" Unchecked="Params_Changed"
-                              ToolTipService.ToolTip="自动分析每张图的蒙版灰度分布,自动确定前景/背景的分界,比固定阈值更贴合当前图;勾选后上方两个阈值滑条自动失效"/>
-                    <!-- 边缘羽化 -->
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="边缘羽化" VerticalAlignment="Center" FontSize="12"/>
-                        <Slider x:Name="FeatherSlider" Grid.Column="1" Minimum="0" Maximum="20"
-                                StepFrequency="1" ValueChanged="ParamsSlider_Changed"
-                                ToolTipService.ToolTip="边缘羽化:让抠图边缘柔和过渡(像素,0=锐利边缘)"/>
-                        <TextBlock x:Name="FeatherVal" Grid.Column="2" Text="0" MinWidth="34"
-                                   HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                        <Button Grid.Column="3" Content="重置" FontSize="10" Padding="10,4"
-                                Click="ResetFeatherBtn_Click"
-                                ToolTipService.ToolTip="羽化恢复为 0"/>
-                    </Grid>
-                    <!-- 边缘增强 -->
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="边缘增强" VerticalAlignment="Center" FontSize="12"/>
-                        <Slider x:Name="EdgeSlider" Grid.Column="1" Minimum="0" Maximum="100"
-                                StepFrequency="1" ValueChanged="ParamsSlider_Changed"
-                                ToolTipService.ToolTip="边缘增强:让主体边缘更锐利清晰"/>
-                        <TextBlock x:Name="EdgeVal" Grid.Column="2" Text="0" MinWidth="34"
-                                   HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                        <Button Grid.Column="3" Content="重置" FontSize="10" Padding="10,4"
-                                Click="ResetEdgeBtn_Click"
-                                ToolTipService.ToolTip="边缘增强恢复为 0"/>
-                    </Grid>
-                    <!-- 边缘清理(形态学清洗) -->
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="边缘清理" VerticalAlignment="Center" FontSize="12"/>
-                        <Slider x:Name="MorphSlider" Grid.Column="1" Minimum="0" Maximum="100"
-                                StepFrequency="1" ValueChanged="ParamsSlider_Changed"
-                                ToolTipService.ToolTip="蒙版形态学清洗:去除背景小噪点岛+剥离边缘残留背景(0=关闭;边缘有背景残留时调大)"/>
-                        <TextBlock x:Name="MorphVal" Grid.Column="2" Text="35" MinWidth="34"
-                                   HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                        <Button Grid.Column="3" Content="重置" FontSize="10" Padding="10,4"
-                                Click="ResetMorphBtn_Click"
-                                ToolTipService.ToolTip="恢复当前模型的边缘清理预设"/>
-                    </Grid>
-                    <TextBlock x:Name="CutHint" Style="{StaticResource HintText}" TextWrapping="Wrap"
-                               Text="拿不准主体?双击图片打开预览:「抠图预览」看识别区域(调参数自动刷新),大图可直接预览效果"/>
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="预处理" Style="{StaticResource SectionTitle}"/>
+                        <StackPanel Spacing="4">
+                            <!-- 【2026-11-14】去掉「(降噪模型)」后缀:界面不露引擎名(底层仍是 1x 降噪模型,没换实现)。 -->
+                            <CheckBox x:Name="PreDenoiseCheck" Content="抠图前降噪"
+                                      ToolTipService.ToolTip="先用 AI 1x 降噪再抠图:噪点多、压缩痕迹重的图片边缘更干净"
+                                      AutomationProperties.HelpText="噪点多或压缩痕迹重时开;会多花一点处理时间"
+                                      Checked="Params_Changed" Unchecked="Params_Changed"/>
+                            <Grid x:Name="PreDenoiseLevelRow" ColumnSpacing="8" Margin="24,0,0,0" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="PreDenoiseLevelLabel" Text="降噪强度" VerticalAlignment="Center" FontSize="11" Opacity="0.7"/>
+                                <ComboBox x:Name="PreDenoiseLevelCombo" Grid.Column="1" SelectedIndex="1"
+                                          SelectionChanged="ParamsCombo_Changed"
+                                          AutomationProperties.Name="降噪强度"
+                                          ToolTipService.ToolTip="弱=只去轻微噪点;中=一般素材的稳妥档;强=更干净但可能磨掉细小纹理">
+                                    <ComboBoxItem Content="弱"/>
+                                    <ComboBoxItem Content="中"/>
+                                    <ComboBoxItem Content="强"/>
+                                </ComboBox>
+                            </Grid>
+                            <CheckBox x:Name="PreUpscaleCheck" Content="抠图前超分 2x"
+                                      ToolTipService.ToolTip="先放大 2 倍再抠图:小图输出更大更精细,代价是处理时间变长"
+                                      AutomationProperties.HelpText="小图需要更大输出时开;会明显变慢,输出像素也更大"
+                                      Checked="Params_Changed" Unchecked="Params_Changed"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="主体阈值" Style="{StaticResource SectionTitle}"/>
+                        <CheckBox x:Name="AutoThresholdCheck" Content="自适应阈值"
+                                  IsChecked="True" Checked="Params_Changed" Unchecked="Params_Changed"
+                                  AutomationProperties.HelpText="按每张图的蒙版分布自动确定前景和背景阈值；取消勾选后可手动调整"
+                                  ToolTipService.ToolTip="自动确定每张图片的前景和背景阈值。取消勾选后可手动调整。"/>
+                        <!-- 手动阈值面板:随自适应阈值勾选状态折叠/展开(纯视觉,不改保存字段) -->
+                        <StackPanel x:Name="ManualThresholdPanel" Spacing="2" Visibility="Collapsed">
+                            <!-- 前景阈值 -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" MinWidth="60" MaxWidth="90"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="前景阈值" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+                                <Slider x:Name="FgSlider" Grid.Column="1" Minimum="0" Maximum="255"
+                                        StepFrequency="1" ValueChanged="ParamsSlider_Changed"
+                                        AutomationProperties.Name="前景阈值"
+                                        AutomationProperties.HelpText="高于这个值的像素算主体并保留;调大=多保留边缘"
+                                        ToolTipService.ToolTip="前景阈值:高于这个值的像素算主体(保留);调大=多保留边缘"/>
+                                <TextBlock x:Name="FgVal" Grid.Column="2" Text="128" Width="34"
+                                           HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
+                                <Button x:Name="ResetFgBtn" Grid.Column="3" Content="重置" Style="{StaticResource CompactResetButtonStyle}"
+                                        Click="ResetFgBtn_Click"
+                                        ToolTipService.ToolTip="恢复当前模型的前景阈值预设"/>
+                            </Grid>
+                            <!-- 背景阈值 -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" MinWidth="60" MaxWidth="90"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="背景阈值" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+                                <Slider x:Name="BgSlider" Grid.Column="1" Minimum="0" Maximum="255"
+                                        StepFrequency="1" ValueChanged="ParamsSlider_Changed"
+                                        AutomationProperties.Name="背景阈值"
+                                        AutomationProperties.HelpText="低于这个值的像素算背景并变透明;调大=多去除背景"
+                                        ToolTipService.ToolTip="背景阈值:低于这个值的像素算背景(透明);调大=多去除背景"/>
+                                <TextBlock x:Name="BgVal" Grid.Column="2" Text="64" Width="34"
+                                           HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
+                                <Button x:Name="ResetBgBtn" Grid.Column="3" Content="重置" Style="{StaticResource CompactResetButtonStyle}"
+                                        Click="ResetBgBtn_Click"
+                                        ToolTipService.ToolTip="恢复当前模型的背景阈值预设"/>
+                            </Grid>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="边缘调整" Style="{StaticResource SectionTitle}"/>
+                        <StackPanel Spacing="2">
+                            <!-- 边缘羽化 -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" MinWidth="60" MaxWidth="90"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="边缘羽化" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+                                <Slider x:Name="FeatherSlider" Grid.Column="1" Minimum="0" Maximum="20"
+                                        StepFrequency="1" ValueChanged="ParamsSlider_Changed"
+                                        AutomationProperties.Name="边缘羽化"
+                                        AutomationProperties.HelpText="让抠图边缘柔和过渡;边缘发硬或有锯齿时调大,0 为锐利边缘"
+                                        ToolTipService.ToolTip="边缘羽化:让抠图边缘柔和过渡(像素,0=锐利边缘)"/>
+                                <TextBlock x:Name="FeatherVal" Grid.Column="2" Text="0" Width="34"
+                                           HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
+                                <Button Grid.Column="3" Content="重置" Style="{StaticResource CompactResetButtonStyle}"
+                                        Click="ResetFeatherBtn_Click"
+                                        ToolTipService.ToolTip="羽化恢复为 0"/>
+                            </Grid>
+                            <!-- 边缘增强 -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" MinWidth="60" MaxWidth="90"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="边缘增强" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+                                <Slider x:Name="EdgeSlider" Grid.Column="1" Minimum="0" Maximum="100"
+                                        StepFrequency="1" ValueChanged="ParamsSlider_Changed"
+                                        AutomationProperties.Name="边缘增强"
+                                        AutomationProperties.HelpText="让主体边缘更锐利清晰;主体边缘发糊时调大,过高可能显得生硬"
+                                        ToolTipService.ToolTip="边缘增强:让主体边缘更锐利清晰"/>
+                                <TextBlock x:Name="EdgeVal" Grid.Column="2" Text="0" Width="34"
+                                           HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
+                                <Button Grid.Column="3" Content="重置" Style="{StaticResource CompactResetButtonStyle}"
+                                        Click="ResetEdgeBtn_Click"
+                                        ToolTipService.ToolTip="边缘增强恢复为 0"/>
+                            </Grid>
+                            <!-- 边缘清理(形态学清洗) -->
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" MinWidth="60" MaxWidth="90"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="边缘清理" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+                                <Slider x:Name="MorphSlider" Grid.Column="1" Minimum="0" Maximum="100"
+                                        StepFrequency="1" ValueChanged="ParamsSlider_Changed"
+                                        AutomationProperties.Name="边缘清理"
+                                        AutomationProperties.HelpText="去掉背景里的小噪点,并剥离主体边缘残留的背景色;0 为关闭,边缘有残留时调大"
+                                        ToolTipService.ToolTip="边缘清理:去掉背景里的小噪点,并剥离主体边缘残留的背景色(0=关闭;边缘有背景残留时调大)"/>
+                                <TextBlock x:Name="MorphVal" Grid.Column="2" Text="35" Width="34"
+                                           HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
+                                <Button Grid.Column="3" Content="重置" Style="{StaticResource CompactResetButtonStyle}"
+                                        Click="ResetMorphBtn_Click"
+                                        ToolTipService.ToolTip="恢复当前模型的边缘清理预设"/>
+                            </Grid>
+                            <TextBlock x:Name="CutHint" Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Text="双击图片打开预览：可查看 AI 识别区域与抠图效果"
+                                       ToolTipService.ToolTip="双击图片打开预览：「抠图预览」看识别区域(调参数自动刷新)，大图可直接预览效果"/>
+                        </StackPanel>
+                    </StackPanel>
 
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
@@ -197,20 +225,42 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Button x:Name="ResetBtn" Grid.Column="0" Content="重置参数"
-                                HorizontalAlignment="Stretch" Click="ResetBtn_Click"/>
+                                HorizontalAlignment="Stretch" Click="ResetBtn_Click"
+                                ToolTipService.ToolTip="把模型、阈值、羽化和边缘参数恢复为默认值,不影响已处理的结果"/>
                         <CheckBox x:Name="RememberCheck" Grid.Column="1" Content="记住上次"
                                   VerticalAlignment="Center"
-                                  Checked="Remember_Changed" Unchecked="Remember_Changed"/>
+                                  Checked="Remember_Changed" Unchecked="Remember_Changed"
+                                  ToolTipService.ToolTip="记住当前参数,下次启动自动恢复"/>
                     </Grid>
+
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="输出" Style="{StaticResource SectionTitle}"/>
+                        <TextBox x:Name="OutDirBox" PlaceholderText="默认与源图同目录"
+                                 IsSpellCheckEnabled="False"
+                                 TextChanged="OutDirBox_TextChanged"
+                                 AutomationProperties.Name="输出文件夹"
+                                 ToolTipService.ToolTip="输出文件夹:留空=和源图同目录"/>
+                        <Button Content="选择输出文件夹..." Click="BrowseOut_Click"
+                                HorizontalAlignment="Stretch"
+                                ToolTipService.ToolTip="选择输出保存位置;留空时与源图同目录"/>
+                        <TextBlock Text="多张图片时自动在输出目录创建子文件夹"
+                                   Style="{StaticResource HintText}" TextWrapping="Wrap"/>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}"/>
 
                     <!-- 操作按钮:上一排「开始抠图」(占满变宽),中间「暂停/恢复」,最下方「停止」 -->
                     <StackPanel Spacing="8">
+                        <CheckBox x:Name="SelectedOnlyCheck" Content="只处理选中的项目"
+                                  AutomationProperties.HelpText="列表里只选了一部分图片时勾选;不勾则全部处理"
+                                  ToolTipService.ToolTip="勾选后只处理右侧列表里选中的项;不勾选则处理全部"/>
                         <Button x:Name="RunBtn" Content="开始处理"
                                 Style="{StaticResource AccentButtonStyle}"
                                 HorizontalAlignment="Stretch" MinHeight="48"
-                                IsEnabled="False" Click="RunBtn_Click"/>
-                        <CheckBox x:Name="SelectedOnlyCheck" Content="只处理选中的项目"
-                                  ToolTipService.ToolTip="勾选后只处理右侧列表里选中的项;不勾选则处理全部"/>
+                                IsEnabled="False" Click="RunBtn_Click"
+                                ToolTipService.ToolTip="按当前模型和参数处理列表中的图片;勾选「只处理选中的项目」时只跑选中的那几张"/>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -228,17 +278,16 @@
                         <Button x:Name="CancelBtn" Content="强制结束"
                                 HorizontalAlignment="Stretch" MinHeight="44" Background="#E5484D" Foreground="White"
                                 IsEnabled="False" Click="CancelBtn_Click"
-                                ToolTipService.ToolTip="强制结束当前任务(这次处理会被丢弃;已完成的文件不受影响)。休息时若想跳过休息,请点窗口底部状态栏右侧那个「跳过休息」按钮 —— 本按钮**始终**是「强制结束」,不会变文案"/>
+                                ToolTipService.ToolTip="立即停止当前任务(这次处理会被丢弃,已完成的文件不受影响);休息倒计时请点窗口底部的「跳过休息」"/>
+                        <ProgressBar x:Name="TaskProgress" Minimum="0" Maximum="100" Value="0"/>
                     </StackPanel>
-
-                    <ProgressBar x:Name="TaskProgress" Minimum="0" Maximum="100" Value="0"/>
                     <TextBlock x:Name="TaskStatus" Style="{StaticResource HintText}"
                                TextTrimming="CharacterEllipsis"/>
 
-                    <!-- 日志详情:记录处理过程,自动滚动,超限自动清理 -->
-                    <Border Background="{StaticResource AppPanelBrush}"
-                            BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                            CornerRadius="6" Padding="8,6">
+                    <!-- 日志详情:仅后台文件记录，界面隐藏(保留控件名兼容既有代码) -->
+                    <Border Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                            BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
+                            CornerRadius="5" Padding="8,6">
                         <!-- 滚动条常驻:见 VideoView.xaml 的说明(Auto + 自动折行会成布局循环) -->
                         <ScrollViewer x:Name="TaskLogScroll" MaxHeight="220"
                                       VerticalScrollBarVisibility="Visible"
@@ -254,13 +303,13 @@
         </Border>
 
         <!-- ============ 右侧:列表控件 + 预览覆盖层 ============ -->
-        <Grid Grid.Column="1" Margin="0,0,10,10">
+        <Grid Grid.Column="1" Padding="14,12,14,12">
             <Grid>
                 <local:ImageToolGrid x:Name="ToolGrid"
                                      SelectionChanged="ToolGrid_SelectionChanged"/>
 
                 <!-- 大图预览覆盖层(选中项预览 + AI 主体预览) -->
-                <Grid x:Name="PreviewOverlay" Visibility="Collapsed" Background="#CC0D0F14">
+                <Grid x:Name="PreviewOverlay" Visibility="Collapsed" Margin="-14,-12,-14,-12" Background="{StaticResource AppBgBrush}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
@@ -293,8 +342,10 @@
                         <!-- 「按住查看原图」:用普通 Border(非 Button)实现——WinUI Button 的指针捕获会干扰按住保持,
                              导致按下即触发 PointerCaptureLost 立刻恢复(表现为"按住失效")。Border 手动管理指针,稳定。 -->
                         <Border x:Name="PeekBtn" Grid.Column="1" Padding="16,7" CornerRadius="5"
-                                Background="#D0101014" BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
+                                Background="{StaticResource AppPanelBrush}" BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
                                 VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                                AutomationProperties.Name="按住查看原图"
+                                AutomationProperties.HelpText="按住时临时显示原图,松开恢复;AI 蒙版预览中也会切回原图"
                                 ToolTipService.ToolTip="按住此按钮:临时查看原图;AI 蒙版预览中则临时切回原图。松开恢复"
                                 PointerPressed="PeekBtn_PointerPressed"
                                 PointerReleased="PeekBtn_PointerReleased"
@@ -302,7 +353,8 @@
                                 PointerCaptureLost="PeekBtn_PointerReleased">
                             <TextBlock Text="按住查看原图" FontSize="12" HorizontalAlignment="Center"/>
                         </Border>
-                        <Button Grid.Column="2" Content="关闭预览" FontSize="12" Click="PreviewClose_Click"/>
+                        <Button Grid.Column="2" Content="关闭预览" FontSize="12" Click="PreviewClose_Click"
+                                ToolTipService.ToolTip="关闭预览,返回图片列表"/>
                     </Grid>
                 </Grid>
             </Grid>

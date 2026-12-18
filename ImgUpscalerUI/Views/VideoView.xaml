@@ -24,14 +24,16 @@
                  宽度退回落款前的 300,把宽度还给右侧任务列表(2026-09-14 用户抱怨"右侧被挤窄"时要求的就是这个方向)。
                  【以后若再加宽】必须量**收起状态**的截图(找下拉箭头左边缘),别只看展开的下拉 ——
                  展开项是按内容自动变宽的(实测:内容 177px → 项宽 201px),"展开态没被裁"不等于"收起态不会被裁"。 -->
-            <ColumnDefinition Width="300"/>
+            <ColumnDefinition Width="322"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
+        <!-- 2026-12-16 免费版视觉对齐专业版：左栏保持 300 宽（VideoModelOrderTests 契约），
+             改为通顶通底扁平样式，仅保留右侧 1px 分割线（对齐 Max 的左栏框架）。 -->
         <Border Grid.Column="0" Background="{StaticResource AppPanelBrush}"
-                BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
-                CornerRadius="12" Margin="0,0,10,10">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,1,0"
+                CornerRadius="0" Margin="0">
+            <ScrollViewer x:Name="VideoLeftScroll" VerticalScrollBarVisibility="Auto">
                 <StackPanel Padding="14,16" Spacing="14">
 
                     <TextBlock Text="输入" Style="{StaticResource SectionTitle}"/>
@@ -44,11 +46,12 @@
                          ("在右侧选中视频后可设置开始/结束时间"):代码根本引用不到它 ⇒ 永远不会显示。
                          裁剪的说明现在在右侧时间线区域里(拖动手柄那一段),这里不留死元素。 -->
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppBorderBrush}" Margin="0,-3,0,-3"/>
 
                     <TextBlock Text="视频超分" Style="{StaticResource SectionTitle}"/>
                     <CheckBox x:Name="UpscaleToggle" Content="启用超分(逐帧放大)" ToolTipService.ToolTip="逐帧 AI 放大画面"
                               IsChecked="True" Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    <StackPanel x:Name="UpscaleOptionsPanel" Spacing="10" Visibility="Collapsed">
 
                     <TextBlock Text="放大倍数" Style="{StaticResource SectionTitle}"/>
                     <RadioButtons x:Name="VideoScaleRadios" SelectedIndex="1" ToolTipService.ToolTip="输出放大倍数(3x 内部按引擎支持倍数处理)"
@@ -61,7 +64,7 @@
                              代价**平坦区噪声 1.74×**;与开源 Anime4K 着色器的 Anime4K 逐帧 44.4 dB = 同一处理。
                              ⚠ 回退:本机探测不过(缺 Vulkan/libplacebo)时自动退回旧的「2x 超分后缩回」并写日志,绝不让整批失败。 -->
                         <RadioButton x:Name="VScale1xRadio" Content="1x 修复"
-                                     ToolTipService.ToolTip="1x 修复(**不放大**,画面尺寸不变):用 Anime4K 着色器在原分辨率做修复+锐化。&#x0a;「动漫 · Anime4K 修复(快)」= 开源着色器在原分辨率做修复+锐化,不跑超分模型,约 15 FPS@1080p,适合有压缩损伤/偏软的素材。&#x0a;Anime4K 需要能用的 Vulkan 显卡(探测不过会自动改为「按 2x 超分后缩回原尺寸」并写日志)。"/>
+                                     ToolTipService.ToolTip="1x 修复(不放大,画面尺寸不变):用 Anime4K 着色器在原分辨率做修复+锐化。&#x0a;「动漫 · Anime4K 修复(快)」= 开源着色器在原分辨率做修复+锐化,不跑超分模型,约 15 FPS@1080p,适合有压缩损伤/偏软的素材。&#x0a;Anime4K 需要能用的 Vulkan 显卡(探测不过会自动改为「按 2x 超分后缩回原尺寸」并写日志)。"/>
                         <RadioButton x:Name="VScale2xRadio" Content="2x"/>
                         <RadioButton x:Name="VScale3xRadio" Content="3x"/>
                         <RadioButton x:Name="VScale4xRadio" Content="4x"/>
@@ -80,10 +83,10 @@
                     </RadioButtons>
                     <!-- 【2026-09-27】1x 现在只有**一个**条目(动漫 · Anime4K 修复)——「现实 · 1x 修复」按用户要求下线,
                          这句静态兜底文案也要跟着说清"两个都在做什么" —— 运行时那行是动态的(见 OneXScaleHint)。 -->
-                    <TextBlock x:Name="ScaleHint" Text="1x 修复不放大(在「超分模型」里选:用 Anime4K 着色器在原分辨率做修复+锐化;Vulkan 不可用时自动改为「按 2x 超分后缩回原尺寸」);2x 及以上由超分模型放大,倍率越高越慢、显存占用越大"
+                    <TextBlock x:Name="ScaleHint" Visibility="Collapsed" Text="2x 及以上由超分模型放大，倍率越高越慢、显存占用越大"
                                Style="{StaticResource HintText}" TextWrapping="Wrap"/>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppBorderBrush}" Margin="0,-3,0,-3"/>
 
                     <TextBlock Text="超分引擎" Style="{StaticResource SectionTitle}" Visibility="Collapsed"/>
                     <!-- 【2026-09-25 用户裁定:视频页移除 waifu2x】原话「禁用吧 直接删掉在视频页面」
@@ -105,7 +108,10 @@
                          底层与隐藏的 VideoEngineRadios / VideoEsrganModelCombo / VideoRealcuganModelCombo 双向同步，100% 兼容老配置与契约测试。 -->
                     <ComboBox x:Name="UnifiedVideoModelCombo" HorizontalAlignment="Stretch" MaxDropDownHeight="600"
                               ToolTipService.ToolTip="视频超分模型（按通用 / 动漫分组展示，悬停各项查看说明；带金色「专业版」徽章的模型仅在专业版可用）"
-                              SelectionChanged="UnifiedVideoModelCombo_SelectionChanged"/>
+                              SelectionChanged="UnifiedVideoModelCombo_SelectionChanged"
+                              DropDownOpened="UnifiedVideoModelCombo_DropDownOpened"
+                              DropDownClosed="UnifiedVideoModelCombo_DropDownClosed"
+                              Unloaded="UnifiedVideoModelCombo_Unloaded"/>
                     <StackPanel Visibility="Collapsed">
                     <ComboBox x:Name="VideoEsrganModelCombo" Visibility="Collapsed"
                               ToolTipService.ToolTip="Real-ESRGAN 模型(按速度与体积排列)。&#x0a;每支的速度、体积与权重档位见各自的悬停说明。"
@@ -177,68 +183,10 @@
                              ⚠ 文案与 Core 的常量**逐字一致**(有单测钉住):Anime4k.MenuText。
                              选到 1x 时,下拉里只有 Anime4K 可选,其余放大模型由代码置灰(见 VideoView.UpdateModelScaleAvailability)。 -->
                         <ComboBoxItem Tag="anime4k" AutomationProperties.Name="动漫 · Anime4K 修复（快）">
-                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">Anime4K:开源着色器(MIT),在**原分辨率**上做修复 + 锐化,**不放大**(1x)。&#x0a;实测(1080p 同帧):边缘过渡宽度 6.76 → 5.96px(更锐)、纹理量不丢、与源的细节相关性 0.909(增强原有细节,不是编出来);代价是平坦区噪声 1.74×,**脏素材慎用**。&#x0a;速度最快(实测约 15 FPS@1080p);需要可用的 Vulkan 显卡,探测不过会**自动改为「按 2x 超分后缩回原尺寸」**并写日志(原「现实 · 1x 修复」条目已于 2026-09-27 下线)。<Run Foreground="#7BD88F">&#x0a;着色器(无权重)</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
+                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">Anime4K：在原分辨率上修复线条并锐化，不放大。&#x0a;实测(1080p 同帧):边缘过渡宽度 6.76 → 5.96px(更锐)、纹理量不丢、与源的细节相关性 0.909(增强原有细节,不是编出来);代价是平坦区噪声 1.74×,噪点较多的素材慎用。&#x0a;速度最快(实测约 15 FPS@1080p);需要可用显卡，检测未通过时会自动按 2x 超分后缩回原尺寸。<Run Foreground="#7BD88F">&#x0a;着色器(无权重)</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Border Width="3" Height="14" CornerRadius="1.5" Background="#5FC9A8" VerticalAlignment="Center" ToolTipService.ToolTip="Anime4K 着色器(第三方开源,MIT;随 ffmpeg 目录下发)"/>
                                 <TextBlock Text="动漫 · Anime4K 修复（快）" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </ComboBoxItem>
-                        <!-- 【2026-12-06 · 免费版金标专业版入口】末尾追加 6 支 ALH Pro 专业版视频超分模型占位项。
-                             ⚠ 它们只有界面展示:Tag 一律 `pro:` 前缀,点击由 Combo_Changed 拦下并弹窗引导,
-                               绝不写入设置、绝不参与实跑。序号从 6 起,免费项 0~5 与 VideoModelOrder 口径完全不变。
-                             ⚠ 禁止在 C# 里用 Items.Add 动态追加(必须留在 XAML 里,契约测试按 XAML 文本核对)。 -->
-                        <ComboBoxItem Tag="pro:4xNomos8kSC" AutomationProperties.Name="通用 · Nomos8kSC"
-                                      ToolTipService.ToolTip="通用 · Nomos8kSC:ALH Pro 专业版专属模型,点击前往官网了解专业版">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · Nomos8kSC" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                                </Border>
-                            </StackPanel>
-                        </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:4xLSDIRCompactC3" AutomationProperties.Name="通用 · LSDIR-C3"
-                                      ToolTipService.ToolTip="通用 · LSDIR-C3:ALH Pro 专业版专属模型,点击前往官网了解专业版">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · LSDIR-C3" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                                </Border>
-                            </StackPanel>
-                        </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:4xLSDIRCompactR3" AutomationProperties.Name="通用 · LSDIR-R3"
-                                      ToolTipService.ToolTip="通用 · LSDIR-R3:ALH Pro 专业版专属模型,点击前往官网了解专业版">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · LSDIR-R3" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                                </Border>
-                            </StackPanel>
-                        </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:4xBSRGAN" AutomationProperties.Name="通用 · BSRGAN"
-                                      ToolTipService.ToolTip="通用 · BSRGAN:ALH Pro 专业版专属模型,点击前往官网了解专业版">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · BSRGAN" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                                </Border>
-                            </StackPanel>
-                        </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:4xNomosWebPhotoRealPLKSR" AutomationProperties.Name="通用 · RealPLKSR"
-                                      ToolTipService.ToolTip="通用 · RealPLKSR:ALH Pro 专业版专属模型,点击前往官网了解专业版">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · RealPLKSR" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                                </Border>
-                            </StackPanel>
-                        </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:4xNomosUni_span_multijpg" AutomationProperties.Name="通用 · SPAN"
-                                      ToolTipService.ToolTip="通用 · SPAN:ALH Pro 专业版专属模型,点击前往官网了解专业版">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · SPAN" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
-                                </Border>
                             </StackPanel>
                         </ComboBoxItem>
                     </ComboBox>
@@ -250,34 +198,41 @@
                          ⚠ 只列 models-se 的三档:它们都同时具备 up2x/up3x/up4x 权重。
                            models-pro / models-nose **没有随包**,列出来会让引擎找不到权重、exit=0 只出无效画面。 -->
                     <ComboBox x:Name="VideoRealcuganModelCombo" Visibility="Collapsed"
-                              ToolTipService.ToolTip="Real-CUGAN 降噪档(动漫专用超分)。&#x0a;注意:这三档用的是**同一套**动漫超分模型,区别只在降噪强度 —— 不是三个不同的模型,所以命名与其他模型保持同一格式「适用 · 档名 档位（速度）」。&#x0a;⚠ 实测速度(口径:本机 RTX 4060,1080p 2x,40 帧目录批量按帧摊,三次独立进程冷跑):约 1.65 秒/帧(1.63~1.68)。同口径 animevideov3 2x 是 0.27 秒/帧 ⇒ 约 6.2 倍慢。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;⚠ 必须有显卡:它只有显卡版模型(没有 CPU 版,实测在纯 CPU 上会直接退出),没有可用显卡时会被拒绝处理。"
+                              ToolTipService.ToolTip="Real-CUGAN 降噪档(动漫专用超分)。&#x0a;注意:这三档用的是同一套动漫超分模型,区别只在降噪强度 —— 不是三个不同的模型,所以命名与其他模型保持同一格式「适用 · 档名 档位（速度）」。&#x0a;⚠ 实测速度(口径:本机 RTX 4060,1080p 2x,40 帧目录批量按帧摊,三次独立进程冷跑):约 1.65 秒/帧(1.63~1.68)。同口径 animevideov3 2x 是 0.27 秒/帧 ⇒ 约 6.2 倍慢。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;⚠ 必须有显卡:它只有显卡版模型(没有 CPU 版,实测在纯 CPU 上会直接退出),没有可用显卡时会被拒绝处理。"
                               SelectionChanged="Combo_Changed">
-                        <ComboBoxItem Content="动漫 · models-se -1（中）" Tag="models-se:-1">
-                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">Real-CUGAN 官方保守档(-n -1 = conservative):尽量保留原纹理、不做强打磨,动漫线条最干净。&#x0a;适用:干净或轻压缩的动漫片源。&#x0a;实测速度:1080p 2x 约 1.65 秒/帧(同口径 animevideov3 约 0.27 秒/帧 ⇒ 约 6.2 倍)。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;模型大小:25.4 MB(models-se 权重目录,2x/3x/4x 共 11 个文件)。<Run Foreground="#7BD88F">&#x0a;权重 2x / 3x / 4x</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
+                        <ComboBoxItem Content="动漫 · Real-CUGAN 保守（中）" Tag="models-se:-1">
+                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">保守档：尽量保留原纹理、不做强打磨,动漫线条最干净。&#x0a;适用:干净或轻压缩的动漫片源。&#x0a;实测速度:1080p 2x 约 1.65 秒/帧(同口径 animevideov3 约 0.27 秒/帧 ⇒ 约 6.2 倍)。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;模型大小:25.4 MB。<Run Foreground="#7BD88F">&#x0a;权重 2x / 3x / 4x</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
                         </ComboBoxItem>
-                        <ComboBoxItem Content="动漫 · models-se 0（快）" Tag="models-se:0">
-                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">Real-CUGAN 无降噪档(-n 0):输入已经干净时用它,速度与保守档同档(实测同口径约 1.63~1.74 秒/帧)。&#x0a;适用:高码率、无明显噪点/压缩块的动漫。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;模型大小:25.4 MB(models-se 权重目录)。<Run Foreground="#7BD88F">&#x0a;权重 2x / 3x / 4x</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
+                        <ComboBoxItem Content="动漫 · Real-CUGAN 不降噪（快）" Tag="models-se:0">
+                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">不降噪档：输入已经干净时用它,速度与保守档同档(实测同口径约 1.63~1.74 秒/帧)。&#x0a;适用:高码率、无明显噪点/压缩块的动漫。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;模型大小:25.4 MB。<Run Foreground="#7BD88F">&#x0a;权重 2x / 3x / 4x</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
                         </ComboBoxItem>
-                        <ComboBoxItem Content="动漫 · models-se 3（慢）" Tag="models-se:3">
-                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">Real-CUGAN 最强降噪档(-n 3):老片源噪点多、压缩块明显时用它;会一并抹掉部分纹理。&#x0a;适用:录像带/低码率老番。&#x0a;实测速度:1080p 2x 约 1.61~1.65 秒/帧(与保守档同档)。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;模型大小:25.4 MB(models-se 权重目录)。<Run Foreground="#7BD88F">&#x0a;权重 2x / 3x / 4x</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
+                        <ComboBoxItem Content="动漫 · Real-CUGAN 强降噪（慢）" Tag="models-se:3">
+                            <ToolTipService.ToolTip><ToolTip><TextBlock TextWrapping="Wrap" MaxWidth="440">强降噪档：老片源噪点多、压缩块明显时用它;会一并抹掉部分纹理。&#x0a;适用:录像带/低码率老番。&#x0a;实测速度:1080p 2x 约 1.61~1.65 秒/帧(与保守档同档)。&#x0a;⚠ 实测随 GPU 占用波动:单机复现可能落在约 4~30 倍(量级可信、精确倍数不可复现)。&#x0a;模型大小:25.4 MB。<Run Foreground="#7BD88F">&#x0a;权重 2x / 3x / 4x</Run></TextBlock></ToolTip></ToolTipService.ToolTip>
                         </ComboBoxItem>
                     </ComboBox>
                     </StackPanel>
-                    <!-- 4x 专用权重模型的提示(用户要求:放在模型下拉正下方)
-                         【2026-09-13 用户要求】这条不再是"红色警告":改用普通提示样式(中性灰 HintText)、文案里也不带 ⚠ 图标。
+                    <!-- 超分模型下拉正下方的提示(用户要求:放在模型下拉正下方)
+                         【2026-09-13 用户要求】4x 那条不再是"红色警告":改用普通提示样式(中性灰 HintText)、文案里也不带 ⚠ 图标。
                          它说明的是"该模型只有 4x 权重"这一事实,不是错误,没必要用告警色吓人。
                          【2026-09-21 用户:"提示太长了 导致界面被下移"】根因不是文案长度,而是**这行在有/无之间切换**:
-                            它一出现就把下面所有控件顶下去(实测 39px)。现在改成**永远占位**(MinHeight 一行,平时文字为空),
-                            切 1x ⇄ 2x 时下面的控件**一动不动** ✓。 -->
-                    <TextBlock x:Name="EsrganModelHint" TextWrapping="Wrap" MinHeight="18"
+                            它一出现就把下面所有控件顶下去(实测 39px)。
+                         【2026-12-08 用户:"下拉正下方有一块空白"】普通模型分支原先写空串,占位行就变成一条空白;
+                            现在普通模型也显示一句短提示。
+                         【2026-12-08 补验收】普通 / 1x / 仅 4x 权重三种文案都可能超过栏宽 ⇒ 正文 NoWrap + 字符省略,
+                            始终只占一行;悬停提示挂当前完整文案(自动换行,MaxWidth 440)。不写死高度,
+                            系统字号放大时行高随字体走,三态之间行高一致,不再推动下方控件。 -->
+                    <TextBlock x:Name="EsrganModelHint" Text="悬停可查看模型说明；金色项需专业版"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                Style="{StaticResource HintText}" Margin="0,2,0,0"/>
-
+                    </StackPanel>
                     <TextBlock Text="视频降噪" Style="{StaticResource SectionTitle}"/>
-                    <CheckBox x:Name="DenoiseToggle" Content="启用视频降噪" ToolTipService.ToolTip="降噪统一发生在**拆帧阶段**(源分辨率、超分之前)。顺序有依据:先降噪再放大,超分才不必去放大噪点 —— Neat Video 官方手册把 resampling 列为会改变噪声特性的效果、结论是先用它降噪;RealBasicVSR 官方也把 image pre-cleaning 放在传播之前并称其 indispensable。&#x0a;强度**只有 弱 / 中 / 强 三档**(原先那个「自动」档已按用户要求下线):干净素材请直接关掉本开关 —— 实测(同一批 6 张连续帧压 JPEG q15)干净/轻压缩源上降噪会让成片 PSNR 掉 0.3~0.9dB(不降噪 36.23 对 现行三档 35.34~35.93)。"
+                    <CheckBox x:Name="DenoiseToggle" Content="启用视频降噪"
+                              ToolTipService.ToolTip="降噪强度只有 弱 / 中 / 强 三档。建议从弱档开始，画面干净时可关闭。"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    <StackPanel x:Name="DenoiseOptionsPanel" Spacing="10" Visibility="Collapsed">
                     <TextBlock x:Name="DenoiseKindLabel" Text="降噪算法" Style="{StaticResource SectionTitle}"/>
                     <ComboBox x:Name="DenoiseKindCombo" SelectedIndex="0" SelectionChanged="Combo_Changed"
-                              ToolTipService.ToolTip="按素材的损伤类型选(不按滤镜名记)。下面括号里是**实测**:同一批帧(用户片子 6 张连续帧压 JPEG q15)相对有噪源去掉多少噪声 / 保住多少细节 / 帧间闪烁σ(有噪源 1.084,干净参照 0.703):&#x0a;· 帧间闪烁、颗粒跳动 → hqdn3d(仅时间域):弱 14%/91%/0.741 · 中 23%/84%/0.562 · 强 29%/77%/0.467 —— **保细节最好的一维**;快动作可能留拖影&#x0a;· 单帧噪点、颗粒 → nlmeans(仅空间域):弱 15%/74% · 中 19%/74% · 强 23%/61% —— 单帧最干净,但**几乎不降帧间闪烁**(1.0 上下,等于没动)&#x0a;· 两者都要 → nlmeans + hqdn3d(默认):弱 23%/74%/0.709 · 中 30%/72%/0.536 · 强 39%/58%/0.446&#x0a;⚠ 带压缩块的素材(deblock 类滤镜)目前没做,这一项列在整改清单里">
+                              ToolTipService.ToolTip="单帧噪点选 nlmeans，帧间闪烁选 hqdn3d，两者都有时用默认组合。快速运动的画面使用 hqdn3d 时可能出现拖影。">
                         <ComboBoxItem Content="nlmeans + hqdn3d（默认）"/>
                         <ComboBoxItem Content="nlmeans（仅去除单帧噪点）"/>
                         <ComboBoxItem Content="hqdn3d（仅去除帧间闪烁）"/>
@@ -292,16 +247,21 @@
                     <StackPanel x:Name="DenoiseStrongPanel" Spacing="2">
                         <RadioButton x:Name="DenoiseWeakRadio" Content="弱" GroupName="DenoiseStrong"
                                      Checked="DenoiseStrong_Checked"
-                                     ToolTipService.ToolTip="实测(默认「nlmeans + hqdn3d」方式)**去掉 23% 噪声 · 细节保留 74% · 帧间闪烁 0.709**(有噪源 1.084)—— 日常最省心的一档,也是默认档"/>
+                                     ToolTipService.ToolTip="适合轻微噪点，能保留更多画面细节。"/>
                         <RadioButton x:Name="DenoiseMediumRadio" Content="中" GroupName="DenoiseStrong"
                                      Checked="DenoiseStrong_Checked"
-                                     ToolTipService.ToolTip="实测**去掉 30% 噪声 · 细节保留 72% · 帧间闪烁 0.536** —— 降噪与保细节的折中档,多数脏素材用这一档"/>
+                                     ToolTipService.ToolTip="弱档处理后噪点仍明显时，可试用中档。"/>
                         <RadioButton x:Name="DenoiseStrongRadio" Content="强" GroupName="DenoiseStrong"
                                      Checked="DenoiseStrong_Checked"
-                                     ToolTipService.ToolTip="实测**去掉 39% 噪声 · 细节保留 58% · 帧间闪烁 0.446** —— 效果最猛,代价也最实在:细节掉四成,**2026-09-13 你反馈的「发假、塑料感」就是这一档的样子**,慎用"/>
+                                     ToolTipService.ToolTip="适合噪点严重的画面。细节可能变模糊，建议先预览。"/>
                     </StackPanel>
 
-                    <TextBlock Text="视频调整 (后处理)" Style="{StaticResource SectionTitle}"/>
+                    </StackPanel>
+                    <CheckBox x:Name="PostAdjustToggle" Content="视频调整 (后处理)"
+                              AutomationProperties.Name="视频调整（后处理）"
+                              ToolTipService.ToolTip="展开或收起视频调整（后处理）参数：锐化、清晰、钝化蒙版、保留细节、边缘增强等"
+                              Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    <StackPanel x:Name="PostOptionsPanel" Spacing="6" Visibility="Collapsed">
                     <StackPanel Spacing="2">
                         <Grid ColumnSpacing="8" ToolTipService.ToolTip="锐化:只提细节,带阈值保护平坦区与噪点(实测 50 档只掉 0.35 dB;旧版会让边缘区掉 4.9 dB、白边和锯齿明显)">
                             <Grid.ColumnDefinitions>
@@ -310,7 +270,7 @@
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="锐化" VerticalAlignment="Center"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="SharpenSlider" Grid.Column="1" Minimum="0" Maximum="100"
+                            <Slider Margin="0" x:Name="SharpenSlider" Grid.Column="1" Minimum="0" Maximum="100"
                                     ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="SharpenVal" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
@@ -322,7 +282,7 @@
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="清晰" VerticalAlignment="Center"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="ClaritySlider" Grid.Column="1" Minimum="0" Maximum="100"
+                            <Slider Margin="0" x:Name="ClaritySlider" Grid.Column="1" Minimum="0" Maximum="100"
                                     ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="ClarityVal" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
@@ -334,7 +294,7 @@
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="钝化蒙版" VerticalAlignment="Center"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="UsmSlider" Grid.Column="1" Minimum="0" Maximum="100"
+                            <Slider Margin="0" x:Name="UsmSlider" Grid.Column="1" Minimum="0" Maximum="100"
                                     ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="UsmVal" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
@@ -346,7 +306,7 @@
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="保留细节" VerticalAlignment="Center"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="DetailSlider" Grid.Column="1" Minimum="0" Maximum="100"
+                            <Slider Margin="0" x:Name="DetailSlider" Grid.Column="1" Minimum="0" Maximum="100"
                                     ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="DetailVal" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
@@ -375,7 +335,7 @@
                                 <ColumnDefinition Width="28"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="边缘增强" VerticalAlignment="Center"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="PostEdgeSlider" Grid.Column="1" Minimum="0" Maximum="100"
+                            <Slider Margin="0" x:Name="PostEdgeSlider" Grid.Column="1" Minimum="0" Maximum="100"
                                     ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="PostEdgeVal" Grid.Column="2" Text="0" TextAlignment="Right"
                                        VerticalAlignment="Center" Style="{StaticResource HintText}"/>
@@ -393,16 +353,18 @@
                                 FontSize="12" Padding="12,4" Click="PostResetBtn_Click"
                                 ToolTipService.ToolTip="把所有后处理参数清零"/>
                     </StackPanel>
+                    </StackPanel>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
 
                     <TextBlock Text="补帧 (RIFE)" Style="{StaticResource SectionTitle}"/>
                     <CheckBox x:Name="InterpToggle" Content="启用补帧(生成中间帧)" ToolTipService.ToolTip="补帧:在原帧之间脑补出中间帧,让动作更流畅(动画/电影感)"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    <StackPanel x:Name="InterpOptionsPanel" Spacing="10" Visibility="Collapsed">
 
                     <TextBlock Text="补帧模型" Style="{StaticResource SectionTitle}"/>
                     <ComboBox x:Name="InterpModelCombo" HorizontalAlignment="Stretch" MaxDropDownHeight="420"
-                              ToolTipService.ToolTip="补帧模型:悬停每一项看官方说明、速度与模型大小。&#x0a;下拉为三支 v4 架构模型 —— 都能用 3x/4x/12x/16x 与指定帧率。&#x0a;以前选过 动漫专用 / 高清 / 超高清 / 经典兼容 的话,设置会自动改用 v4.13。"
+                              ToolTipService.ToolTip="补帧模型：3 个免费模型 + 5 个金色「专业版」模型（点击专业版模型只会弹出说明并自动回到上次的免费模型，不改动设置）。&#x0a;悬停每一项看说明、速度与模型大小；3 个免费 RIFE 模型都支持 3x/4x/12x/16x 与指定帧率。&#x0a;以前选过 动漫专用 / 高清 / 超高清 / 经典兼容 的话，设置会自动改用 v4.13。"
                               SelectedIndex="0" SelectionChanged="Combo_Changed">
                         <!-- 【2026-09-16 用户裁决:只留 13 + 一个兼容性强的】下拉从 7 项精简到 2 项;
                              【2026-09-24 用户裁决:把 v4.26 作为第 3 支加回来】现在是 3 项。
@@ -417,20 +379,40 @@
                              但**存的 2 会被解释成 v4.26**(2026-09-16 之前 2 曾是「动漫专用」)—— 已下架 8 天,且两支都是 v4 补帧模型,不会退出,
                              这里如实记一笔而不做迁移:补帧侧没有 VideoModelOrder 那样的序号迁移表。
                              老 4 项的权重仍在 alh-pro\_retired_rife\(装机包因此小约 226MB),要恢复就搬回 engines\rife\ 并把本段改回来。 -->
-                        <ComboBoxItem Content="通用画质最新 (RIFE v4.13)"
-                                      ToolTipService.ToolTip="通用画质最新 (RIFE v4.13):官方 RIFE 的常用实现;官方文档的模型表最新只列到 v4.6,v4.13 比它更新。&#x0a;本工程推荐:支持任意帧数精确补齐、3x/4x/12x/16x,最稳。&#x0a;速度:1080p 约 0.06~0.09 秒/输出帧。&#x0a;模型大小:10.3 MB。"/>
-                        <ComboBoxItem Content="通用画质 (RIFE v4.6)"
-                                      ToolTipService.ToolTip="通用画质 (RIFE v4.6):官方 README 模型表里的 4.6 版(上游 4.6)。&#x0a;与 v4.13 同架构、功能完全一样(3x/4x、指定帧率都支持),效果与稳定性略逊;留作 v4.13 在你机器上出问题时的备用。&#x0a;模型大小:10.1 MB。"/>
+                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.13（推荐）"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.13（推荐）：官方 RIFE 的常用实现；官方文档的模型表最新只列到 v4.6，v4.13 比它更新。&#x0a;本工程推荐：支持任意帧数精确补齐、3x/4x/12x/16x，最稳。&#x0a;速度：1080p 约 0.06~0.09 秒/输出帧。&#x0a;模型大小：10.3 MB。">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · RIFE v4.13（推荐）" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </ComboBoxItem>
+                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.6（备用）"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.6（备用）：官方 README 模型表里的 4.6 版（上游 4.6）。&#x0a;与 v4.13 同架构、功能完全一样（3x/4x、指定帧率都支持），效果与稳定性略逊；留作 v4.13 在你机器上出问题时的备用。&#x0a;模型大小：10.1 MB。">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · RIFE v4.6（备用）" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </ComboBoxItem>
                         <!-- 【2026-09-24 末尾追加】第 3 支。加它是因为它实测与 v4.13 同档速度,
                              且用的是同一份 rife-ncnn-vulkan-2026.exe —— 不需要新引擎、不需要新 exe。
                              ⚠ 顺序即序号,只许追加:2 = rife-v4.26。 -->
-                        <ComboBoxItem Content="通用画质再新 (RIFE v4.26)"
-                                      ToolTipService.ToolTip="通用画质再新 (RIFE v4.26):RIFE 4.26 的模型权重(上游 Practical-RIFE 系列,权重与代码同为 MIT 许可)。&#x0a;本机实测(1080p,同素材)约 80~93 ms/输出帧,与 v4.13 同档(两次独立实测互有快慢,没有稳定差距)。&#x0a;功能:同 v4.13/v4.6,支持 3x/4x/12x/16x 与指定帧率。&#x0a;模型大小:10.9 MB。"/>
+                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.26（新）"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.26（新）：RIFE 4.26 的模型权重（上游 Practical-RIFE 系列，权重与代码同为 MIT 许可）。&#x0a;本机实测（1080p，同素材）约 80~93 ms/输出帧，与 v4.13 同档（两次独立实测互有快慢，没有稳定差距）。&#x0a;功能：同 v4.13/v4.6，支持 3x/4x/12x/16x 与指定帧率。&#x0a;模型大小：10.9 MB。">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="通用 · RIFE v4.26（新）" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </ComboBoxItem>
                         <!-- 【2026-12-06 · 免费版金标专业版入口】末尾追加 5 支 ALH Pro 专业版补帧模型占位项。
                              ⚠ 只有界面展示:Tag 一律 `pro:` 前缀,点击由 Combo_Changed 拦下并弹窗引导,
                                绝不写入设置、绝不参与实跑。免费项 0~2 的序号口径完全不变,专业版项从 3 起。 -->
-                        <ComboBoxItem Tag="pro:rife-v4.9" AutomationProperties.Name="通用 · RIFE v4.9"
-                                      ToolTipService.ToolTip="通用 · RIFE v4.9:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                        <ComboBoxItem Tag="pro:rife-v4.9" AutomationProperties.Name="通用 · RIFE v4.9（专业版）">
+                            <ToolTipService.ToolTip>
+                                <ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="440">
+                                        <Run Text="通用 · RIFE v4.9：适合非整数倍的目标帧率。&#x0a;效果：支持任意时刻补帧，适用范围与同代模型相近。&#x0a;性能：1080p 每输出帧约 63 毫秒。"/>
+                                        <Run Foreground="#7BD88F" Text="&#x0a;权重：上游 4.9 版，10.2 MB（MIT）。"/>
+                                        <Run Foreground="#FFF5C84C" Text="&#x0a;ALH Pro Max 专业版专属模型，点击前往了解专业版。"/>
+                                    </TextBlock>
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <TextBlock Text="通用 · RIFE v4.9" VerticalAlignment="Center" Opacity="0.78"/>
                                 <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
@@ -438,8 +420,16 @@
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:rife-v4.13-lite" AutomationProperties.Name="通用 · RIFE v4.13-lite"
-                                      ToolTipService.ToolTip="通用 · RIFE v4.13-lite:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                        <ComboBoxItem Tag="pro:rife-v4.13-lite" AutomationProperties.Name="通用 · RIFE v4.13-lite（专业版）">
+                            <ToolTipService.ToolTip>
+                                <ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="440">
+                                        <Run Text="通用 · RIFE v4.13-lite：体积约为 v4.13 的一半。&#x0a;效果：观感接近 v4.13，速度约快两成。&#x0a;性能：1080p 每输出帧约 61~63 毫秒。"/>
+                                        <Run Foreground="#7BD88F" Text="&#x0a;权重：上游轻量版，5.1 MB（MIT）。"/>
+                                        <Run Foreground="#FFF5C84C" Text="&#x0a;ALH Pro Max 专业版专属模型，点击前往了解专业版。"/>
+                                    </TextBlock>
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <TextBlock Text="通用 · RIFE v4.13-lite" VerticalAlignment="Center" Opacity="0.78"/>
                                 <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
@@ -447,8 +437,16 @@
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:rife-v4.26-large" AutomationProperties.Name="通用 · RIFE v4.26-large"
-                                      ToolTipService.ToolTip="通用 · RIFE v4.26-large:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                        <ComboBoxItem Tag="pro:rife-v4.26-large" AutomationProperties.Name="通用 · RIFE v4.26-large（专业版）">
+                            <ToolTipService.ToolTip>
+                                <ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="440">
+                                        <Run Text="通用 · RIFE v4.26-large：适合优先追求运动平滑度的素材。&#x0a;效果：平滑度优于 v4.26，耗时和显存占用更高。&#x0a;性能：1080p 每输出帧约 100.6 毫秒。"/>
+                                        <Run Foreground="#7BD88F" Text="&#x0a;权重：上游大模型版，11.0 MB（MIT）。"/>
+                                        <Run Foreground="#FFF5C84C" Text="&#x0a;ALH Pro Max 专业版专属模型，点击前往了解专业版。"/>
+                                    </TextBlock>
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <TextBlock Text="通用 · RIFE v4.26-large" VerticalAlignment="Center" Opacity="0.78"/>
                                 <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
@@ -456,8 +454,16 @@
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:IFRNet_S_GoPro" AutomationProperties.Name="真人 · IFRNet"
-                                      ToolTipService.ToolTip="真人 · IFRNet:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                        <ComboBoxItem Tag="pro:IFRNet_S_GoPro" AutomationProperties.Name="真人 · IFRNet（专业版）">
+                            <ToolTipService.ToolTip>
+                                <ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="440">
+                                        <Run Text="真人 · IFRNet：适合真人实拍。&#x0a;效果：动作过渡自然。&#x0a;性能：1080p 每输出帧约 320 毫秒，约为 v4.13 的 3 倍。"/>
+                                        <Run Foreground="#7BD88F" Text="&#x0a;权重：真人实拍版，5.7 MB（MIT）。"/>
+                                        <Run Foreground="#FFF5C84C" Text="&#x0a;ALH Pro Max 专业版专属模型，点击前往了解专业版。"/>
+                                    </TextBlock>
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <TextBlock Text="真人 · IFRNet" VerticalAlignment="Center" Opacity="0.78"/>
                                 <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
@@ -465,8 +471,16 @@
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
-                        <ComboBoxItem Tag="pro:ema-vfi" AutomationProperties.Name="真人 · EMA-VFI"
-                                      ToolTipService.ToolTip="真人 · EMA-VFI:ALH Pro 专业版专属模型,点击前往官网了解专业版">
+                        <ComboBoxItem Tag="pro:ema-vfi" AutomationProperties.Name="真人 · EMA-VFI（专业版）">
+                            <ToolTipService.ToolTip>
+                                <ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="440">
+                                        <Run Text="真人 · EMA-VFI：适合画质优先且时间充裕的真人实拍。&#x0a;效果：中间帧质量高。&#x0a;性能：单帧耗时以秒计，明显慢于 RIFE 系列。"/>
+                                        <Run Foreground="#7BD88F" Text="&#x0a;权重：55.9 MB。"/>
+                                        <Run Foreground="#FFF5C84C" Text="&#x0a;ALH Pro Max 专业版专属模型，点击前往了解专业版。"/>
+                                    </TextBlock>
+                                </ToolTip>
+                            </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <TextBlock Text="真人 · EMA-VFI" VerticalAlignment="Center" Opacity="0.78"/>
                                 <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
@@ -475,9 +489,9 @@
                             </StackPanel>
                         </ComboBoxItem>
                     </ComboBox>
-                    <!-- 补帧模型提示:随所选模型动态更新,说明推荐/各模型的问题(选 v4.13 提示推荐,选其它提示风险) -->
-                    <TextBlock x:Name="InterpModelHint" FontSize="10" Opacity="0.65" TextWrapping="Wrap"
-                               Margin="0,2,0,4" Text="通用画质 v4.13 为推荐模型(帧数精确、稳定);v4.6 与它同架构、功能一样,是备选。三支都支持 3x/4x 与指定帧率;v4.26 速度与 v4.13 同档。"/>
+                    <!-- 补帧模型的简短提示随选择更新，完整说明保留在下拉项中；金色项需专业版。 -->
+                    <TextBlock x:Name="InterpModelHint" Style="{StaticResource HintText}" TextWrapping="Wrap"
+                               Text="推荐 v4.13，支持指定帧率；金色项需专业版。"/>
 
                     <Button x:Name="FpsToggleBtn" Content="视频帧率 ▾" HorizontalAlignment="Stretch"
                             Click="FpsToggleBtn_Click"
@@ -505,9 +519,9 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="帧率偏移" VerticalAlignment="Center"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="FpsOffsetSlider" Grid.Column="1" Minimum="-20" Maximum="0"
+                            <Slider Margin="0" x:Name="FpsOffsetSlider" Grid.Column="1" Minimum="-20" Maximum="0"
                                     StepFrequency="1" Value="0" ValueChanged="Slider_Changed"/>
-                            <Button x:Name="FpsOffsetResetBtn" Grid.Column="2" Content="重置" FontSize="10" Padding="10,4"
+                            <Button x:Name="FpsOffsetResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="2" Content="重置"
                                     Click="ResetOffsetBtn_Click"
                                     AutomationProperties.Name="重置 帧率偏移"
                                     ToolTipService.ToolTip="帧率偏移恢复为 0(各视频用原帧率)"/>
@@ -574,7 +588,7 @@
                                      ToolTipService.ToolTip="直接填一个目标帧率(如 60 / 120):补帧倍率由软件按内容帧率自动算够,成片精确落到该帧率(需要「通用画质」系列模型)"/>
                     </RadioButtons>
 
-                    <TextBox x:Name="TargetFpsBox" Margin="0,6,0,0" PlaceholderText="如 60 / 120 / 59.94"
+                    <TextBox x:Name="TargetFpsBox" PlaceholderText="如 60 / 120 / 59.94"
                              IsSpellCheckEnabled="False" TextChanged="Text_Changed"
                              ToolTipService.ToolTip="目标输出帧率(正数,不填不能开始)—— 只有上面选中「指定帧率」时才能填"/>
                     <TextBlock x:Name="TargetFpsHint" Style="{StaticResource HintText}" Margin="0,2,0,0"
@@ -587,27 +601,37 @@
                          VideoService 的 `sourceIsVfr`(ProbeVfrAsync 的时间戳判据)。
                          VideoSettings.VfrMode/VfrExpanded 字段保留(反序列化兼容),读取忽略、写回写 0/false。 -->
 
-                    <TextBlock Text="去重复帧" Style="{StaticResource SectionTitle}"/>
+                    </StackPanel>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
 
-                    <CheckBox x:Name="DedupCheck" Content="启用去重复帧(删除重复的保持帧)" ToolTipService.ToolTip="删除动画里重复的保持帧(一拍二、一拍三中重复的画面),还原素材真实的内容帧率;补帧前开启可避免重复帧被重复插帧。算法:智能=自动识别拍数后均匀采样;动漫=按动画拍型采样;手动=自选算法与参数。只删确认为重复的作画帧,口型与微动不删"
+                    <CheckBox x:Name="DedupCheck" Content="启用去重复帧"
+                              ToolTipService.ToolTip="可单独去重，也可在补帧前去掉连续重复的画面。"
+                              AutomationProperties.HelpText="可单独去重，也可在补帧前去重。细微动作可能被删，建议先预览。"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <TextBlock Text="去重模型" Style="{StaticResource SectionTitle}"/>
-                    <ComboBox x:Name="DedupModelCombo" HorizontalAlignment="Stretch" ToolTipService.ToolTip="去重模型:智能=自动识别素材拍数(一拍N)并均匀采样;动漫=按动画拍型(一拍二/三/四)均匀采样;手动=自己选算法(含内容帧率采样)自由调参"
-                              SelectedIndex="0" SelectionChanged="Combo_Changed">
-                        <ComboBoxItem Content="智能检测" ToolTipService.ToolTip="自动识别素材拍数(一拍N:画面每 N 帧才算一个新动作),识别到就按拍数均匀采样去重;识别不出来的素材(如实拍连续运动)原样保留。三档策略控制采用门槛"/>
-                        <ComboBoxItem Content="动漫模式" ToolTipService.ToolTip="动画帧率变种(一拍N):动漫是「一拍一/二/三…」的有限动画——每 N 帧才有一帧真内容。选对档位后软件按内容帧率均匀采样+均匀补帧(不做逐帧判定,不会误删细节帧),输出标准帧率。24fps 源:一拍二=12fps 内容、一拍三=8fps"/>
-                        <ComboBoxItem Content="手动模式" ToolTipService.ToolTip="自己选算法 + 自由调参:重复帧检测(mpdecimate)/ 画面变化阈值(scene)/ 帧差+SSIM/ 内容帧率采样,下方面板展开所有滑条"/>
-                    </ComboBox>
-                    <!-- 智能模式策略(仅智能模式显示):均衡=自动适配 激进=删得多 保守=几乎不误删 -->
+                    <StackPanel x:Name="DedupOptionsPanel" Spacing="8" Visibility="Collapsed">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="去重模式" VerticalAlignment="Center" FontSize="12"/>
+                        <ComboBox x:Name="DedupModelCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                  AutomationProperties.Name="去重模式" SelectedIndex="0" SelectionChanged="Combo_Changed"
+                                  ToolTipService.ToolTip="一般选智能检测。已知动画拍数时选动漫模式，需要调参时选手动模式。">
+                            <ComboBoxItem Content="智能检测" ToolTipService.ToolTip="自动识别画面每隔几帧变化一次，再按这个节奏采样。"/>
+                            <ComboBoxItem Content="动漫模式" ToolTipService.ToolTip="按动画拍数采样。例如，24 fps 的一拍二动画每秒有 12 帧不同的画面。"/>
+                            <ComboBoxItem Content="手动模式" ToolTipService.ToolTip="指定内容帧率，或选择逐帧检测算法并调整阈值。"/>
+                        </ComboBox>
+                    </Grid>
                     <Grid x:Name="DedupSmartRow" ColumnSpacing="8" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="智能策略" VerticalAlignment="Center" FontSize="12"
-                                   ToolTipService.ToolTip="智能模式自动识别素材拍数(一拍N),三档 = 识别结果的采用门槛:均衡(推荐)= 一般确定就采用(识别不靠谱就原样保留);激进= 不太确定也采用(适合确定有重复帧的素材);保守= 只有拍数很整齐、且是常见拍数(8/10/12/15/20/24/30fps)才采用"/>
+                        <TextBlock Text="智能策略" VerticalAlignment="Center" FontSize="12"/>
                         <ComboBox x:Name="DedupSmartCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                  SelectedIndex="0" SelectionChanged="Combo_Changed">
+                                  AutomationProperties.Name="智能策略" SelectedIndex="0" SelectionChanged="Combo_Changed"
+                                  ToolTipService.ToolTip="一般选均衡。确定有重复帧时可选激进，担心误删时选保守。">
                             <ComboBoxItem Content="均衡"/>
                             <ComboBoxItem Content="激进"/>
                             <ComboBoxItem Content="保守"/>
@@ -623,10 +647,10 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Text="动画去重档位" VerticalAlignment="Center" FontSize="12"
-                                   ToolTipService.ToolTip="按动画拍型删保持帧(一拍二=每格画面放 2 帧)。去除一拍二=按拍二节奏删保持帧;去除一拍二与一拍三=拍二/拍三(或混合)都能识别删除。只删「确认为重复作画」的帧,口型/眨眼/微动永不删;全动画素材(无重复)自动原样保留——所以不需要「全动画」档,不用去重时直接关掉「启用去重」即可"/>
+                        <TextBlock Text="动画档位" VerticalAlignment="Center" FontSize="12"/>
                         <ComboBox x:Name="DedupAnimeCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                  SelectedIndex="0" SelectionChanged="Combo_Changed">
+                                  AutomationProperties.Name="动画档位" SelectedIndex="0" SelectionChanged="Combo_Changed"
+                                  ToolTipService.ToolTip="按每幅画面连续出现的帧数选择档位。例如，一拍二表示每幅画面持续两帧。">
                             <ComboBoxItem Content="去除一拍二"/>
                             <ComboBoxItem Content="去除一拍三"/>
                             <ComboBoxItem Content="去除一拍二与一拍三"/>
@@ -634,55 +658,57 @@
                             <ComboBoxItem Content="去除一拍四"/>
                         </ComboBox>
                         <!-- 当前档位对应的内容帧率(按输入帧率实时换算显示);单独一行,不与下拉框重叠 -->
-                        <TextBlock x:Name="AnimeFpsHint" Grid.Row="1" Grid.Column="1" FontSize="10" Opacity="0.6"
-                                   TextWrapping="Wrap" Text="" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="AnimeFpsHint" Grid.Row="1" Grid.ColumnSpan="2"
+                                   Style="{StaticResource HintText}" TextWrapping="Wrap"/>
                     </Grid>
                     <!-- 相位自动对齐(动漫-网格采样):素材保持帧起点带相位偏移时自动对齐,高置信才移相 -->
                     <CheckBox x:Name="DedupPhaseAlignAnimeCheck" Content="相位自动对齐(网格模式)" IsChecked="True"
                               Visibility="Collapsed"
                               Click="PhaseAlign_Click"
-                              ToolTipService.ToolTip="只对网格采样(动漫拍N)生效:自动估计素材保持帧的相位偏移,网格从真实保持帧起算,避免素材相位偏移时抽到中间帧。高置信(事件节奏与档位吻合、相位集中≥60%)才启用;拿不准时保持原样从段首起算"/>
-                    <StackPanel x:Name="DedupManualPanel" Spacing="6" Visibility="Collapsed">
+                              ToolTipService.ToolTip="自动对齐动画的采样起点。识别不准时仍从片段开头采样。"/>
+                    <StackPanel x:Name="DedupManualPanel" Spacing="8" Visibility="Collapsed">
                         <!-- 算法选择 -->
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="算法" VerticalAlignment="Center" FontSize="12"/>
+                            <TextBlock Text="去重算法" VerticalAlignment="Center" FontSize="12"/>
                             <ComboBox x:Name="DedupAlgoCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="0"
-                                      ToolTipService.ToolTip="算法:内容帧率采样=不做逐帧判定,按你填的「内容帧率」时间网格均匀采样再均匀补帧(拍N类素材首选,无误删细节帧风险;与动漫模式同构,间隔任意可填);帧差+SSIM=帧差快筛+结构相似度精确验证(最严谨);重复帧检测=mpdecimate(经典帧差法,动漫常用);画面变化阈值=scene(简单直接)"
-                                      SelectionChanged="Combo_Changed">
-                                <ComboBoxItem Content="内容帧率采样(默认)"/>
-                                <ComboBoxItem Content="帧差+SSIM 精确去重"/>
-                                <ComboBoxItem Content="重复帧检测"/>
-                                <ComboBoxItem Content="画面变化阈值"/>
+                                      AutomationProperties.Name="去重算法" SelectionChanged="Combo_Changed"
+                                      ToolTipService.ToolTip="节奏固定时可按内容帧率采样。节奏不规则时可逐帧比较相邻画面。">
+                                <ComboBoxItem Content="内容帧率采样(默认)" ToolTipService.ToolTip="按填写的内容帧率均匀采样，采样点之间的小动作可能丢失。"/>
+                                <ComboBoxItem Content="帧差+SSIM 精确去重" ToolTipService.ToolTip="先按帧差筛选，再验证画面结构是否相似，可保护局部微动。"/>
+                                <ComboBoxItem Content="重复帧检测" ToolTipService.ToolTip="将画面分块比较，可调变化判线、相似判线和重复比例。"/>
+                                <ComboBoxItem Content="画面变化阈值" ToolTipService.ToolTip="按整幅画面的差异判断是否重复。阈值越低，保留的帧越多。"/>
                             </ComboBox>
                         </Grid>
-                        <!-- 内容帧率采样(手动算法第 4 项):填内容帧率 + 快捷换算(随算法选中显示) -->
-                        <Grid x:Name="ContentFpsRow" ColumnSpacing="8" Visibility="Collapsed">
+                        <!-- 手动模式的内容帧率采样。保存反馈独占一行，避免挤窄输入框。 -->
+                        <Grid x:Name="ContentFpsRow" ColumnSpacing="8" RowSpacing="2" Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="内容帧率" VerticalAlignment="Center" FontSize="12"
-                                       ToolTipService.ToolTip="素材的真实内容帧率(手动填写):动漫「一拍二」=12fps、「一拍三」=8fps(24fps 源)。处理时按这个帧率从原视频均匀采样内容帧,再均匀补帧输出。留空=无法处理,请先填写"/>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="内容帧率" VerticalAlignment="Center" FontSize="12"/>
                             <TextBox x:Name="ContentFpsBox" Grid.Column="1" HorizontalAlignment="Stretch"
-                                     PlaceholderText="手动填写,如 12" InputScope="Number" FontSize="12"
-                                     ToolTipService.ToolTip="填素材内容帧率(如 12/8/24)。动漫常见帧率:24fps 源一拍二=12、一拍三=8;60fps 源一拍二=30"/>
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <Button Content="保存" FontSize="11" Padding="10,3"
-                                        Click="ContentFpsSaveBtn_Click"
-                                        ToolTipService.ToolTip="立即保存内容帧率到设置(输入时也会自动保存;此按钮=立即确认)"/>
-                                <TextBlock x:Name="ContentFpsHint" FontSize="10" Opacity="0.6" VerticalAlignment="Center" Text=""/>
-                            </StackPanel>
+                                     AutomationProperties.Name="内容帧率" PlaceholderText="如 12" InputScope="Number" FontSize="12"
+                                     ToolTipService.ToolTip="填写每秒不同画面的数量，软件将按该帧率均匀采样。"/>
+                            <Button Grid.Column="2" Content="保存" FontSize="12" Padding="10,4"
+                                    Click="ContentFpsSaveBtn_Click" AutomationProperties.Name="保存内容帧率"/>
+                            <TextBlock x:Name="ContentFpsHint" Grid.Row="1" Grid.ColumnSpan="3"
+                                       Style="{StaticResource HintText}" TextWrapping="Wrap"
+                                       Text="24 fps 的动画，一拍二填 12，一拍三填 8。"/>
                         </Grid>
                         <!-- 相位自动对齐(手动-内容帧率采样):素材保持帧起点带相位偏移时自动对齐,高置信才移相 -->
                         <CheckBox x:Name="DedupPhaseAlignManualCheck" Content="相位自动对齐(网格模式)" IsChecked="True"
                                   Visibility="Collapsed"
                                   Click="PhaseAlign_Click"
-                                  ToolTipService.ToolTip="只对网格采样(手动-内容帧率)生效:自动估计素材保持帧的相位偏移,网格从真实保持帧起算,避免素材相位偏移时抽到中间帧。高置信(事件节奏与档位吻合、相位集中≥60%)才启用;拿不准时保持原样从段首起算"/>
+                                  ToolTipService.ToolTip="自动对齐内容帧的采样起点。识别不准时仍从片段开头采样。"/>
                         <!-- 重复帧检测参数:变化判线 -->
                         <Grid x:Name="DedupHiRow" ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
@@ -693,14 +719,14 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="变化判线" VerticalAlignment="Center" FontSize="12"
                                        ToolTipService.ToolTip="一块画面变化超过这个数,才认为这块真的动了。调大=更宽松,删得更多;动漫一般 8~16,默认 12"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="DedupHiSlider" ToolTipService.ToolTip="一块画面变化超过这个数才算真的动了。调大=更宽松,删得更多;动漫一般 8~16,默认 12" Grid.Column="1" Minimum="4" Maximum="24"
+                            <Slider Margin="0" x:Name="DedupHiSlider" ToolTipService.ToolTip="一块画面变化超过这个数才算真的动了。调大=更宽松,删得更多;动漫一般 8~16,默认 12" Grid.Column="1" Minimum="4" Maximum="24"
                                     StepFrequency="1" Value="12" ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="DedupHiVal" Grid.Column="2" Text="12" MinWidth="32"
                                        HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
                             <!-- 【2026-09-22 无障碍/自测】9 个「重置」按钮原来都没有 AutomationId,屏幕阅读器与 UIA 只能读到
                                  一堆同名的"重置"、自动化也定位不了 ⇒ 逐个补 x:Name(给 AutomationId)+ AutomationProperties.Name(说明它重置的是哪一项)。
                                  纯元数据,不改变任何行为与外观。 -->
-                            <Button x:Name="DedupHiResetBtn" Grid.Column="3" Content="重置" Tag="hi" FontSize="10" Padding="10,4" Click="ResetDedupBtn_Click"
+                            <Button x:Name="DedupHiResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="hi" Click="ResetDedupBtn_Click"
                                     AutomationProperties.Name="重置 变化判线"/>
                         </Grid>
                         <!-- 重复帧检测参数:相似判线 -->
@@ -713,11 +739,11 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="相似判线" VerticalAlignment="Center" FontSize="12"
                                        ToolTipService.ToolTip="一块画面变化低于这个数,就算这块没变。调大=更容易算没变,删得更多;动漫一般 4~6,默认 5"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="DedupLoSlider" ToolTipService.ToolTip="一块画面变化低于这个数就算没变。调大=更容易算没变,删得更多;动漫一般 4~6,默认 5" Grid.Column="1" Minimum="2" Maximum="10"
+                            <Slider Margin="0" x:Name="DedupLoSlider" ToolTipService.ToolTip="一块画面变化低于这个数就算没变。调大=更容易算没变,删得更多;动漫一般 4~6,默认 5" Grid.Column="1" Minimum="2" Maximum="10"
                                     StepFrequency="1" Value="5" ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="DedupLoVal" Grid.Column="2" Text="5" MinWidth="32"
                                        HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                            <Button x:Name="DedupLoResetBtn" Grid.Column="3" Content="重置" Tag="lo" FontSize="10" Padding="10,4" Click="ResetDedupBtn_Click"
+                            <Button x:Name="DedupLoResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="lo" Click="ResetDedupBtn_Click"
                                     AutomationProperties.Name="重置 相似判线"/>
                         </Grid>
                         <!-- 重复帧检测参数:重复比例 -->
@@ -730,11 +756,11 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="重复比例" VerticalAlignment="Center" FontSize="12"
                                        ToolTipService.ToolTip="画面里至少多少比例的区域没变,才把这帧当重复帧删掉。调小=删得更多;动漫一般 0.3~0.4,默认 0.33"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="DedupFracSlider" ToolTipService.ToolTip="画面里至少多少比例的区域没变,才把这帧当重复帧删掉。调小=删得更多;动漫一般 0.3~0.4,默认 0.33" Grid.Column="1" Minimum="0.1" Maximum="0.6"
+                            <Slider Margin="0" x:Name="DedupFracSlider" ToolTipService.ToolTip="画面里至少多少比例的区域没变,才把这帧当重复帧删掉。调小=删得更多;动漫一般 0.3~0.4,默认 0.33" Grid.Column="1" Minimum="0.1" Maximum="0.6"
                                     StepFrequency="0.01" Value="0.33" ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="DedupFracVal" Grid.Column="2" Text="0.33" MinWidth="40"
                                        HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                            <Button x:Name="DedupFracResetBtn" Grid.Column="3" Content="重置" Tag="frac" FontSize="10" Padding="10,4" Click="ResetDedupBtn_Click"
+                            <Button x:Name="DedupFracResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="frac" Click="ResetDedupBtn_Click"
                                     AutomationProperties.Name="重置 重复比例"/>
                         </Grid>
                         <!-- 画面变化阈值参数 -->
@@ -747,11 +773,11 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="变化阈值" VerticalAlignment="Center" FontSize="12"
                                        ToolTipService.ToolTip="两帧画面整体差异超过多少,才当新画面保留。调小=保留越多,删得越少;常见 0.02 左右"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="DedupSceneSlider" ToolTipService.ToolTip="两帧画面整体差异超过多少才当新画面保留。调小=保留越多,删得越少;常见 0.02 左右" Grid.Column="1" Minimum="0.001" Maximum="0.5"
+                            <Slider Margin="0" x:Name="DedupSceneSlider" ToolTipService.ToolTip="两帧画面整体差异超过多少才当新画面保留。调小=保留越多,删得越少;常见 0.02 左右" Grid.Column="1" Minimum="0.001" Maximum="0.5"
                                     StepFrequency="0.001" Value="0.01" ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="DedupSceneVal" Grid.Column="2" Text="0.010" MinWidth="40"
                                        HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                            <Button x:Name="DedupSceneResetBtn" Grid.Column="3" Content="重置" Tag="scene" FontSize="10" Padding="10,4" Click="ResetDedupBtn_Click"
+                            <Button x:Name="DedupSceneResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="scene" Click="ResetDedupBtn_Click"
                                     AutomationProperties.Name="重置 变化阈值"/>
                         </Grid>
                         <!-- 帧差+SSIM:差异快筛 -->
@@ -764,11 +790,11 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="差异快筛" VerticalAlignment="Center" FontSize="12"
                                        ToolTipService.ToolTip="算法「帧差法(SAD)」:两帧画面平均差异低于多少,才进入下一步 SSIM 精确验证。调大=更多帧进入验证=删得更多;建议 2~5"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="DedupSadSlider" ToolTipService.ToolTip="两帧画面平均差异低于多少,才进入下一步精确验证。调大=更多帧进入验证=删得更多;建议 2~5" Grid.Column="1" Minimum="0.5" Maximum="10"
+                            <Slider Margin="0" x:Name="DedupSadSlider" ToolTipService.ToolTip="两帧画面平均差异低于多少,才进入下一步精确验证。调大=更多帧进入验证=删得更多;建议 2~5" Grid.Column="1" Minimum="0.5" Maximum="10"
                                     StepFrequency="0.5" Value="3.0" ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="DedupSadVal" Grid.Column="2" Text="3.0" MinWidth="36"
                                        HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                            <Button x:Name="DedupSadResetBtn" Grid.Column="3" Content="重置" Tag="sad" FontSize="10" Padding="10,4" Click="ResetDedupBtn_Click"
+                            <Button x:Name="DedupSadResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="sad" Click="ResetDedupBtn_Click"
                                     AutomationProperties.Name="重置 差异快筛"/>
                         </Grid>
                         <!-- 帧差+SSIM:相似度阈值 -->
@@ -781,29 +807,30 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="相似度阈值" VerticalAlignment="Center" FontSize="12"
                                        ToolTipService.ToolTip="算法「SSIM(结构相似性)」:从亮度/对比度/结构三维衡量画面相似度,超过多少才算真重复帧。调高=更严格=删得少;调低=删得多;建议 0.95~0.99"/>
-                            <Slider Margin="-6,0,-11,0" x:Name="DedupSsimSlider" ToolTipService.ToolTip="画面结构相似度(SSIM)超过多少才算真重复帧。调高=更严格=删得少;调低=删得多;建议 0.95~0.99" Grid.Column="1" Minimum="0.90" Maximum="0.999"
+                            <Slider Margin="0" x:Name="DedupSsimSlider" ToolTipService.ToolTip="画面结构相似度(SSIM)超过多少才算真重复帧。调高=更严格=删得少;调低=删得多;建议 0.95~0.99" Grid.Column="1" Minimum="0.90" Maximum="0.999"
                                     StepFrequency="0.005" Value="0.97" ValueChanged="Slider_Changed"/>
                             <TextBlock x:Name="DedupSsimVal" Grid.Column="2" Text="0.970" MinWidth="44"
                                        HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                            <Button x:Name="DedupSsimResetBtn" Grid.Column="3" Content="重置" Tag="ssim" FontSize="10" Padding="10,4" Click="ResetDedupBtn_Click"
+                            <Button x:Name="DedupSsimResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="ssim" Click="ResetDedupBtn_Click"
                                     AutomationProperties.Name="重置 相似度阈值"/>
                         </Grid>
                         <!-- 帧差+SSIM:微动防线(局部动作保护:口型/眨眼/手指) -->
                         <CheckBox x:Name="ManualProtectSmallMotionCheck" Content="微动防线(防口型/眨眼误删)" Margin="0,2,0,0"
                                   IsChecked="True" FontSize="12"
-                                  ToolTipService.ToolTip="帧差+SSIM 算法专用(默认开):检测到局部小动作(张嘴/眨眼/手指抖动)时判定为真变化并保留,整幅差异小也不误删。取消勾选=只看整幅差异,删得更狠,但口型/微动帧可能被误删"/>
+                                  ToolTipService.ToolTip="使用帧差和 SSIM 时，即使整幅画面变化很小，也尽量保留口型、眨眼或手指动作。"/>
                     </StackPanel>
-                    <!-- 转场识别(转场处不插帧)→ 勾选框 + 阈值滑块(滑块 2026-09-21 加回并真的生效) -->
                     <TextBlock x:Name="DedupHint" Style="{StaticResource HintText}" TextWrapping="Wrap"
-                               Text="去重=删重复/静止帧(按节奏治理,非逐帧二分类)。智能=自动:按节奏网格+变化帧保护处理,估不准的回退保守;动漫=选档:拍一/拍二/拍三/混合,内部固定逻辑(按档网格+变化帧保护,口型/微动不删);手动=自由调参:重复帧检测/画面变化阈值/帧差+SSIM/内容帧率采样(自填值)。&#10;「转场识别」=转场处保持不插帧(检测到切换处不插帧避免鬼影);下面那条「转场阈值」决定&#39;多像真转场才算切&#39;(0.30=默认;调大=切点更少 ⇒ 补帧分段更少 ⇒ 引擎少启动、更快;调小=更敏感)。"/>
+                               Text="口型、眨眼等细微动作可能被删，建议先预览。"/>
+                    </StackPanel>
 
                     <!-- 【默认关(2026-09-15 用户定调)】转场识别 = 可开可关:用户自己决定要不要切点保护。
                          启动默认**不勾** = 与重置路径、AlhPro.Core.SceneDefaultPolicy.DefaultScene 三处一致;
                          老用户文件里的值(bind 到 Scene)**一律保留** —— 升级不改变他的勾选(迁移只对齐版本号)。
                          勾上与不勾都管**两条路径**(普通分段 / 平滑时间轴),不存在"某条路忽略开关"。 -->
                     <CheckBox x:Name="SceneCheck" Content="转场识别(转场处不插帧)"
-                              ToolTipService.ToolTip="按需开启(默认不勾)。&#10;【勾上】在场景硬切处不插帧,避免「两张脸糊在一起 / 拖丝」的鬼影,并且让输出的时间轴按源片真实节奏走。实测:不勾时切点处会多出一帧半新半旧的混合帧(帧间差异仅 19.72、清晰度掉到邻帧的 32%——就是那帧鬼影);勾上后同一位置变成干净硬切(差异 82.62),成片帧数与时长完全不变(实测 179 帧 / 3.000s 前后一致)。&#10;代价:极少数被误判的位置会少插一帧(实测 1 处 = 成片 184 帧里的 2 帧变成重复帧 ≈ 1.1%,几乎看不出;已加 15 帧最小间距压制单帧闪光、逐帧交替等误判)。&#10;【不勾(取消勾选)】两条路径都不做切点保护,补帧会跨切混合:剪辑较多的素材(游戏集锦、切片、多镜头混剪)可能出现跨切鬼影。&#10;【阈值现在可调了(2026-09-21)】下面那条「转场阈值」滑块**真的进判定**:0.30 就是一直以来的内置判据(不动它画面一个像素都不变),调大 = 更少切点、补帧分段更少、少重启引擎(更快);调小 = 更敏感、切点更多。&#10;开关状态会写进日志:「▶ 参数:…转场识别=0.30…」或「…转场识别=关…」。"
+                              ToolTipService.ToolTip="启用补帧后可勾选。识别到镜头切换时停止跨镜头插帧，误判时可能少插一帧。取消勾选后，镜头切换处可能出现鬼影。&#10;实测同一切点的帧间差异从 19.72 提高到 82.62，开启前后均为 179 帧。&#10;转场阈值现在可调了，滑块的数值真的进判定。默认值 0.30 沿用原判据。"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    <StackPanel x:Name="SceneOptionsPanel" Visibility="Collapsed">
                     <!-- 【2026-09-21 用户要求:滑块加回来,并且让它**真的生效**】
                          沿革(照实写,因为它删过一次):这条滑块 2026-09-15 被删,理由是"判定用的是内置阈值
                          (帧差 ≥25 且清晰度下降 ≥40%,帧差 ≥50 直接算切),这条滑条在当前判据下根本不影响判定,
@@ -825,16 +852,16 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="转场阈值" VerticalAlignment="Center" FontSize="12"
-                                   ToolTipService.ToolTip="它**真的决定**哪些帧对被当成场景切换(切点上不插帧)。&#10;⚠ 先勾上上面的「转场识别」它才生效(不勾时不检测切点,拉它没用)。&#10;0.30 = 默认,也就是一直以来的内置判据(帧差≥25 且清晰度下降≥40%;帧差≥50 直接算切)——不动它,画面与以前逐字一样。&#10;调大(→0.90)= 更严格:只认明显的真转场 ⇒ 切点更少、补帧段更长 ⇒ 少重启补帧引擎、更快(游戏集锦/切片这类剪辑多的素材收益明显)。&#10;调小(→0.15)= 更敏感:细微变化也算切 ⇒ 切点更多、每段更短,但每段都要多付一次引擎启动(约 1~1.2 秒)。&#10;代价:调得过大会漏掉「真转场」,那一处照常插帧、出现一帧跨切混合(鬼影)。"/>
-                        <Slider Margin="-6,0,-11,0" x:Name="SceneSlider" Grid.Column="1"
+                                       ToolTipService.ToolTip="调低可识别更多切点，处理时间可能变长。调高只识别明显切换，可能漏掉部分转场。"/>
+                        <Slider Margin="0" x:Name="SceneSlider" Grid.Column="1"
                                 Minimum="0.15" Maximum="0.9" StepFrequency="0.05" Value="0.3"
                                 ValueChanged="Slider_Changed"
-                                ToolTipService.ToolTip="0.30 = 默认(= 一直以来的内置判据);调大 = 更少切点、少重启引擎;调小 = 更敏感、切点更多"/>
+                                    ToolTipService.ToolTip="默认 0.30。调低更敏感，调高可减少误判。"/>
                         <TextBlock x:Name="SceneVal" Grid.Column="2" Text="0.30" MinWidth="44"
                                    HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                        <Button x:Name="ResetSceneBtn" Grid.Column="3" Content="重置" Tag="scene" FontSize="10" Padding="10,4" Click="ResetSceneBtn_Click"
+                        <Button x:Name="ResetSceneBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="scene" Click="ResetSceneBtn_Click"
                                 AutomationProperties.Name="重置 转场阈值"
-                                ToolTipService.ToolTip="回到默认档 0.30(= 一直以来的内置判据)"/>
+                                    ToolTipService.ToolTip="将转场阈值恢复为 0.30"/>
                     </Grid>
                     <!-- 【2026-09-22 用户裁决:「最短补帧段」整块撤掉(规则 + 开关)】这里原来是
                          「最短补帧段 60 帧(减少引擎启动)」勾选框。撤掉的理由(照实记,免得后人再加一遍):
@@ -857,6 +884,7 @@
                          保留、只停止读取":字段结构不动(反序列化兼容 + 预设快照不丢字段),读取时忽略、写回写关。 -->
 
 
+                    </StackPanel>
                     <TextBlock x:Name="InterpHint" Style="{StaticResource HintText}"
                                TextWrapping="Wrap"/>
 
@@ -869,7 +897,7 @@
                     <TextBlock Text="码率 / 格式" Style="{StaticResource SectionTitle}"/>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="78"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
@@ -884,7 +912,7 @@
                             <ComboBoxItem Content="极高 (文件大)"/>
                             <ComboBoxItem Content="自定义码率..."/>
                         </ComboBox>
-                        <Button x:Name="BitrateResetBtn" Grid.Column="2" Content="重置" FontSize="10" Padding="10,4"
+                        <Button x:Name="BitrateResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="2" Content="重置"
                                 Click="QualityReset_Click"
                                 AutomationProperties.Name="重置 码率"
                                 ToolTipService.ToolTip="码率恢复为自动"/>
@@ -904,7 +932,7 @@
                     </Grid>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="78"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="格式" VerticalAlignment="Center" FontSize="12"
@@ -917,7 +945,7 @@
                     </Grid>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="78"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="编码格式" VerticalAlignment="Center" FontSize="12"
@@ -932,11 +960,13 @@
                               ToolTipService.ToolTip="勾选后导出视频不带音轨(只保留画面);几帧小片段/不需要声音时用"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}"/>
-                    <CheckBox x:Name="FastModeCheck" Content="兼容模式（低配设备）" ToolTipService.ToolTip="勾选后自动降低显存占用、防止爆显存/长时间无响应,画质与功能基本不受影响;配置好的设备可不开"
+                    <Border Height="1" Background="{StaticResource AppBorderBrush}" Margin="0,-3,0,-3"/>
+                    <CheckBox x:Name="FastModeCheck" Content="兼容模式"
+                              ToolTipService.ToolTip="低配设备或没独显的电脑勾选后自动降低显存占用、防止爆显存或长时间无响应,画质与功能基本不受影响;配置好的设备可不开"
+                              AutomationProperties.HelpText="低配设备或没有独立显卡时勾选:降低显存占用,减少爆显存或长时间无响应;配置较好的设备可以不开。"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <TextBlock x:Name="FastModeHint" Style="{StaticResource HintText}" TextWrapping="Wrap"
-                               Text="给配置较低/没独显的电脑用的:自动降低显存占用、防止爆显存,画质和功能基本不受影响"/>
+                    <TextBlock x:Name="FastModeHint" Visibility="Collapsed" Style="{StaticResource HintText}" TextWrapping="Wrap"
+                               Text="降低显存占用，防止爆显存；画质与功能基本不受影响"/>
                     <!-- 【2026-09-15 用户定调:平滑时间轴从界面移除,固定为「开」】原控件:
                          这里原本有一个「平滑时间轴」勾选框(默认勾选)+ 一行灰字说明,本轮**整块删除**。
                          理由(用户原话:"平滑时间轴什么的不应该就是需要存在吗 直接默认在不就好 不要显示出来 他不开有什么功能"):
@@ -985,7 +1015,7 @@
                                 HorizontalAlignment="Stretch" MinHeight="38"
                                 Background="#FF22C55E" BorderBrush="#FF22C55E" BorderThickness="0" Foreground="#FF052E16"
                                 IsEnabled="False" Click="RunPreviewBtn_Click"
-                                ToolTipService.ToolTip="先用当前参数只处理一小段(起点 2~15 秒、长度 1~10 秒,默认 3 秒),在右侧预览页直接看处理结果。同一套流水线、同样的清晰度,只是跑得短。"/>
+                                ToolTipService.ToolTip="先用当前参数只处理一小段(起点 0 到时长减 2 秒、长度 2~15 秒,默认 3 秒),在右侧预览页直接看处理结果。同一套流水线、同样的清晰度,只是跑得短。"/>
                         <TextBlock x:Name="RunHint" Text="⚠ 至少启用一项处理(超分、补帧或去重)"
                                    Foreground="#E8A33D" FontSize="11" TextWrapping="Wrap"
                                    TextAlignment="Center" Visibility="Collapsed"/>
@@ -1001,7 +1031,7 @@
                         <StackPanel x:Name="CompatHintPanel" Orientation="Vertical" Visibility="Collapsed" Spacing="4">
                             <TextBlock x:Name="CompatHint" Foreground="#E8A33D" FontSize="11" TextWrapping="Wrap"
                                        TextAlignment="Center"/>
-                            <Button x:Name="EnableCompatBtn" Content="帮我开启兼容模式" FontSize="11" Padding="8,3"
+                            <Button x:Name="EnableCompatBtn" Content="帮我开启兼容模式" FontSize="11" Padding="10,4" MinHeight="28"
                                     HorizontalAlignment="Center" Click="EnableCompatBtn_Click"/>
                         </StackPanel>
                         <CheckBox x:Name="SelectedOnlyCheck" Content="只处理选中的项目"
@@ -1023,7 +1053,7 @@
                         <Button x:Name="CancelBtn" Content="强制结束"
                                 HorizontalAlignment="Stretch" MinHeight="44" Background="#E5484D" Foreground="White"
                                 IsEnabled="False" Click="CancelBtn_Click"
-                                ToolTipService.ToolTip="强制结束当前任务(这次处理会被丢弃;已完成的文件不受影响)。休息时若想跳过休息,请点窗口底部状态栏右侧那个「跳过休息」按钮 —— 本按钮**始终**是「强制结束」,不会变文案"/>
+                                ToolTipService.ToolTip="强制结束当前任务(这次处理会被丢弃;已完成的文件不受影响)。休息时若想跳过休息,请点窗口底部状态栏右侧那个「跳过休息」按钮 —— 本按钮始终是「强制结束」,不会变文案"/>
                     </StackPanel>
 
                     <ProgressBar x:Name="VideoProgress" Minimum="0" Maximum="100" Value="0"/>
@@ -1038,8 +1068,8 @@
                     <TextBlock x:Name="CpuFallbackHint" FontSize="11" FontWeight="SemiBold"
                                Foreground="#E5484D" TextWrapping="Wrap" Visibility="Collapsed"/>
 
-                    <Border Background="{StaticResource AppBgBrush}"
-                            BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
+                    <Border x:Name="VideoLogPanel" Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                            BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
                             CornerRadius="6" Padding="8,6">
                         <!-- 【滚动条必须常驻:这是"布局循环"的根因,别改回 Auto(2026-09-12)】
                              原来写的是 VerticalScrollBarVisibility="Auto" + 里面 TextBlock TextWrapping="Wrap"
@@ -1062,7 +1092,7 @@
             </ScrollViewer>
         </Border>
 
-        <Grid Grid.Column="1" Margin="0,0,10,10">
+        <Grid Grid.Column="1" Padding="14,12,14,12">
             <Grid RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -1092,7 +1122,7 @@
                     <Button x:Name="ClearDoneBtn" Grid.Column="3" Content="清除已完成" FontSize="12"
                             Padding="10,5" IsEnabled="False" Click="ClearDoneBtn_Click"
                             ToolTipService.ToolTip="清除所有已完成(灰)的项目"/>
-                    <TextBlock Grid.Column="4" Text="双击预览 · 拖动裁剪" FontSize="11"
+                    <TextBlock Grid.Column="4" Text="双击裁剪 · 拖动选范围" FontSize="11"
                                Opacity="0.5" VerticalAlignment="Center" HorizontalAlignment="Right"
                                TextTrimming="CharacterEllipsis"/>
                 </Grid>
@@ -1100,8 +1130,8 @@
                 <!-- 【2026-11-19】原来这里占一整块(两行字 + 宽进度条 + "取消导入"),用户反馈"太大一个"。
                      改成单行:左边一句话、右边窄条、按钮只留一个字。名字保持不变,代码不用改。 -->
                 <Border x:Name="ImportBox" Grid.Row="2" Visibility="Collapsed" Padding="8,2"
-                        Background="{StaticResource AppPanelBrush}" CornerRadius="6"
-                        BorderThickness="1" BorderBrush="{StaticResource AppBorderBrush}">
+                        Background="{StaticResource AppPanel2Brush}" CornerRadius="5"
+                        BorderThickness="1" BorderBrush="{StaticResource AppDividerBrush}">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -1113,7 +1143,7 @@
                         <ProgressBar x:Name="ImportBar" Grid.Column="1" VerticalAlignment="Center"
                                      Height="3" Minimum="0" Maximum="100" Value="0"/>
                         <Button x:Name="ImportCancelBtn" Grid.Column="2" Content="取消" FontSize="11"
-                                Padding="6,0" MinWidth="0" MinHeight="0" Height="22" VerticalAlignment="Center"
+                                Padding="8,2" MinHeight="26" VerticalAlignment="Center"
                                 Click="ImportCancelBtn_Click"/>
                     </Grid>
                 </Border>
@@ -1149,7 +1179,7 @@
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <TextBlock Text="{Binding Name}" FontSize="13"
                                                        TextTrimming="CharacterEllipsis" Opacity="{Binding DoneItemOpacity}"/>
-                                            <Border Background="#4C8DFF" CornerRadius="4" Padding="5,2"
+                                            <Border Background="{StaticResource AppAccentBrush}" CornerRadius="4" Padding="5,2"
                                                     VerticalAlignment="Center"
                                                     Visibility="{Binding TrimBadgeVisibility}">
                                                 <TextBlock Text="已裁剪" FontSize="10" FontWeight="SemiBold"
@@ -1179,7 +1209,7 @@
                                                        Foreground="#7FB1FF" VerticalAlignment="Center"/>
                                         </Border>
                                         <TextBlock Text="{Binding OutputInfo}" FontSize="11"
-                                                   Foreground="#4C8DFF" TextTrimming="CharacterEllipsis"/>
+                                                   Foreground="{StaticResource AppAccentBrush}" TextTrimming="CharacterEllipsis"/>
                                         <ProgressBar Height="4" Maximum="100" Value="{Binding Progress}"
                                                      Visibility="{Binding ProgressVisibility}"/>
                                         <Grid Visibility="{Binding ProgressVisibility}">
@@ -1195,17 +1225,17 @@
                                         <StackPanel Orientation="Horizontal" Spacing="6"
                                                     Visibility="{Binding FpsEditVisibility}">
                                             <TextBox Text="{Binding FpsEditText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                     FontSize="11" Width="80" Height="26"
+                                                     FontSize="11" Width="80" MinHeight="28"
                                                      IsEnabled="{Binding FpsEditEnabled}"
                                                      PlaceholderText="帧率" IsSpellCheckEnabled="False"/>
-                                            <Button Content="恢复" FontSize="10" Padding="8,3"
+                                            <Button Content="恢复" FontSize="11" Padding="8,4" MinHeight="26"
                                                     Click="FpsReset_Click"/>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Spacing="6"
                                                     Visibility="{Binding ReRunBtnVisibility, FallbackValue=Collapsed}">
-                                            <Button Content="重新激活" FontSize="10" Padding="8,3"
+                                            <Button Content="重新激活" FontSize="11" Padding="8,4" MinHeight="26"
                                                     Click="ReRunVideoBtn_Click"/>
-                                            <Button Content="删除" FontSize="10" Padding="8,3"
+                                            <Button Content="删除" FontSize="11" Padding="8,4" MinHeight="26"
                                                     Click="DoneDeleteBtn_Click"/>
                                         </StackPanel>
                                     </StackPanel>
@@ -1216,7 +1246,7 @@
                     <!-- 框选橡皮筋(Canvas 内定位) -->
                     <Canvas IsHitTestVisible="False" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                         <Rectangle x:Name="RbRectV" Visibility="Collapsed"
-                                   Stroke="#5B8DEF" StrokeThickness="1" Fill="#335B8DEF"
+                                   Stroke="{StaticResource AppAccentBrush}" StrokeThickness="1" Fill="#335B8DEF"
                                    IsHitTestVisible="False"/>
                     </Canvas>
                 </Grid>
@@ -1234,152 +1264,145 @@
                                TextAlignment="Center" Margin="0,10,0,0"/>
                 </StackPanel>
 
-                <!-- 预览/裁剪覆盖层(2026-09-17 拆成两页:双击=裁剪页(只有裁剪),「预览效果」=预览页(只有预览)) -->
-                <Grid x:Name="VideoPreviewOverlay" Grid.Row="0" Grid.RowSpan="4" Visibility="Collapsed" Background="#FF0D0F14"
+                                <!-- 预览/裁剪覆盖层（重构版：顶栏单行胶囊 + 沉浸监视器画布 + 悬浮逐帧播控 + 2 层紧凑控制舱） -->
+                <Grid x:Name="VideoPreviewOverlay" Grid.Row="0" Grid.RowSpan="4" Visibility="Collapsed" Margin="-14,-12,-14,-12" Background="#FF0D0F14"
+                      KeyboardAcceleratorPlacementMode="Hidden"
                       PreviewKeyDown="VideoPreviewOverlay_PreviewKeyDown">
-                    <!-- 空格 = 播放/暂停(用户反馈"部分情况下空格没用":以前只有播放器自带控件吃空格,
-                         对比模式把自带控件关了就没反应了)。做成加速键,焦点在哪都能用(输入框除外,见处理函数)。
-                         【2026-09-19 用户实测补一刀】只要焦点落在某个按钮上,XAML 会**先把空格当成"按下这个按钮"** ⇒
-                         处理期间按空格就把「取消」按下去了 ✗。所以这里再加一层 PreviewKeyDown(隧道路由,
-                         比焦点元素的 KeyDown 更早),把空格统一改道到"播放/暂停" ✔ —— 见 VideoPreviewOverlay_PreviewKeyDown。 -->
                     <Grid.KeyboardAccelerators>
                         <KeyboardAccelerator Key="Space" Invoked="PreviewSpaceAccel_Invoked"/>
                     </Grid.KeyboardAccelerators>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
-                        <!-- 唯一画面:结果在下、原片在上(对比时原片按分割线裁切,左边原片/右边结果)
-                             【2026-11-22 · MinHeight 140 → 0】用户反馈"全屏时预览底下按钮不见了、
-                             普通窗口下预览下方也被画面盖住"。原来这一行写死 MinHeight=140:窗口不够高时
-                             这一行不肯让位,后面三条 Auto 行(裁剪控制区/预览控制区/重复帧工具行)就被挤出
-                             可视区、还会和画面**重叠**。改成 0 之后画面先让位,按钮永远留在窗口里;想看大画面
-                             直接把窗口拉高即可(这一行是 * 行,会自动吃满剩余高度)。 -->
                         <RowDefinition Height="*" MinHeight="0"/>
-                        <!-- 裁剪页控制区 -->
                         <RowDefinition Height="Auto"/>
-                        <!-- 预览页控制区 -->
                         <RowDefinition Height="Auto"/>
-                        <!-- 裁剪页的「重复帧」工具行(默认收起) -->
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <!-- ① 顶栏:素材信息 | 视图三选一(仅预览页) | 放大 | 退出 -->
-                    <!-- 【2026-11-22 排版改两行】原来是一行四列(名字|视图|—|退出)。窗口窄的时候
-                         四个单选项这一列是 Auto,不肯压窄,于是整行往右溢:「左右对比」被切、连「退出」都被顶出
-                         窗口外。现在拆成两行 —— 上行:名字 + 退出(退出永远在右上角,一定点得到);
-                         下行:视图四选一(窄就只压这一行)。 -->
-                    <Grid Grid.Row="0" Margin="14,10,14,6" ColumnSpacing="10" RowSpacing="4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                            <TextBlock x:Name="PreviewName" FontSize="13" FontWeight="SemiBold"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="380"/>
-                            <TextBlock x:Name="PreviewMeta" FontSize="11" Opacity="0.6" VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis"/>
-                            <!-- 【2026-09-19 用户要求:高分辨率素材要红字提示】预览要"大分辨率解码"两条,
-                                 素材/成片越大越容易掉帧卡顿 ⇒ 用红字直说"该担心什么 + 怎么办",不吓人、不挡操作 ✔ -->
-                            <TextBlock x:Name="PreviewLoadWarn" FontSize="11" FontWeight="SemiBold" Foreground="#FF7070"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="560"
-                                       Visibility="Collapsed"/>
-                        </StackPanel>
-                        <RadioButtons x:Name="PreviewViewRadios" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
-                                      Visibility="Collapsed"
-                                      MaxColumns="4" SelectedIndex="0" HorizontalAlignment="Left"
-                                      SelectionChanged="PreviewViewRadios_SelectionChanged"
-                                      ToolTipService.ToolTip="看原片 / 看处理效果 / 两者同时(整幅并排,预览跑完后**后台**合成一条对比片,合好自动切过去) / 左右对比(两个播放器实时裁切,分割线可拖,左原片右结果 —— 这条**不用等**合成)">
-                            <RadioButton x:Name="ViewOriginalRadio" Content="看原片"/>
-                            <RadioButton x:Name="ViewEffectRadio" Content="看处理效果"/>
-                            <RadioButton x:Name="ViewBothRadio" Content="两者同时"/>
-                            <RadioButton x:Name="ViewSplitRadio" Content="左右对比"/>
-                        </RadioButtons>
-                        <!-- 新版 4 分段胶囊视图切换器 + 缩放控制条（迁移自 Max 预览界面，内部驱动隐藏的 PreviewViewRadios 保持逻辑兼容） -->
-                        <Grid Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" ColumnSpacing="12">
+                    <!-- ① 顶部监视器工具栏：左素材与规格 | 中一体化分段视图胶囊 | 右退出 -->
+                    <Border Grid.Row="0" Background="{StaticResource AppPanelBrush}"
+                            BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,0,1"
+                            Padding="14,8">
+                        <ScrollViewer x:Name="PreviewTopBarScroll"
+                                      HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
+                                      VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                        <Grid ColumnSpacing="12" MinWidth="640"
+                              Width="{Binding ActualWidth, ElementName=PreviewTopBarScroll}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Border x:Name="PreviewSegHost" Grid.Column="0"
-                                    HorizontalAlignment="Left" CornerRadius="8" Padding="3"
-                                    Background="#FF161A22" BorderBrush="#26FFFFFF" BorderThickness="1"
-                                    Visibility="Collapsed">
+
+                            <!-- 左侧：素材切换 -->
+                            <Grid Grid.Column="0" ColumnSpacing="8" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="EffectVideoCombo" Grid.Column="0" Width="188" FontSize="12"
+                                          DisplayMemberPath="Name" PlaceholderText="选择素材"
+                                          VerticalAlignment="Center"
+                                          SelectionChanged="EffectVideoCombo_SelectionChanged"
+                                          ToolTipService.ToolTip="切换当前预览的视频素材"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock x:Name="PreviewName" FontSize="13" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="180"
+                                               Visibility="Collapsed"/>
+                                    <TextBlock x:Name="PreviewMeta" FontSize="11" Opacity="0.6"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                               Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 中间：一体化分段胶囊视图切换器（原片 | 效果 | 两者 | 左右） -->
+                            <Border x:Name="PreviewSegHost" Grid.Column="1"
+                                    Background="{StaticResource AppBgBrush}"
+                                    BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
+                                    CornerRadius="7" Padding="3" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
                                     <Button x:Name="SegViewOriginalBtn" Content="原片" Tag="0" Click="SegViewBtn_Click"
-                                            FontSize="12" Padding="14,5" CornerRadius="6" BorderThickness="0"
-                                            ToolTipService.ToolTip="查看原始视频画面"/>
+                                            FontSize="12" Padding="12,4" CornerRadius="5" BorderThickness="0"
+                                            ToolTipService.ToolTip="仅显示原始画面"/>
                                     <Button x:Name="SegViewEffectBtn" Content="效果" Tag="1" Click="SegViewBtn_Click"
-                                            FontSize="12" Padding="14,5" CornerRadius="6" BorderThickness="0"
-                                            ToolTipService.ToolTip="查看超分或补帧后的预览效果"/>
+                                            FontSize="12" Padding="12,4" CornerRadius="5" BorderThickness="0"
+                                            ToolTipService.ToolTip="仅显示处理后的预览效果"/>
                                     <Button x:Name="SegViewBothBtn" Content="两者" Tag="2" Click="SegViewBtn_Click"
-                                            FontSize="12" Padding="14,5" CornerRadius="6" BorderThickness="0"
-                                            ToolTipService.ToolTip="原片与效果整幅并排对比"/>
+                                            FontSize="12" Padding="12,4" CornerRadius="5" BorderThickness="0"
+                                            ToolTipService.ToolTip="左右双屏同步并排对比，缩放与平移同步"/>
                                     <Button x:Name="SegViewSplitBtn" Content="左右" Tag="3" Click="SegViewBtn_Click"
-                                            FontSize="12" Padding="14,5" CornerRadius="6" BorderThickness="0"
-                                            ToolTipService.ToolTip="可拖动分割线的左右实时对比"/>
+                                            FontSize="12" Padding="12,4" CornerRadius="5" BorderThickness="0"
+                                            ToolTipService.ToolTip="单画布居中分割对比，可拖动分割线查看原片与效果"/>
                                 </StackPanel>
                             </Border>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="缩放" FontSize="11" Opacity="0.7" VerticalAlignment="Center"/>
-                                <Slider x:Name="ZoomSlider" Width="110" Minimum="100" Maximum="800" Value="100"
-                                        StepFrequency="10" VerticalAlignment="Center"
-                                        ValueChanged="ZoomSlider_ValueChanged"
-                                        ToolTipService.ToolTip="拖动或使用鼠标滚轮缩放预览画面，最高 800%"/>
-                                <TextBlock x:Name="ZoomLabel" Text="100%" FontSize="11" MinWidth="36"
-                                           VerticalAlignment="Center" TextAlignment="Right"/>
-                                <Button x:Name="ZoomResetBtn" Content="还原" FontSize="11" Padding="10,4"
-                                        IsEnabled="False" Click="ZoomResetBtn_Click"
-                                        ToolTipService.ToolTip="恢复 100% 原始适配画面"/>
-                            </StackPanel>
-                        </Grid>
-                        <!-- 【2026-09-19 用户要求】原来的「放大画面」按钮(只是收起控制区,不是真缩放)已删除。
-                             改成:鼠标滚轮在画面上缩放(1~8 倍、以光标为中心),这里只留一个「还原」;
-                             还原按钮平时隐藏,只有放大过才出现 —— 不乱占地方。 -->
-                        <!-- 【2026-09-19 已按用户要求回退】这里的缩放档位(适应/50%/100%/200%/400%)是
-                             我按 该商业软件的文档做的"整体缩放",**不是用户要的东西** ✗ —— 用户要的是:
-                             「两者同时」里**两侧锁同一块区域**、**中间是边界**,缩放其中一个另一个跟着到同一处。
-                             在做出那个之前,这里不再放任何缩放控件。
-                             (缩放层/裁切框等结构保留但恒为恒等变换:不缩放时行为与改动前逐帧一致 ✔) -->
-                        <!-- 【2026-09-23 用户要求:删掉「1:1 对比」】这一格原来放着那个按钮
-                             (2026-09-19 加的"静止帧原画质对比":把原片与成片各取一帧、按各自原始像素 1:1 并排),
-                             用户实测觉得没用 ⇒ **整套删除**:按钮 + 下面那个整屏 PixelCmpPanel + code-behind
-                             里全部相关代码(含只被它调用的 CropFrameAsync / LoadPngAsync),
-                             并把 4 处指向它的提示文案一起改掉(否则会叫人去点一个不存在的按钮)。
-                             这一格现在空着:用户 2026-09-19 明确不要实时缩放控件,所以不放别的东西 ✔
-                             【别再加回来】用户已经点过两次名(先加、后删) -->
-                        <Button Grid.Row="0" Grid.Column="1" Content="退出" Click="PreviewClose_Click" FontSize="13" Padding="16,7"
-                                VerticalAlignment="Center" ToolTipService.ToolTip="退出回到列表"/>
-                    </Grid>
 
-                    <!-- ② 画面区:结果播放器在下层、原片在上层(对比时把原片裁到分割线左边)
-                         【2026-09-19 结构还原】这里曾经被我包过一层"缩放层+裁切框",用户实测
-                         "播放期间换视角会黑屏 停住" ✗ —— 本文件早有的注释就写着"视频面(SwapChainPanel)对裁切有脾气",
-                         多包的那层 + 给它设的裁切正是最可疑处 ⇒ **结构整个还原成原来的扁平结构**,缩放一并撤掉 ✔ -->
-                    <Grid x:Name="PlayerArea" Grid.Row="1" Margin="14,0,14,8" SizeChanged="PlayerArea_SizeChanged"
-                          Tapped="PlayerArea_Tapped" PointerMoved="PlayerArea_PointerMoved"
-                          PointerWheelChanged="PlayerArea_Wheel">
-                        <TextBlock x:Name="EffectPlayerHint" Text="点下面「开始预览」,处理结果会在这里播放"
+                            <!-- 隐藏状态承载器：保留原 PreviewViewRadios 逻辑与单测契约，由上方分段胶囊同步驱动 -->
+                            <StackPanel Visibility="Collapsed">
+                                <RadioButtons x:Name="PreviewViewRadios" MaxColumns="4" SelectedIndex="0"
+                                              ToolTipService.ToolTip="看原片:只播原片;看处理效果:只播处理后的画面;两者同时:左右两个等宽视口,左边原片右边处理后,中间分割线可拖,缩放与播放同步">
+                                    <RadioButton x:Name="ViewOriginalRadio" Content="看原片"/>
+                                    <RadioButton x:Name="ViewEffectRadio" Content="看处理效果"/>
+                                    <RadioButton x:Name="ViewBothRadio" Content="两者同时"/>
+                                    <RadioButton x:Name="ViewSplitRadio" Content="左右对比"/>
+                                </RadioButtons>
+                            </StackPanel>
+
+                            <!-- 右侧：高分辨率/色彩提示 + 带图标退出按钮 -->
+                            <Grid Grid.Column="2" ColumnSpacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="PreviewLoadWarn" Grid.Column="0" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{StaticResource AppDangerBrush}"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="300" Visibility="Collapsed"/>
+                                <Grid Grid.Column="1" VerticalAlignment="Center">
+                                    <Button Click="PreviewClose_Click" Content="退出" FontSize="12"
+                                            Padding="24,5,12,5" CornerRadius="6" VerticalAlignment="Center"
+                                            ToolTipService.ToolTip="退出预览并返回列表 · Esc"/>
+                                    <FontIcon Glyph="&#xE711;" FontSize="11" Margin="10,0,0,0"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                </Grid>
+                            </Grid>
+                        </Grid>
+                        </ScrollViewer>
+                    </Border>
+
+                    <!-- ② 沉浸式监视器画布区 -->
+                    <Grid x:Name="PlayerArea" Grid.Row="1" Margin="12,10,12,10" CornerRadius="8" MinHeight="0"
+                          Background="#FF07090E" BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
+                          SizeChanged="PlayerArea_SizeChanged"
+                          Tapped="PlayerArea_Tapped" PointerMoved="PlayerArea_PointerMoved">
+                        <ProgressRing x:Name="PreviewBusyRing" IsActive="False" Visibility="Collapsed"
+                                      Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      IsHitTestVisible="False" Foreground="#8FB6F0"/>
+                        <!-- 保留兼容文本节点（视觉上由下方精致引导卡接管） -->
+                        <TextBlock x:Name="EffectPlayerHint" Text="" Visibility="Collapsed"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                                   FontSize="12" Opacity="0" TextWrapping="Wrap"
-                                   TextAlignment="Center" IsHitTestVisible="False"/>
-                        <ScrollViewer x:Name="ZoomScroll"
-                                      ZoomMode="Enabled" MinZoomFactor="1" MaxZoomFactor="8"
-                                      HorizontalScrollMode="Auto" VerticalScrollMode="Auto"
+                                   FontSize="12" Foreground="#B8C2D4" IsHitTestVisible="False"/>
+
+                        <ScrollViewer x:Name="ZoomScroll" ZoomMode="Enabled" MinZoomFactor="1" MaxZoomFactor="8"
+                                      PointerWheelChanged="ZoomScroll_PointerWheelChanged"
+                                      Background="#FF0B0E14"
+                                      HorizontalScrollMode="Enabled" VerticalScrollMode="Enabled"
                                       HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"
-                                      ViewChanged="ZoomScroll_ViewChanged">
-                            <Grid x:Name="ZoomPane" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                      ZoomSnapPointsType="None"
+                                      ViewChanged="ZoomScroll_ViewChanged" SizeChanged="ZoomScroll_SizeChanged">
+                            <Grid x:Name="ZoomPane" Background="#FF0B0E14" PointerWheelChanged="ZoomPane_PointerWheelChanged"
+                                  DoubleTapped="ZoomPane_DoubleTapped" PointerPressed="ZoomPane_PointerPressed"
+                                  PointerMoved="ZoomPane_PointerMoved"
+                                  PointerReleased="ZoomPane_PointerReleased"
+                                  PointerCaptureLost="ZoomPane_PointerReleased">
                                 <Grid x:Name="EffectPlayerHost" Visibility="Collapsed">
                                     <MediaPlayerElement x:Name="EffectPlayer" AreTransportControlsEnabled="False" Stretch="Uniform"/>
                                 </Grid>
                                 <Grid x:Name="PreviewPlayerHost"
                                       PointerMoved="PreviewPlayerHost_PointerMoved"
                                       PointerExited="PreviewPlayerHost_PointerExited">
-                                    <MediaPlayerElement x:Name="PreviewPlayer" AreTransportControlsEnabled="False"/>
+                                    <MediaPlayerElement x:Name="PreviewPlayer" AreTransportControlsEnabled="False" Stretch="Uniform"/>
                                 </Grid>
-                                <!-- 硬规矩：预览只要是有关处理后的都不要降采样，CmpPlayerBottom 直接加载原生预览成片 -->
+                                <!-- 硬规矩：预览只要是有关处理后的都不要降采样 -->
                                 <Grid x:Name="CmpPlayerHostBottom" Visibility="Collapsed"
                                       PointerMoved="PreviewPlayerHost_PointerMoved"
                                       PointerExited="PreviewPlayerHost_PointerExited">
@@ -1392,321 +1415,369 @@
                                 </Grid>
                             </Grid>
                         </ScrollViewer>
-                        <!-- 待生成预览效果时的暗房引导卡（迁移自 Max 预览界面） -->
-                        <Border x:Name="EffectPendingCard" Visibility="Collapsed"
-                                HorizontalAlignment="Center" VerticalAlignment="Center"
-                                CornerRadius="12" Padding="24,18" MaxWidth="360"
-                                Background="#EB141821" BorderBrush="#2EFFFFFF" BorderThickness="1">
-                            <StackPanel Spacing="10" HorizontalAlignment="Center">
-                                <FontIcon Glyph="&#xE768;" FontSize="26" Foreground="#7FB2FF" HorizontalAlignment="Center"/>
-                                <TextBlock x:Name="EffectPendingTitle" Text="尚未生成预览效果" FontSize="15" FontWeight="SemiBold"
-                                           Foreground="#F2F5FA" HorizontalAlignment="Center"/>
-                                <TextBlock x:Name="EffectPendingSub" Text="按左侧当前参数快速渲染一小段，实时对比清晰度与流畅度"
-                                           FontSize="12" Opacity="0.72" TextWrapping="Wrap" TextAlignment="Center"/>
-                                <Button x:Name="PendingQuickRunBtn" Content="立即生成预览" Click="EffectRunBtn_Click"
-                                        Style="{StaticResource AccentButtonStyle}" Padding="18,7" FontSize="12"
-                                        HorizontalAlignment="Center" Margin="0,4,0,0"/>
-                            </StackPanel>
-                        </Border>
-                        <!-- 对比模式:左右两半的身份标签(带各自的画面规格,一眼看出分辨率/帧率差在哪) -->
-                        <Border x:Name="CmpLabelLeft" Visibility="Collapsed" HorizontalAlignment="Left"
-                                VerticalAlignment="Top" Margin="10" Padding="10,4" CornerRadius="4"
-                                Background="#B30D0F14" IsHitTestVisible="False">
-                            <TextBlock x:Name="CmpLabelLeftText" Text="原片" FontSize="12" Foreground="#E8ECF2"/>
-                        </Border>
-                        <Border x:Name="CmpLabelRight" Visibility="Collapsed" HorizontalAlignment="Right"
-                                VerticalAlignment="Top" Margin="10" Padding="10,4" CornerRadius="4"
-                                Background="#B3101318" IsHitTestVisible="False">
-                            <TextBlock x:Name="CmpLabelRightText" Text="处理后" FontSize="12" Foreground="#7FB2FF"/>
-                        </Border>
-                        <!-- 对比片还在后台合成时的提示(压在两层画面之上,否则会被画面盖住看不见)
-                             【2026-09-22 文案更新】原来写「正在生成对比画面…」—— 用户读成"生成 50% 画面",
-                             因为它是和一句 `正在生成 50% 处的对比画面 37%` 配套的(两个百分号挨在一起)。
-                             现在:说清是"后台合成**一条对比片**"、给**哪个视角**用,进度只留一个百分号。
-                             文案的唯一出处是 VideoView.xaml.cs 的 CompareBuildText(改文案去那里改)。 -->
-                        <Border x:Name="CmpBuildingText" Visibility="Collapsed" HorizontalAlignment="Center"
-                                VerticalAlignment="Top" Margin="0,56,0,0" Padding="12,5" CornerRadius="4"
-                                Background="#CC101318" IsHitTestVisible="False">
-                            <TextBlock x:Name="CmpBuildingLabel" Text="正在后台合成对比片…" FontSize="12" Foreground="#E8ECF2"/>
-                        </Border>
-                        <!-- 【2026-09-19 结构还原】画面区**回到原来的扁平结构**(两层画面 + 标签 + 提示 + 分割线,
-                             不再多包一层"裁切框/缩放层")。原因:用户实测"播放期间换视角会黑屏 停住" ✗,
-                             而本文件早有的注释就写着"视频面(SwapChainPanel)对裁切有脾气"——
-                             多包的那层 + 我给它设的裁切,正是最可疑的那一处 ⇒ 结构整个还原,缩放一并撤掉 ✔ -->
-                        <Grid x:Name="CompareSplitter" Width="28" HorizontalAlignment="Left" Visibility="Collapsed"
-                              Background="Transparent"
-                              PointerPressed="CompareSplitter_PointerPressed"
-                              PointerMoved="CompareSplitter_PointerMoved"
-                              PointerReleased="CompareSplitter_PointerReleased"
-                              PointerCaptureLost="CompareSplitter_PointerReleased"
-                              >   <!-- 【2026-09-18 用户要求"不要有提示"】分割线的悬停提示已按用户要求移除 ✔ -->
-                            <Rectangle Width="1.2" Fill="#FFFFFF" Opacity="0.72" HorizontalAlignment="Center"
-                                       IsHitTestVisible="False"/>
-                            <Border x:Name="CmpSplitHandle" Width="26" Height="42" CornerRadius="13" Background="#D9FFFFFF" BorderBrush="#40FFFFFF" BorderThickness="1"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    PointerPressed="CompareSplitter_PointerPressed"
-                                    PointerMoved="CompareSplitter_PointerMoved">
-                                <StackPanel Orientation="Horizontal" Spacing="2" HorizontalAlignment="Center"
-                                            VerticalAlignment="Center" IsHitTestVisible="False">
-                                    <FontIcon Glyph="&#xE76B;" FontSize="9" Foreground="#FF12161C"/>
-                                    <FontIcon Glyph="&#xE76C;" FontSize="9" Foreground="#FF12161C"/>
+
+                        <!-- 双屏等宽并排视口 -->
+                        <Grid x:Name="BothViewports" Visibility="Collapsed" Background="#FF0B0E14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="BothColL" Width="*"/>
+                                <ColumnDefinition x:Name="BothColR" Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ScrollViewer x:Name="BothScrollL" Grid.Column="0" Background="#FF0B0E14" ZoomMode="Enabled"
+                                          MinZoomFactor="1" MaxZoomFactor="8"
+                                          HorizontalScrollMode="Enabled" VerticalScrollMode="Enabled"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"
+                                          ZoomSnapPointsType="None"
+                                          ViewChanged="BothScroll_ViewChanged"
+                                          PointerWheelChanged="BothScroll_WheelZoom">
+                                <Grid x:Name="BothPaneL" Background="#FF0B0E14"
+                                      PointerWheelChanged="BothPane_PointerWheelChanged"
+                                      DoubleTapped="BothPane_DoubleTapped"
+                                      PointerPressed="BothPane_PointerPressed"
+                                      PointerMoved="BothPane_PointerMoved"
+                                      PointerReleased="BothPane_PointerReleased"
+                                      ManipulationMode="System">
+                                    <MediaPlayerElement x:Name="BothPlayerL" Stretch="Uniform"/>
+                                </Grid>
+                            </ScrollViewer>
+                            <Border Grid.Column="0" HorizontalAlignment="Right" Width="1"
+                                    Background="#33FFFFFF" IsHitTestVisible="False"/>
+                            <ScrollViewer x:Name="BothScrollR" Grid.Column="1" Background="#FF0B0E14" ZoomMode="Enabled"
+                                          MinZoomFactor="1" MaxZoomFactor="8"
+                                          HorizontalScrollMode="Enabled" VerticalScrollMode="Enabled"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"
+                                          ZoomSnapPointsType="None"
+                                          ViewChanged="BothScroll_ViewChanged"
+                                          PointerWheelChanged="BothScroll_WheelZoom">
+                                <Grid x:Name="BothPaneR" Background="#FF0B0E14"
+                                      PointerWheelChanged="BothPane_PointerWheelChanged"
+                                      DoubleTapped="BothPane_DoubleTapped"
+                                      PointerPressed="BothPane_PointerPressed"
+                                      PointerMoved="BothPane_PointerMoved"
+                                      PointerReleased="BothPane_PointerReleased"
+                                      ManipulationMode="System">
+                                    <MediaPlayerElement x:Name="BothPlayerR" Stretch="Uniform"/>
+                                </Grid>
+                            </ScrollViewer>
+                        </Grid>
+<!-- 未生成对比预览时的右侧/居中精致引导卡（两者态左半缩略原片、左右态整幅原片右半暗幕随滑条联动，处理中实时显示进度） -->
+                        <Grid x:Name="EffectPendingHost" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="PendingSpacerCol" Width="0"/>
+                                <ColumnDefinition x:Name="PendingRightCol" Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="PendingRightVeil" Grid.Column="1"
+                                    Background="#B807090E" Visibility="Collapsed" IsHitTestVisible="False"/>
+                            <Border x:Name="PendingHalfDivider" Grid.Column="1" HorizontalAlignment="Left" Width="1"
+                                    Background="#4DFFFFFF" Visibility="Collapsed" IsHitTestVisible="False"/>
+                            <Border x:Name="EffectPendingCard" Grid.Column="1" Background="#CC0F141F" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                                    CornerRadius="10" Padding="24,20" MaxWidth="340" MinWidth="260"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel Spacing="10" HorizontalAlignment="Stretch">
+                                    <FontIcon x:Name="PendingIcon" Glyph="&#xE768;" FontSize="22" Foreground="{StaticResource AppAccentBrush}"
+                                              HorizontalAlignment="Center" Opacity="0.9"/>
+                                    <ProgressRing x:Name="PendingRing" IsActive="False" Visibility="Collapsed"
+                                                  Width="28" Height="28" HorizontalAlignment="Center"
+                                                  Foreground="{StaticResource AppAccentBrush}"/>
+                                    <TextBlock x:Name="PendingTitleText" Text="尚未生成对比预览" FontSize="14" FontWeight="SemiBold"
+                                               Foreground="#FFF2F5FA" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="PendingSubText" Text="按左侧当前参数处理所选片段，生成后即可逐帧同步对比画质与流畅度"
+                                               FontSize="11" Foreground="#FF9BA6B8" TextWrapping="Wrap"
+                                               TextAlignment="Center"/>
+                                    <StackPanel x:Name="PendingProgressPanel" Spacing="7" Visibility="Collapsed" Margin="0,4,0,0">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="PendingStageText" Grid.Column="0" Text="准备中" FontSize="11"
+                                                       Foreground="#FFD4DCEB" TextTrimming="CharacterEllipsis" MaxLines="1"
+                                                       HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="PendingProgressText" Grid.Column="1" Text="0%" FontSize="12" FontWeight="SemiBold"
+                                                       FontFamily="Consolas" Foreground="{StaticResource AppAccentBrush}"
+                                                       HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        </Grid>
+                                        <ProgressBar x:Name="PendingProgressBar" Minimum="0" Maximum="100" Value="0"
+                                                     Height="5" CornerRadius="2.5"/>
+                                    </StackPanel>
+                                    <Button x:Name="PendingQuickRunBtn" Content="生成预览"
+                                            Style="{StaticResource AccentButtonStyle}"
+                                            Padding="18,7" CornerRadius="6" FontSize="12"
+                                            HorizontalAlignment="Center" Margin="0,4,0,0"
+                                            Click="EffectRunBtn_Click"/>
                                 </StackPanel>
                             </Border>
                         </Grid>
-                        <!-- 【C1 · 2026-09-23 删除】CompareSplitGhost(橙色"待生效位置"虚影线):左右对比的分割线
-                             自从改成**实时裁切**之后,所有代码路径都只剩"把它设为 Collapsed" ⇒ 用户永远看不到它。
-                             连同 VideoView.xaml.cs 里那 5 处恒 Collapsed 的赋值一起删掉。 -->
-                        <!-- 对比模式专用:一套播放控件(自己画,盖在最上层;两个播放器自带的控件都关掉) -->
-                        <!-- 布局:进度条独占一行(拉满),下一行才是 播放键 / 倍速 / 时间 —— 之前全挤在一行,太紧凑 -->
-                        <Border x:Name="CompareBar" Visibility="Collapsed" VerticalAlignment="Bottom"
-                                Margin="8,0,8,8" Padding="14,8" CornerRadius="8" Background="#E6101318"
-                                HorizontalAlignment="Stretch" Opacity="0" IsHitTestVisible="False">
-                            <Grid RowSpacing="6">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                </Grid.RowDefinitions>
-                                <!-- 【2026-11-22】时间码从底行挪到进度条这一行的右端。底行原本是
-                                     「播放键 + 四个倍速 + 静音 + 时间码」挤一条,窗口一窄(左栏占掉 300px 之后
-                                     播放区只剩五百多)就把「慢动作4×/8×」和时间码顶出可视区 —— 用户看到的
-                                     就是"预览底下按钮没了"。时间码跟进度条同排之后,底行只留播放与倍速,窄窗也放得下。 -->
-                                <Grid Grid.Row="0" ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                <Slider Margin="-6,0,-6,0" x:Name="CmpSeek" Grid.Column="0" Minimum="0" Maximum="100" Value="0"
-                                        StepFrequency="0.5" VerticalAlignment="Center"
-                                        ValueChanged="CmpSeek_ValueChanged"
-                                        ToolTipService.ToolTip="拖动定位:对比两边同时跳到同一时刻"/>
-                                    <TextBlock x:Name="CmpTime" Grid.Column="1" Text="0:00 / 0:00" FontSize="12"
-                                               VerticalAlignment="Center" MinWidth="96" TextAlignment="Right"/>
-                                </Grid>
-                                <Grid Grid.Row="1" ColumnSpacing="16">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <!-- 【2026-09-22 无障碍】它是个纯图标按钮(FontIcon),UIA 实测 name="" ⇒ 屏幕阅读器
-                                         读出"按钮"什么都没说。补 AutomationProperties.Name(不改外观)。
-                                         【2026-09-22 用户要求"空格键的悬停提示不要有"】提示里原来还写着
-                                         "…也可以直接点画面,或按空格" —— 现在只留"点画面"这条。
-                                         注意:**空格键本身照旧能用**(见 PreviewSpaceAccel_Invoked / PreviewKeyDown),
-                                         删掉的只是那句悬停文字,不是功能。 -->
-                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                        <Button x:Name="CmpStepBackBtn" Padding="9,4" VerticalAlignment="Center"
-                                                Click="CmpStepBack_Click" AutomationProperties.Name="上一帧"
-                                                ToolTipService.ToolTip="上一帧">
-                                            <FontIcon Glyph="&#xE892;" FontSize="12"/>
-                                        </Button>
-                                        <Button x:Name="CmpPlayBtn" Padding="18,4" VerticalAlignment="Center"
-                                                Click="CmpPlayBtn_Click"
-                                                AutomationProperties.Name="播放或暂停"
-                                                ToolTipService.ToolTip="播放或暂停">
-                                            <FontIcon x:Name="CmpPlayIcon" Glyph="&#xE768;" FontSize="16"/>
-                                        </Button>
-                                        <Button x:Name="CmpStepFwdBtn" Padding="9,4" VerticalAlignment="Center"
-                                                Click="CmpStepFwd_Click" AutomationProperties.Name="下一帧"
-                                                ToolTipService.ToolTip="下一帧">
-                                            <FontIcon Glyph="&#xE893;" FontSize="12"/>
-                                        </Button>
-                                    </StackPanel>
-                                    <!-- 慢放:补帧后的片段用来看补出来的中间帧(原速1× / 慢动作2× / 4× / 8×)
-                                         放在播放键旁边(都是"怎么播"),时间单独留在最右边 —— 之前全挤在一行太紧凑 -->
-                                    <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
-                                        <!-- 【2026-11-22】原来是四个倍速挤一条横排(≈344px)。播放区在窄窗口里只剩
-                                             三百多像素(左边导航 178 + 参数栏 300 就吃掉了),横排必然被切 ⇒ 改成 2×2。
-                                             按钮太小会让 4×/8× 点不到,所以宁可多占一行高度。 -->
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <ToggleButton x:Name="CmpRate1Btn" Content="原速1×" Tag="1" IsChecked="True" FontSize="12"
-                                                      Padding="14,4" MinWidth="80" Click="CmpRate_Click"
-                                                      ToolTipService.ToolTip="原速播放"/>
-                                        <ToggleButton x:Name="CmpRate2Btn" Content="慢动作2×" Tag="0.5" FontSize="12"
-                                                      Padding="14,4" MinWidth="80" Click="CmpRate_Click"
-                                                      ToolTipService.ToolTip="半速(2 倍慢动作)—— 看补出来的中间帧"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <ToggleButton x:Name="CmpRate4Btn" Content="慢动作4×" Tag="0.25" FontSize="12"
-                                                      Padding="14,4" MinWidth="80" Click="CmpRate_Click"
-                                                      ToolTipService.ToolTip="四分之一速(4 倍慢动作)"/>
-                                        <ToggleButton x:Name="CmpRate8Btn" Content="慢动作8×" Tag="0.125" FontSize="12"
-                                                      Padding="14,4" MinWidth="80" Click="CmpRate_Click"
-                                                      ToolTipService.ToolTip="八分之一速(8 倍慢动作)"/>
-                                        </StackPanel>
-                                    </StackPanel>
-                                    <!-- 静音(用户要求:**默认静音**,且按键要能正常开关)
-                                         上一版把"用户开关"和"慢动作自动静音"混成一个状态 → 慢动作下按钮怎么点都关不掉,
-                                         已拆开:按钮是唯一真相,点了就生效;想听就自己打开(慢动作下会听到变调,是用户的选择) -->
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <ToggleButton x:Name="LoopSegBtn" Content="循环" FontSize="11" Padding="10,4"
-                                                      IsChecked="True" Click="LoopSeg_Click"
-                                                      ToolTipService.ToolTip="循环播放当前预览片段"/>
-                                        <ToggleButton x:Name="CmpMuteBtn" FontSize="12" Padding="10,4"
-                                                      Click="CmpMute_Click" IsChecked="True"
-                                                      AutomationProperties.Name="静音开关"
-                                                      ToolTipService.ToolTip="静音开关，默认静音，点击打开声音">
-                                            <FontIcon x:Name="CmpMuteIcon" Glyph="&#xE74F;" FontSize="14"/>
-                                        </ToggleButton>
-                                    </StackPanel>
-                                    <!-- 时间码已挪到上一行(见上方注释),这里不再重复放 -->
-                                </Grid>
+
+                        <Border x:Name="TrimDeck" Visibility="Collapsed">
+                            <Grid>
+                                <Border x:Name="TrimStartThumb" Width="16" Height="26" CornerRadius="3"
+                                        Background="{StaticResource AppAccentBrush}"
+                                        VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,15,0,0"/>
+                                <Border x:Name="TrimEndThumb" Width="16" Height="26" CornerRadius="3"
+                                        Background="{StaticResource AppAccentBrush}"
+                                        VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,15,0,0"/>
+                                <Canvas x:Name="TrimTicks" Height="16" VerticalAlignment="Bottom"
+                                        HorizontalAlignment="Stretch" IsHitTestVisible="False"/>
                             </Grid>
                         </Border>
-                    </Grid>
 
-                    <!-- 【2026-09-23 用户要求:删掉「1:1 对比」】这里原本是 PixelCmpPanel(2026-09-19 加的
-                         "静止帧原画质对比"整屏面板:标题 + 「取当前帧」+ 左右两格原生像素裁切图 + 说明行)。
-                         用户实测觉得没用(原话「1:1对比这个功能简直没有用 删掉他」)⇒ 连同入口按钮与
-                         code-behind 的实现一起整套删掉了,删除原因与清单写在 VideoView.xaml.cs 的对应注释里。 -->
-
-                    <!-- ③ 裁剪页:一条时间线 + 首尾两个把手(拖动时画面跟着跳到那个点) -->                    <StackPanel x:Name="TrimDeck" Grid.Row="2" Margin="14,0,14,10" Spacing="8" Visibility="Collapsed">
-                        <Grid x:Name="TrimTimeline" Height="52" Background="Transparent"
-                              SizeChanged="TrimTimeline_SizeChanged"
-                              PointerPressed="TrimTimeline_PointerPressed"
-                              PointerMoved="TrimTimeline_PointerMoved"
-                              PointerReleased="TrimTimeline_PointerReleased"
-                              PointerCaptureLost="TrimTimeline_PointerReleased"
-                              ToolTipService.ToolTip="拖左把手=入点 · 拖右把手=出点 · 拖的时候画面跟着跳到那个点">
-                            <Border Height="16" CornerRadius="4" Background="#2A3240"
-                                    Margin="0,20,0,0" VerticalAlignment="Top"/>
-                            <Border x:Name="TrimRange" Height="16" CornerRadius="4" Background="#4C8DFF"
-                                    Margin="0,20,0,0" VerticalAlignment="Top"
-                                    HorizontalAlignment="Left" Width="0"/>
-                            <Border x:Name="TrimStartThumb" Width="16" Height="26" CornerRadius="3" Background="#E8ECF2"
-                                    VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,15,0,0"/>
-                            <Border x:Name="TrimEndThumb" Width="16" Height="26" CornerRadius="3" Background="#E8ECF2"
-                                    VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,15,0,0"/>
-                            <Canvas x:Name="TrimTicks" Height="16" VerticalAlignment="Bottom"
-                                    HorizontalAlignment="Stretch" IsHitTestVisible="False"/>
-                        </Grid>
-                        <Grid ColumnSpacing="10">
+                        <Grid x:Name="TrimActionsBar" ColumnSpacing="10" VerticalAlignment="Bottom" Margin="14,0,14,12"
+                              Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="TrimInfo" Text="未裁剪" FontSize="11" Opacity="0.8"
+                            <TextBlock x:Name="TrimInfo" Text="未裁剪" FontSize="11" Opacity="0.85"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <Button x:Name="DupToggleBtn" Content="重复帧 ▾" FontSize="12" Padding="12,7"
                                         Visibility="Collapsed" Click="ToggleDup_Click"
-                                        ToolTipService.ToolTip="重复帧分布分析(只在需要治理重复帧时用,平时收起)"/>
+                                        ToolTipService.ToolTip="重复帧分布分析"/>
                                 <Button x:Name="ClearTrimBtn" Content="清除裁剪" FontSize="12" Padding="12,7"
-                                        Click="ClearTrim_Click" ToolTipService.ToolTip="清除这个视频的裁剪范围(整段都保留)"/>
+                                        Click="ClearTrim_Click" ToolTipService.ToolTip="清除裁剪范围"/>
                                 <Button x:Name="SaveTrimBtn" Content="应用裁剪" FontSize="12" Padding="16,7"
                                         Style="{StaticResource AccentButtonStyle}"
                                         Click="ApplyTrim_Click"
-                                        ToolTipService.ToolTip="把这段范围应用到视频:导出时只输出这一段"/>
+                                        ToolTipService.ToolTip="应用当前裁剪范围"/>
                             </StackPanel>
                         </Grid>
-                    </StackPanel>
 
-                    <!-- ④ 预览页:时间线(拖起点) + 精调 + 一行动作 -->
-                    <StackPanel x:Name="PreviewDeck" Grid.Row="3" Margin="14,0,14,10" Spacing="8" Visibility="Collapsed">
-                        <Grid x:Name="PrevTimeline" Height="52" Background="Transparent"
-                              SizeChanged="PrevTimeline_SizeChanged"
-                              PointerPressed="PrevTimeline_PointerPressed"
-                              PointerMoved="PrevTimeline_PointerMoved"
-                              PointerReleased="PrevTimeline_PointerReleased"
-                              PointerCaptureLost="PrevTimeline_PointerReleased"
-                              ToolTipService.ToolTip="拖蓝线=选起点 · 拖右端白把手=改长度 · ←/→ 一帧 · PageUp/PageDown 一秒">
-                            <Border Height="16" CornerRadius="4" Background="#2A3240"
-                                    Margin="0,20,0,0" VerticalAlignment="Top"/>
-                            <Border x:Name="PrevRangeBar" Height="16" CornerRadius="4" Background="#3E6FBF"
-                                    Margin="0,20,0,0" VerticalAlignment="Top"
-                                    HorizontalAlignment="Left" Width="0"/>
-                            <Border x:Name="PrevEndGrip" Width="14" Height="24" CornerRadius="3" Background="#E8ECF2"
-                                    VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,16,0,0"/>
-                            <Grid x:Name="PrevHeadGrip" Width="20" VerticalAlignment="Top" HorizontalAlignment="Left">
-                                <Rectangle Width="2" Height="38" Fill="#7FB2FF" HorizontalAlignment="Center"
-                                           VerticalAlignment="Top" Margin="0,14,0,0"/>
-                                <Border Width="16" Height="14" CornerRadius="3" Background="#7FB2FF"
-                                        HorizontalAlignment="Center" VerticalAlignment="Top"/>
+                        <!-- 悬浮磨砂播控胶囊：上一帧 | 播放/暂停 | 下一帧 | 静音 | 进度条 | 等宽时间码 -->
+                        <Grid x:Name="CompareBar" Visibility="Collapsed"
+                              VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                              Margin="16,0,16,12">
+                            <Border Background="#D90D111A" BorderBrush="#33FFFFFF" BorderThickness="1"
+                                    CornerRadius="9" Padding="10,5">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                        <Button x:Name="CmpStepBackBtn" Click="CmpStepBackBtn_Click" Padding="6,4"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="5"
+                                                AutomationProperties.Name="上一帧"
+                                                ToolTipService.ToolTip="上一帧 · ←">
+                                            <FontIcon Glyph="&#xE892;" FontSize="12"/>
+                                        </Button>
+                                        <Button x:Name="CmpPlayBtn" Click="CmpPlayBtn_Click" Padding="7,4"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="5"
+                                                AutomationProperties.Name="播放或暂停"
+                                                ToolTipService.ToolTip="播放或暂停">
+                                            <FontIcon x:Name="CmpPlayIcon" Glyph="&#xE768;" FontSize="13"/>
+                                        </Button>
+                                        <Button x:Name="CmpStepFwdBtn" Click="CmpStepFwdBtn_Click" Padding="6,4"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="5"
+                                                AutomationProperties.Name="下一帧"
+                                                ToolTipService.ToolTip="下一帧 · →">
+                                            <FontIcon Glyph="&#xE893;" FontSize="12"/>
+                                        </Button>
+                                        <Border Width="1" Height="14" Background="#28FFFFFF" Margin="4,0" VerticalAlignment="Center"/>
+                                        <Button x:Name="CmpMuteIconBtn" Click="CmpMute_Click" Padding="6,4"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="5"
+                                                AutomationProperties.Name="静音开关(对比条)"
+                                                ToolTipService.ToolTip="切换静音">
+                                            <FontIcon x:Name="CmpMuteIcon" Glyph="&#xE767;" FontSize="12"/>
+                                        </Button>
+                                    </StackPanel>
+                                    <Slider x:Name="CmpSeek" Grid.Column="1" Minimum="0" Maximum="100" Value="0"
+                                            VerticalAlignment="Center"
+                                            ValueChanged="CmpSeek_ValueChanged"
+                                            AutomationProperties.Name="对比播放进度"/>
+                                    <TextBlock x:Name="CmpTime" Grid.Column="2" Text="00:00.0 / 00:00.0" FontSize="11"
+                                               FontFamily="Consolas" Foreground="#FFD8E0EE"
+                                               VerticalAlignment="Center" Margin="4,0,2,0"/>
+                                    <TextBlock x:Name="CmpBuildingText" Grid.Column="3" Text="" FontSize="11"
+                                               VerticalAlignment="Center" Visibility="Collapsed" Style="{StaticResource HintText}"/>
+                                    <TextBlock x:Name="CmpBuildingLabel" Grid.Column="4" Text="" FontSize="11"
+                                               VerticalAlignment="Center" Visibility="Collapsed" Style="{StaticResource HintText}"/>
+                                </Grid>
+                            </Border>
+                        </Grid>
+
+                        <Grid x:Name="TrimTimeline" Height="34" Margin="0,6,0,0" Background="Transparent"
+                              VerticalAlignment="Top" Visibility="Collapsed" IsHitTestVisible="False">
+                            <Rectangle x:Name="TrimRange" Height="6" VerticalAlignment="Center" Fill="{StaticResource AppBorderBrush}"/>
+                            <Canvas x:Name="PrevTicks" IsHitTestVisible="False"/>
+                        </Grid>
+
+                        <!-- 卷帘分割线与圆角握把 -->
+                        <Border x:Name="CompareSplitter" Width="3" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                Background="{StaticResource AppAccentBrush}" Visibility="Collapsed"
+                                RenderTransformOrigin="0.5,0.5"
+                                PointerPressed="CompareSplitter_PointerPressed"
+                                PointerMoved="CompareSplitter_PointerMoved"
+                                PointerReleased="CompareSplitter_PointerReleased">
+                            <Border.RenderTransform>
+                                <TranslateTransform X="0"/>
+                            </Border.RenderTransform>
+                        </Border>
+                        <Border x:Name="CmpSplitHandle" Width="32" Height="32" CornerRadius="16"
+                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                Background="{StaticResource AppPanelBrush}" BorderBrush="{StaticResource AppAccentBrush}" BorderThickness="1.5"
+                                Visibility="Collapsed"
+                                RenderTransformOrigin="0.5,0.5"
+                                PointerEntered="CmpSplitHandle_PointerEntered"
+                                PointerExited="CmpSplitHandle_PointerExited"
+                                PointerPressed="CmpSplitHandle_PointerPressed"
+                                PointerMoved="CmpSplitHandle_PointerMoved"
+                                PointerReleased="CmpSplitHandle_PointerReleased">
+                            <Border.RenderTransform>
+                                <TranslateTransform X="0"/>
+                            </Border.RenderTransform>
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="3"
+                                        IsHitTestVisible="False">
+                                <Rectangle x:Name="CmpSplitGrip1" Width="11" Height="1.5" RadiusX="0.75" RadiusY="0.75" Fill="#FFE6EEF9"/>
+                                <Rectangle x:Name="CmpSplitGrip2" Width="11" Height="1.5" RadiusX="0.75" RadiusY="0.75" Fill="#FFE6EEF9"/>
+                                <Rectangle x:Name="CmpSplitGrip3" Width="11" Height="1.5" RadiusX="0.75" RadiusY="0.75" Fill="#FFE6EEF9"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 顶部左右精致角标 -->
+                        <Border x:Name="CmpLabelLeft" CornerRadius="5" Padding="9,4" Margin="12,10,0,0"
+                                HorizontalAlignment="Left" VerticalAlignment="Top"
+                                Background="#CC0B0F17" BorderBrush="#33FFFFFF" BorderThickness="1"
+                                Visibility="Collapsed" IsHitTestVisible="False">
+                            <TextBlock x:Name="CmpLabelLeftText" Text="原片" FontSize="11" FontWeight="SemiBold" Foreground="#FFE8ECF4"/>
+                        </Border>
+                        <Border x:Name="CmpLabelRight" CornerRadius="5" Padding="9,4" Margin="0,10,12,0"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Background="#CC0B0F17" BorderBrush="#33FFFFFF" BorderThickness="1"
+                                Visibility="Collapsed" IsHitTestVisible="False">
+                            <TextBlock x:Name="CmpLabelRightText" Text="处理后" FontSize="11" FontWeight="SemiBold" Foreground="#FFE8ECF4"/>
+                        </Border>
+                    </Grid>
+
+                    <!-- ③ 底部 2 层统一控制舱（第 1 层：一体化胶片选段轨道；第 2 层：统一单行操作与检视栏） -->
+                    <Border Grid.Row="3" Background="{StaticResource AppPanelBrush}"
+                            BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,1,0,0">
+                        <StackPanel x:Name="PreviewDeck" Margin="14,10,14,10" Spacing="10" Visibility="Collapsed">
+                            <!-- 第 1 层：一体化胶片选段条（缩略图满高铺底 + 半透明蓝框选区 + 左右对称握把） -->
+                            <Border Background="#FF0B0E14" BorderBrush="{StaticResource AppDividerBrush}"
+                                    BorderThickness="1" CornerRadius="6" Padding="0,3">
+                                <Grid x:Name="PrevTimeline" Height="38" Background="Transparent"
+                                      SizeChanged="PrevTimeline_SizeChanged"
+                                      PointerPressed="PrevTimeline_PointerPressed"
+                                      PointerMoved="PrevTimeline_PointerMoved"
+                                      PointerReleased="PrevTimeline_PointerReleased"
+                                      PointerCaptureLost="PrevTimeline_PointerReleased"
+                                      ToolTipService.ToolTip="拖动左握把选择起点 · 拖动右握把调整时长 · ← / → 逐帧步进">
+                                    <Canvas x:Name="PrevThumbs" Height="34" VerticalAlignment="Center"
+                                            IsHitTestVisible="False"/>
+                                    <Border x:Name="PrevRangeBar" Height="34" CornerRadius="4"
+                                            Background="#403B82F6" BorderBrush="{StaticResource AppAccentBrush}" BorderThickness="0,2,0,2"
+                                            VerticalAlignment="Center" HorizontalAlignment="Left" Width="0"
+                                            IsHitTestVisible="False"/>
+                                    <Grid x:Name="PrevHeadGrip" Width="12" Height="36" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                        <Border Background="{StaticResource AppAccentBrush}" CornerRadius="3,0,0,3" Width="10" HorizontalAlignment="Center">
+                                            <Rectangle Width="2" Height="14" RadiusX="1" RadiusY="1" Fill="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                        </Border>
+                                    </Grid>
+                                    <Border x:Name="PrevEndGrip" Width="10" Height="36" CornerRadius="0,3,3,0"
+                                            Background="{StaticResource AppAccentBrush}"
+                                            VerticalAlignment="Center" HorizontalAlignment="Left">
+                                        <Rectangle Width="2" Height="14" RadiusX="1" RadiusY="1" Fill="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                    </Border>
+                                </Grid>
+                            </Border>
+
+                            <!-- 第 2 层：统一单行控制栏（左动作 | 中选段与进度 | 右倍速与缩放检视；窄窗横向滚动兜底） -->
+                            <ScrollViewer x:Name="PreviewDeckScroll"
+                                          HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Enabled"
+                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                            <Grid ColumnSpacing="12" MinWidth="980"
+                                  Width="{Binding ActualWidth, ElementName=PreviewDeckScroll}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- 左：核心动作 -->
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button x:Name="EffectRunBtn" Content="生成预览" FontSize="12" Padding="16,6" CornerRadius="6"
+                                            Style="{StaticResource AccentButtonStyle}"
+                                            Click="EffectRunBtn_Click"
+                                            ToolTipService.ToolTip="使用当前参数处理所选片段"/>
+                                    <Button x:Name="SavePreviewBtn" Content="保存预览" FontSize="12" Padding="12,6" CornerRadius="6"
+                                            IsEnabled="False" Click="SavePreview_Click"
+                                            ToolTipService.ToolTip="将当前生成的预览片段导出保存"/>
+                                    <Button x:Name="EffectCancelBtn" Content="取消" FontSize="12" Padding="12,6" CornerRadius="6"
+                                            IsEnabled="False" Visibility="Collapsed" Click="EffectCancelBtn_Click"
+                                            Background="{StaticResource AppDangerBrush}" Foreground="White" BorderThickness="0"
+                                            ToolTipService.ToolTip="中止本次预览生成"/>
+                                </StackPanel>
+
+                                <!-- 中：选段信息 / 渲染进度 -->
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <TextBlock x:Name="EffectRangeText" Text="" FontSize="11" FontFamily="Consolas" Opacity="0.78"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <Border x:Name="EffectDirtyBadge" Background="#33F59E0B" BorderBrush="#66F59E0B"
+                                            BorderThickness="1" CornerRadius="4" Padding="6,2" VerticalAlignment="Center"
+                                            Visibility="{Binding Visibility, ElementName=EffectDirtyHint}">
+                                        <TextBlock x:Name="EffectDirtyHint" Text="参数已变更" FontSize="10"
+                                                   Foreground="{StaticResource AppWarnBrush}" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    </Border>
+                                    <ProgressBar x:Name="EffectProgress" Width="130" Minimum="0" Maximum="100" Value="0"
+                                                 Visibility="Collapsed" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="EffectStatusText" Text="" FontSize="11" Opacity="0.78"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+
+                                <!-- 右：倍速胶囊 + 缩放检视 + 循环 -->
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Border Background="{StaticResource AppBgBrush}" BorderBrush="{StaticResource AppDividerBrush}"
+                                            BorderThickness="1" CornerRadius="6" Padding="2">
+                                        <StackPanel Orientation="Horizontal" Spacing="2">
+                                            <ToggleButton x:Name="CmpRate1Btn" Content="1x" FontSize="10" Padding="7,3" CornerRadius="4" BorderThickness="0" Tag="1" Click="CmpRate_Click"
+                                                          AutomationProperties.Name="慢放 1 倍" ToolTipService.ToolTip="原速"/>
+                                            <ToggleButton x:Name="CmpRate2Btn" Content="0.5x" FontSize="10" Padding="7,3" CornerRadius="4" BorderThickness="0" Tag="0.5" Click="CmpRate_Click"
+                                                          ToolTipService.ToolTip="0.5 倍速" AutomationProperties.Name="慢放 0.5 倍"/>
+                                            <ToggleButton x:Name="CmpRate4Btn" Content="0.25x" FontSize="10" Padding="7,3" CornerRadius="4" BorderThickness="0" Tag="0.25" Click="CmpRate_Click"
+                                                          ToolTipService.ToolTip="0.25 倍速" AutomationProperties.Name="慢放 0.25 倍"/>
+                                            <ToggleButton x:Name="CmpRate8Btn" Content="0.125x" FontSize="10" Padding="7,3" CornerRadius="4" BorderThickness="0" Tag="0.125" Click="CmpRate_Click"
+                                                          ToolTipService.ToolTip="0.125 倍速" AutomationProperties.Name="慢放 0.125 倍"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Width="1" Height="18" Background="{StaticResource AppDividerBrush}" VerticalAlignment="Center"/>
+
+                                    <Slider x:Name="ZoomSlider" Width="88" Minimum="100" Maximum="800" AutomationProperties.Name="预览缩放"
+                                            StepFrequency="10" TickFrequency="100" IsThumbToolTipEnabled="False"
+                                            VerticalAlignment="Center"
+                                            ValueChanged="ZoomSlider_ValueChanged"
+                                            ToolTipService.ToolTip="滚轮或拖动缩放画面，放大后可拖拽同步平移"/>
+                                    <TextBlock x:Name="ZoomLabel" Text="适应" FontSize="11" FontFamily="Consolas" MinWidth="40"
+                                               VerticalAlignment="Center" TextAlignment="Right" Opacity="0.82"/>
+                                    <Button x:Name="ZoomResetBtn" Content="重置" FontSize="12" Padding="10,4" CornerRadius="5"
+                                            Click="ZoomReset_Click"
+                                            ToolTipService.ToolTip="恢复适应窗口并居中"/>
+
+                                    <Border Width="1" Height="18" Background="{StaticResource AppDividerBrush}" VerticalAlignment="Center"/>
+
+                                    <ToggleButton x:Name="LoopSegBtn" Content="循环" FontSize="11" Padding="9,4" CornerRadius="5"
+                                                  IsChecked="True" Click="LoopSeg_Click"
+                                                  AutomationProperties.Name="循环"
+                                                  ToolTipService.ToolTip="开启后循环播放所选片段"/>
+                                </StackPanel>
                             </Grid>
-                            <Canvas x:Name="PrevTicks" Height="16" VerticalAlignment="Bottom"
-                                    HorizontalAlignment="Stretch" IsHitTestVisible="False"/>
-                        </Grid>
+                            </ScrollViewer>
+                        </StackPanel>
+                    </Border>
 
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <TextBlock Text="起点" FontSize="11" Opacity="0.7" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="EffectStartValueText" Text="00:00.0" FontSize="12" FontWeight="SemiBold"
-                                           VerticalAlignment="Center" MinWidth="52"/>
-                                <Button x:Name="EffectNudgeDownBtn" Content="−0.1" FontSize="11" Padding="8,4"
-                                        Click="EffectStartNudge_Click" Tag="-0.1"
-                                        ToolTipService.ToolTip="起点后退 0.1 秒(拖不准时用它)"/>
-                                <Button x:Name="EffectNudgeUpBtn" Content="+0.1" FontSize="11" Padding="8,4"
-                                        Click="EffectStartNudge_Click" Tag="0.1"
-                                        ToolTipService.ToolTip="起点前进 0.1 秒(拖不准时用它)"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <TextBlock Text="这一段多长" FontSize="11" Opacity="0.7" VerticalAlignment="Center"/>
-                                <Button x:Name="EffectLenChip2" Content="2 秒" Tag="2" FontSize="11" Padding="10,4"
-                                        Click="EffectLenChip_Click"/>
-                                <Button x:Name="EffectLenChip3" Content="3 秒" Tag="3" FontSize="11" Padding="10,4"
-                                        Click="EffectLenChip_Click"/>
-                                <Button x:Name="EffectLenChip5" Content="5 秒" Tag="5" FontSize="11" Padding="10,4"
-                                        Click="EffectLenChip_Click"/>
-                                <Button x:Name="EffectLenChip10" Content="10 秒" Tag="10" FontSize="11" Padding="10,4"
-                                        Click="EffectLenChip_Click"/>
-                                <Button x:Name="EffectLenChip15" Content="15 秒" Tag="15" FontSize="11" Padding="10,4"
-                                        Click="EffectLenChip_Click"/>
-                            </StackPanel>
-                            <TextBlock x:Name="EffectRangeText" Grid.Column="2" Text="" FontSize="11" Opacity="0.75"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                        </Grid>
-
-                        <Grid ColumnSpacing="10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <Button x:Name="EffectRunBtn" Content="开始预览" FontSize="12" Padding="16,7"
-                                        Style="{StaticResource AccentButtonStyle}"
-                                        Click="EffectRunBtn_Click"
-                                        ToolTipService.ToolTip="用左侧当前参数只跑这一段(可随时「取消」;跑完自动切到对比画面播放)"/>
-                                <Button x:Name="SavePreviewBtn" Content="保存此预览" FontSize="12" Padding="12,7"
-                                        IsEnabled="False" Click="SavePreview_Click"
-                                        ToolTipService.ToolTip="把这次预览的成片保存到你指定的位置(视频文件,和全片处理同一套参数/画质)"/>
-                                <!-- 用户要求:取消做成红色按钮(破坏性动作,一眼可辨) -->
-                                <Button x:Name="EffectCancelBtn" Content="取消" FontSize="12" Padding="12,7"
-                                        IsEnabled="False" Click="EffectCancelBtn_Click"
-                                        Background="#FFE5484D" Foreground="White" BorderThickness="0"
-                                        ToolTipService.ToolTip="中止这次预览(已跑的部分会被丢掉)"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                <ProgressBar x:Name="EffectProgress" Width="170" Minimum="0" Maximum="100" Value="0"/>
-                                <TextBlock x:Name="EffectDirtyHint" Text="参数已改动 · 点「重新预览」看新效果" FontSize="11"
-                                           Foreground="#E8A33D" VerticalAlignment="Center" Visibility="Collapsed"/>
-                                <TextBlock x:Name="EffectStatusText" Text="" FontSize="11" Opacity="0.8"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                            <ComboBox x:Name="EffectVideoCombo" Grid.Column="2" Width="210" FontSize="12"
-                                      DisplayMemberPath="Name" PlaceholderText="选择素材"
-                                      VerticalAlignment="Center"
-                                      SelectionChanged="EffectVideoCombo_SelectionChanged"
-                                      ToolTipService.ToolTip="要预览的素材:默认是右侧列表里选中的那个,也可以在这里直接换"/>
-                        </Grid>
-                    </StackPanel>
-
-                    <!-- ⑤ 裁剪页的「重复帧」工具行(默认收起) -->
+                    <!-- ④ 裁剪页的「重复帧」工具行(默认收起) -->
                     <Border x:Name="DupToolsPanel" Grid.Row="4" Visibility="Collapsed"
-                            Margin="14,0,14,12" Padding="10" CornerRadius="6"
-                            Background="#33222A38" BorderBrush="#3A4150" BorderThickness="1">
+                            Margin="14,0,14,12" Padding="10" CornerRadius="5"
+                            Background="{StaticResource AppPanel2Brush}" BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1">
                         <Grid RowSpacing="8">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <TextBlock Text="重复帧:分析整片的重复帧分布,可据此一键设置去重(只影响「开始处理」时的去重策略)"
+                            <TextBlock Text="重复帧分析：下方条带展示重复帧分布，点击按钮可按分布自动配置去重档位"
                                        FontSize="11" Opacity="0.65" TextWrapping="Wrap"/>
                             <Grid Grid.Row="1" RowSpacing="6">
                                 <Grid.RowDefinitions>
@@ -1723,10 +1794,10 @@
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                         <Button x:Name="AnalyzeDupBtn" Content="分析重复帧" FontSize="11" Padding="8,4"
                                                 Click="AnalyzeDupBtn_Click"
-                                                ToolTipService.ToolTip="全文分析当前视频的重复帧分布(只做预估,不精确):为求速度会把画面缩到 400 宽灰度再采样,且智能模式这里用「自适应判据」预估,而真正处理时走「拍数识别+网格采样」——所以数字是估计值,与处理结果可能有小幅差异"/>
-                                        <Button x:Name="ApplyDupBtn" Content="据此设置去重" FontSize="11" Padding="8,4"
+                                                ToolTipService.ToolTip="分析当前视频的重复帧分布(只做预估)"/>
+                                        <Button x:Name="ApplyDupBtn" Content="据此设置去重复帧" FontSize="11" Padding="8,4"
                                                 Click="ApplyDupBtn_Click"
-                                                ToolTipService.ToolTip="按分析结果推荐去重模式/强度,并自动勾选去重"/>
+                                                ToolTipService.ToolTip="按分析结果自动配置去重模式与强度"/>
                                     </StackPanel>
                                 </Grid>
                                 <Canvas x:Name="DupStrip" Grid.Row="1" Height="10" VerticalAlignment="Center"

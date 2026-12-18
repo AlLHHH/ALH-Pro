@@ -51,9 +51,9 @@ public class InterpDropdownContractTests
         var items = InterpItems();
 
         Assert.Equal(ExpectedInterpItemCount, items.Count);
-        Assert.Contains("通用画质最新 (RIFE v4.13)", items[0]);
-        Assert.Contains("通用画质 (RIFE v4.6)", items[1]);
-        Assert.Contains("通用画质再新 (RIFE v4.26)", items[2]);
+        Assert.Contains("通用 · RIFE v4.13（推荐）", items[0]);
+        Assert.Contains("通用 · RIFE v4.6（备用）", items[1]);
+        Assert.Contains("通用 · RIFE v4.26（新）", items[2]);
     }
 
     /// <summary>下架的那 4 支不许再作为下拉项回来(先剥注释:注释里会写"删掉的 4 项是……"这规则本身)。</summary>

@@ -26,6 +26,8 @@ public sealed partial class CutoutView : UserControl
     private string? _customOutDir;
     private CancellationTokenSource? _cts;
     private int _gpuCount;
+    private int _lastFreeModelIdx = 0;      // 上一次选中的免费抠图模型下标(0..4):误点专业版项时回滚到这里
+    private bool _restoringFreeModel;       // 防重入:回滚 ModelCombo 时不再触发保存/刷新/弹窗
 
     // ---- 暂停/恢复:暂停后停在下一张之前,可删除"未处理"的项目 ----
     private bool _paused;
@@ -50,6 +52,12 @@ public sealed partial class CutoutView : UserControl
     public CutoutView()
     {
         this.InitializeComponent();
+        // 把专业版 U²-Net 人像收进模型下拉:追加在 5 个免费模型(索引 0..4)之后,
+        // 走统一金标/标签工厂(ProFeatureGate.CreateProComboItem),不参与免费模型索引读写。
+        ModelCombo.Items.Add(ProFeatureGate.CreateProComboItem(
+            "U²-Net 人像",
+            "cutout-u2net-portrait",
+            "U²-Net 人像\n效果：面向人像主体提取，发丝与轮廓更自然。\nALH Pro Max 专业版专属模型，点击前往了解专业版。"));
         ToolGrid.Items.CollectionChanged += (_, _) =>
         {
             UpdateRunState();
@@ -82,6 +90,9 @@ public sealed partial class CutoutView : UserControl
             PreDenoiseLevelCombo.Opacity = on ? 1.0 : 0.5;
             if (PreDenoiseLevelLabel != null)
                 PreDenoiseLevelLabel.Opacity = on ? 0.7 : 0.35;
+            // 强度行随「抠图前降噪」勾选状态折叠/展开(纯视觉,不改 CutoutSettings 字段)
+            if (PreDenoiseLevelRow != null)
+                PreDenoiseLevelRow.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         }
         PreDenoiseCheck.Checked += (_, _) => SetPreDenoiseLevelEnabled(true);
         PreDenoiseCheck.Unchecked += (_, _) => SetPreDenoiseLevelEnabled(false);
@@ -99,7 +110,7 @@ public sealed partial class CutoutView : UserControl
             bool missing = EngineService.FindCutoutModel(m.FileName) == null;
             ModelMissingBar.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
             if (missing)
-                ModelMissingText.Text = $"未找到「{m.Label}」({m.FileName}) — 安装时勾选「下载并安装模型包」;或下载 models_v1.1.zip(含中文安装说明),解压到程序目录的 engines\\rembg\\ 文件夹(5 个.onnx 直接放这,不要多套一层文件夹);也可换用其它已安装的模型";
+                ModelMissingText.Text = $"未找到「{m.Label}」({m.FileName}) — 安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 ALHPro_v1.5.0_Setup.exe 覆盖安装修复(不会丢失设置与输出文件);也可换用其它已安装的模型";
         }
         catch
         {
@@ -128,13 +139,48 @@ public sealed partial class CutoutView : UserControl
 
     private void ParamsCombo_Changed(object sender, Microsoft.UI.Xaml.Controls.SelectionChangedEventArgs e)
     {
-        if (!_suppressEvents)
+        if (!_suppressEvents && ReferenceEquals(sender, PreDenoiseLevelCombo))
+            AppLogger.UserAction($"抠图:切换预处理降噪强度 → {(PreDenoiseLevelCombo.SelectedItem as ComboBoxItem)?.Content}");
+        OnParamsChanged();
+    }
+
+    private async void ModelCombo_SelectionChanged(object sender, Microsoft.UI.Xaml.Controls.SelectionChangedEventArgs e)
+    {
+        if (ModelCombo == null || _restoringFreeModel) return;
+        var selected = ModelCombo.SelectedItem;
+        // 专业版金标项(U²-Net 人像):立刻回滚到上一个免费索引,不写设置、不改引擎状态,只弹专业版引导
+        if (ProFeatureGate.IsProItem(selected) || ProFeatureGate.IsProTag((selected as ComboBoxItem)?.Tag))
         {
-            if (ReferenceEquals(sender, ModelCombo))
-                AppLogger.UserAction($"抠图:选择抠图模型 → {(ModelCombo.SelectedItem as ComboBoxItem)?.Content}");
-            else if (ReferenceEquals(sender, PreDenoiseLevelCombo))
-                AppLogger.UserAction($"抠图:切换预处理降噪强度 → {(PreDenoiseLevelCombo.SelectedItem as ComboBoxItem)?.Content}");
+            int fallback = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1);
+            _restoringFreeModel = true;
+            try { ModelCombo.SelectedIndex = fallback; }
+            finally { _restoringFreeModel = false; }
+            try
+            {
+                string proName = ProFeatureGate.ExtractProDisplayName(selected, "U²-Net 人像");
+                AppLogger.UserAction($"抠图:点击专业版模型「{proName}」");
+                await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, "U²-Net 人像抠图模型",
+                    "专业版提供 U²-Net 人像专用抠图模型，适合人像主体提取。");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("打开专业版提示失败(U²-Net 人像抠图模型): " + ex.Message);
+            }
+            return;
         }
+        // 免费范围 0..4 之外(未选中/越界):非构造加载期一律钳回上一个有效免费索引
+        int idx = ModelCombo.SelectedIndex;
+        if (idx < 0 || idx >= CutoutService.Models.Length)
+        {
+            if (_suppressEvents) return;
+            _restoringFreeModel = true;
+            try { ModelCombo.SelectedIndex = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1); }
+            finally { _restoringFreeModel = false; }
+            return;
+        }
+        _lastFreeModelIdx = idx;
+        if (_suppressEvents) return;
+        AppLogger.UserAction($"抠图:选择抠图模型 → {(selected as ComboBoxItem)?.Content}");
         OnParamsChanged();
     }
 
@@ -155,8 +201,10 @@ public sealed partial class CutoutView : UserControl
         if (FeatherSlider != null && FeatherVal != null) FeatherVal.Text = ((int)FeatherSlider.Value).ToString();
         if (EdgeSlider != null && EdgeVal != null) EdgeVal.Text = ((int)EdgeSlider.Value).ToString();
         if (MorphSlider != null && MorphVal != null) MorphVal.Text = ((int)MorphSlider.Value).ToString();
-        // 自适应阈值勾选时:两个阈值滑条自动置灰失效(自动定界接管)
+        // 自适应阈值勾选时:手动阈值面板折叠(自动定界接管);取消勾选后展开可手动调整
         bool autoThr = AutoThresholdCheck != null && AutoThresholdCheck.IsChecked == true;
+        if (ManualThresholdPanel != null)
+            ManualThresholdPanel.Visibility = autoThr ? Visibility.Collapsed : Visibility.Visible;
         if (FgSlider != null) { FgSlider.IsEnabled = !autoThr; FgSlider.Opacity = autoThr ? 0.5 : 1.0; }
         if (BgSlider != null) { BgSlider.IsEnabled = !autoThr; BgSlider.Opacity = autoThr ? 0.5 : 1.0; }
         if (FgVal != null) FgVal.Opacity = autoThr ? 0.35 : 0.7;
@@ -278,7 +326,8 @@ public sealed partial class CutoutView : UserControl
             if (d.Model != modelBefore)
                 AppLogger.Info($"[抠图] 存档里的模型下标已迁移(2026-09-27 下线「ISNet 动漫」):"
                     + $"{modelBefore} → {d.Model}(新列表:{string.Join(" / ", System.Linq.Enumerable.Select(CutoutService.Models, m => m.Key))})");
-            if (d.Model is >= 0 && d.Model < ModelCombo.Items.Count) ModelCombo.SelectedIndex = d.Model;
+            if (d.Model is >= 0 && d.Model < CutoutService.Models.Length) ModelCombo.SelectedIndex = d.Model;
+            else ModelCombo.SelectedIndex = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1);
             // 计算设备已在全局设置(AppSettings),页面不再恢复旧 Gpu 值
             if (d.Fg is >= 0 and <= 255) FgSlider.Value = d.Fg;
             if (d.Bg is >= 0 and <= 255) BgSlider.Value = d.Bg;
@@ -307,7 +356,7 @@ public sealed partial class CutoutView : UserControl
             var d = new CutoutSettings
             {
                 Remember = RememberCheck.IsChecked == true,
-                Model = ModelCombo.SelectedIndex,
+                Model = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1),
                 Fg = (int)FgSlider.Value,
                 Bg = (int)BgSlider.Value,
                 Feather = (int)FeatherSlider.Value,
@@ -740,7 +789,7 @@ public sealed partial class CutoutView : UserControl
         var cutModel = CutoutService.GetModel(CutoutService.Models[Math.Clamp(ModelCombo.SelectedIndex, 0, CutoutService.Models.Length - 1)].Key);
         if (EngineService.FindCutoutModel(cutModel.FileName) == null)
         {
-            await ShowErrorAsync($"未找到抠图模型「{cutModel.Label}」({cutModel.FileName}) — 请安装/恢复模型包:下载 models_v1.1.zip,解压到程序目录的 engines\\rembg\\ 文件夹(5 个.onnx 直接放这,不要多套一层文件夹);或换用其它已安装的模型");
+            await ShowErrorAsync($"未找到抠图模型「{cutModel.Label}」({cutModel.FileName}) — 安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 ALHPro_v1.5.0_Setup.exe 覆盖安装修复(不会丢失设置与输出文件);或换用其它已安装的模型");
             return;
         }
         // 输出目录:多张时创建子文件夹(WebP 转码件优先用原始目录,避免落到应用私有目录)
@@ -891,7 +940,7 @@ public sealed partial class CutoutView : UserControl
                     {
                         tmpDenoise = Path.Combine(EngineService.TempRoot, $"imgup_cut_denoise_{Guid.NewGuid():N}.png");
                         progress.Report((0, $"预处理降噪 {item.Name}..."));
-                        Log($"  预处理降噪(waifu2x 1x,强度{"弱中强"[preDenoiseLevel - 1]})...");
+                        Log($"  预处理降噪(1x 降噪,强度{"弱中强"[preDenoiseLevel - 1]})...");
                         await EngineService.UpscaleAsync(srcPath, tmpDenoise, "waifu2x",
                             "models-cunet", 1, preDenoiseLevel, CurrentGpuId, false, progress, ct);
                         srcPath = tmpDenoise;
@@ -900,7 +949,7 @@ public sealed partial class CutoutView : UserControl
                     {
                         tmpUp = Path.Combine(EngineService.TempRoot, $"imgup_cut_up_{Guid.NewGuid():N}.png");
                         progress.Report((0, $"预处理超分 {item.Name}..."));
-                        Log("  预处理超分(waifu2x 2x)...");
+                        Log("  预处理超分(2x)...");
                         await EngineService.UpscaleAsync(srcPath, tmpUp, "waifu2x",
                             "models-cunet", 2, 0, CurrentGpuId, false, progress, ct);
                         srcPath = tmpUp;
@@ -1092,7 +1141,7 @@ public sealed partial class CutoutView : UserControl
         await ALHPro.SafeDialog.ShowAsync(dlg, "处理失败");
     }
 
-    /// <summary>模型缺失提示条「查看安装方法」:弹窗给出白话步骤(含网盘完整版说明)。</summary>
+    /// <summary>模型缺失提示条「查看修复方法」:弹窗给出覆盖安装修复步骤(不再引导下载模型包/完整版网盘)。</summary>
     // 【2026-12-01 全面自检】事件处理器是 async void,await 之后抛出的异常没人接得住 ⇒ 直接退进程。
 // 真正的实现挪到 ShowModelHelp_ClickImpl,这里只负责兜住异常(拖放/选择器/开始处理都踩过这个坑)。
 private async void ShowModelHelp_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
@@ -1109,26 +1158,24 @@ private async void ShowModelHelp_Click(object sender, Microsoft.UI.Xaml.RoutedEv
 
 private async Task ShowModelHelp_ClickImpl(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
-        AppLogger.UserAction("抠图:点击「查看安装方法」(模型缺失帮助)");
+        AppLogger.UserAction("抠图:点击「查看修复方法」(模型缺失帮助)");
         var txt = new TextBlock
         {
             FontSize = 12,
             TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
             LineHeight = 20,
             Text =
-                "步骤(不会装就按这个来):\n\n" +
-                "① 找到 ALH Pro 装在哪:默认 C:\\Users\\你的用户名\\AppData\\Local\\Programs\\ALH Pro\n" +
-                "　 (或桌面右键「ALH Pro」图标 → 打开文件所在位置)\n\n" +
-                "② 打开里面的 engines 文件夹,再打开 rembg 文件夹\n" +
-                "　 (没有就自己新建,名字必须叫 engines 和 rembg)\n\n" +
-                "③ 把 models_v1.1.zip 解压到 rembg 文件夹里,里面直接放\n" +
-                "　 5 个.onnx 文件(不要多套一层文件夹)\n\n" +
-                "④ 回来这个页面,上方黄色提示消失 = 成功\n\n" +
-                "嫌麻烦?问社区要「完整版(含模型)」网盘链接——那是解压即用的整包。",
+                "抠图模型已内置在安装包中，不需要单独下载。按下面步骤修复:\n\n" +
+                "① 完全退出 ALH Pro:关闭主窗口后，再检查右下角托盘图标，右键退出。\n\n" +
+                "② 重新运行 ALHPro_v1.5.0_Setup.exe 完整版安装包，直接点「下一步」覆盖安装。\n" +
+                "　 无需卸载，设置、预设与输出文件都不会丢失。\n\n" +
+                "③ 如果程序目录 engines\\rembg 下的模型文件被安全软件隔离/删除，\n" +
+                "　 请先从安全软件隔离区恢复或把程序目录加入信任，再重新运行安装包覆盖安装。\n\n" +
+                "④ 重新打开抠图页，上方黄色提示消失 = 修复成功。",
         };
         var dlg = new ContentDialog
         {
-            Title = "抠图模型怎么装",
+            Title = "抠图模型缺失怎么修复",
             Content = txt,
             CloseButtonText = "知道了",
             XamlRoot = this.XamlRoot,

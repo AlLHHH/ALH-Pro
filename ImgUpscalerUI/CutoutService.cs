@@ -119,7 +119,16 @@ public static class CutoutService
             var alpha = RunCore(input, model, modelPath, gpuId,
                 fgThreshold, bgThreshold, featherRadius, edgeStrength,
                 selX, selY, selW, selH, scribbles, tolerance, brushRadius, maxSpread,
-                morphStrength, autoThreshold, progress, ct);
+                morphStrength, autoThreshold, progress, ct, out float peakConfidence);
+            if (!AlhPro.Core.CutoutThresholds.HasSubject(peakConfidence))
+            {
+                // 空白/纯色图的原始峰值通常只有 0.01~0.05；绝不把它 min-max 拉成"主体"后静默输出。
+                throw new InvalidOperationException(
+                    "没有检测到可抠出的主体：模型最高前景置信度仅 "
+                    + (peakConfidence * 100.0).ToString("0.0") + "%，低于 "
+                    + (AlhPro.Core.CutoutThresholds.MinSubjectPeak * 100.0).ToString("0")
+                    + "% 判定线。请换一张主体更清晰的图片，或改用其他抠图模型再试；纯色或空白图不会被强行抠出主体。");
+            }
             progress?.Report((85, "输出透明 PNG..."));
             // 注意:必须用与 RunCore 一致的旋转后图像(EXIF),否则 alpha 与像素错位
             using var src = LoadRotatedBitmap(input);
@@ -153,7 +162,7 @@ public static class CutoutService
             var alpha = RunCore(input, model, modelPath, gpuId,
                 fgThreshold, bgThreshold, featherRadius, edgeStrength,
                 selX, selY, selW, selH, scribbles, tolerance, brushRadius, maxSpread,
-                morphStrength, autoThreshold, progress, ct);
+                morphStrength, autoThreshold, progress, ct, out _);
             progress?.Report((90, "生成蒙版预览..."));
             using var src = LoadRotatedBitmap(input);   // 与 RunCore 同一坐标系(EXIF 旋转)
             int w = src.Width, h = src.Height;
@@ -203,8 +212,9 @@ public static class CutoutService
     /// DML 账本与设备级熔断逻辑全在这段里 ⇒ 任何调用方天然共享同一套降级策略。
     /// <paramref name="pixels"/> 必须是 <c>Preprocess</c> 的输出(长度 3×InputSize²)。</summary>
     private static float[,] InferMaskCore(float[] pixels, CutoutModel model, string modelPath, int gpuId,
-        IProgress<(int pct, string msg)>? progress, CancellationToken ct)
+        IProgress<(int pct, string msg)>? progress, CancellationToken ct, out float peakConfidence)
     {
+        peakConfidence = 1f;
         // Session 缓存:同一模型 + 同一设备复用实例,避免每次抠图/预览都重新加载 ONNX(1~3 秒)。
         // 注意:不能 using 释放缓存里的 session——它是共享实例,using 会在方法结束 Dispose 掉,
         // 导致下一次调用拿到已释放的 session → ObjectDisposed/空引用崩。session 生命周期由缓存管理。
@@ -251,7 +261,7 @@ public static class CutoutService
                 // 选择真正的掩码输出:优先注册表 OutputName;u2net(u2net/u2netp)无固定名 → 取首个 [1,1,H,W] 输出。
                 // BiRefNet 输出未激活 logits,ExtractMask 内先 sigmoid;所有模型再 min-max 归一化(rembg 官方)。
                 var outputTensor = SelectMaskOutput(results, model.OutputName);
-                mask = ExtractMask(outputTensor, model.LogitsOutput);
+                mask = ExtractMask(outputTensor, model.LogitsOutput, out peakConfidence);
             }
             if (wantGpu) _dmlLedger.NoteSuccess(modelPath, gpuId);   // GPU 成功 → 清零连击(偶发抖动不累积)
         }
@@ -282,7 +292,7 @@ public static class CutoutService
                 smoothTimer.Dispose();
                 ct.ThrowIfCancellationRequested();
                 var outputTensor = SelectMaskOutput(results, model.OutputName);
-                mask = ExtractMask(outputTensor, model.LogitsOutput);
+                mask = ExtractMask(outputTensor, model.LogitsOutput, out peakConfidence);
             }
         }
 
@@ -385,13 +395,13 @@ public static class CutoutService
         int? selX, int? selY, int? selW, int? selH,
         IReadOnlyList<CutoutScribble>? scribbles, int tolerance, double? brushRadius, double maxSpread,
         int morphStrength, bool autoThreshold,
-        IProgress<(int pct, string msg)>? progress, CancellationToken ct)
+        IProgress<(int pct, string msg)>? progress, CancellationToken ct, out float peakConfidence)
     {
         ct.ThrowIfCancellationRequested();
         using var src = LoadRotatedBitmap(input);   // 含 EXIF 旋转:与输出/预览同一坐标系
         var (pixels, _, _) = Preprocess(src, model.InputSize, model);
 
-        var mask = InferMaskCore(pixels, model, modelPath, gpuId, progress, ct);
+        var mask = InferMaskCore(pixels, model, modelPath, gpuId, progress, ct, out peakConfidence);
 
         // 放大到原图尺寸 → 参数后处理(阈值 / 形态学清洗 / 主体框选 / 涂抹 / 羽化 / 边缘增强)
         progress?.Report((70, "边缘处理..."));
@@ -605,11 +615,23 @@ public static class CutoutService
         return named.AsTensor<float>();
     }
 
-    private static float[,] ExtractMask(Tensor<float> tensor, bool logitsOutput = false)
+    private static float[,] ExtractMask(Tensor<float> tensor, bool logitsOutput, out float peakConfidence)
     {
         var dims = tensor.Dimensions;
-        int h = dims[^2], w = dims[^1];
+        int h, w;
+        if (dims.Length >= 2)
+        {
+            h = dims[^2];
+            w = dims[^1];
+        }
+        else
+        {
+            // 1D 输出没有可还原的 H/W：按 N×1 保留全部元素，峰值判定仍覆盖每个像素。
+            h = dims.Length == 1 ? dims[0] : 1;
+            w = 1;
+        }
         var mask = new float[h, w];
+        float mn = float.MaxValue, mx = float.MinValue;
         for (int y = 0; y < h; y++)
         {
             for (int x = 0; x < w; x++)
@@ -619,22 +641,29 @@ public static class CutoutService
                     v = tensor[0, 0, y, x];
                 else if (dims.Length == 3)
                     v = tensor[0, y, x];
+                else if (dims.Length == 2)
+                    v = tensor[y, x];
+                else if (dims.Length == 1)
+                    v = tensor[y];
                 else
                     v = tensor[0];
                 // logits 输出(BiRefNet 等):先 sigmoid 转 [0,1];否则已是概率/未归一化值
                 if (logitsOutput) v = 1f / (1f + (float)Math.Exp(-v));
                 mask[y, x] = v;
-            }
-        }
-        // min-max 归一化(rembg 官方后处理):(v-min)/(max-min),把输出拉开到 [0,1]
-        float mn = float.MaxValue, mx = float.MinValue;
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-            {
-                float v = mask[y, x];
                 if (v < mn) mn = v;
                 if (v > mx) mx = v;
             }
+        }
+        // 必须在 min-max 之前记录原始峰值：空白/纯色图通常只有 0.01~0.05，
+        // 拉伸会把 0.018 硬拉成 1.0，凭空伪造出主体。
+        peakConfidence = mx;
+        if (!AlhPro.Core.CutoutThresholds.HasSubject(mx))
+        {
+            // 无主体：不拉伸，直接返回全 0；CutoutAsync 会据此抛明确中文提示，绝不静默出图。
+            Array.Clear(mask, 0, mask.Length);
+            return mask;
+        }
+        // min-max 归一化(rembg 官方后处理):(v-min)/(max-min),把输出拉开到 [0,1]
         if (mx - mn > 1e-6f)
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)

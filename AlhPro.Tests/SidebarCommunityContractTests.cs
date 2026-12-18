@@ -75,7 +75,7 @@ public class SidebarCommunityContractTests
         var csproj = Read("ImgUpscalerUI", "ImgUpscalerUI.csproj");
         Assert.DoesNotContain("Link=\"使用教程.md\"", csproj);   // 打包项已删(注释里提到文件名不算)
 
-        foreach (var iss in new[] { "installer.iss", "installer_full.iss", "installer_nocut.iss" })
+        foreach (var iss in new[] { "installer.iss" })
         {
             var text = Read(iss);
             Assert.DoesNotContain("软件内「使用教程」", text);

@@ -2,7 +2,7 @@
 
 图片、视频、音频的本地增强工具。所有处理在本机完成,不上传文件、不收集数据,断网可用。
 
-当前版本 **v1.4.11**。官网:https://alhpro.cn
+当前版本 **v1.5.0**。官网:https://alhpro.cn
 
 - 下载:https://alhpro.cn/download.html
 - 更新日志:https://alhpro.cn/changelog.html
@@ -26,21 +26,21 @@
 
 ### 图片放大
 
-- 超分模型:动漫插画用 waifu2x,实拍照片用 Real-ESRGAN,倍率 1x(只增强不放大)到 4x
+- 超分模型:Real-ESRGAN(animevideov3 / x4plus-anime / x4plus / general-x4v3 / general-wdn-x4v3)与 Real-CUGAN(保守 / 不降噪 / 强降噪三档),倍率 1x 到 4x;waifu2x 用于预处理降噪与 ONNX 稳定备选
 - 降噪三档,照片模式带预处理降噪
 - 后处理:去雾、减少杂色、锐化、钝化蒙版、保留细节、去模糊、边缘增强、边缘抗锯齿
 - 批量处理,输出 JPG / PNG,多图自动分文件夹
 
 ### AI 抠图
 
-- 六款模型:U²-Net(通用、轻量)、ISNet(精细边缘、动漫)、BiRefNet(高精度,完整版附带)
+- 五款免费模型:BiRefNet(完整版 / 高精度)、ISNet(精细边缘)、U²-Net(通用、轻量);全部内置于完整版安装包,无需单独下载模型包
 - 前景阈值、背景阈值、边缘羽化、边缘增强、边缘清理
 - 棋盘格预览透明区域,按住可对比原图
 
 ### 视频处理
 
-- 超分:实拍用 Real-ESRGAN,动漫用 Real-CUGAN,1x 修复到 4x
-- 补帧:Real-RIFE,模型 v4.13 与 v4.6,输出帧率等于原帧率乘倍率
+- 超分:Real-ESRGAN(animevideov3 / x4plus-anime / general-x4v3 / wdn-x4v3 / x4plus)、Real-CUGAN 三档、Anime4K 1x 修复,共 9 个免费项,1x 修复到 4x
+- 补帧:Real-RIFE,模型 v4.13(默认)、v4.6(备用)、v4.26,输出帧率等于原帧率乘倍率
 - 去除重复帧:见上一节
 - 视频降噪、后处理、光流调整、转场识别与转场阈值
 - 批量管理:完成置灰、重新激活、拖拽排序、只处理选中项、完成后删除源文件
@@ -63,22 +63,24 @@
 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
-| `ALHPro_v1.4.11_Setup.exe` | 约 754 MB(790,635,140 字节) | 标准版,安装时可选下载抠图模型包 |
-| `ALHPro_v1.4.11_完整版.exe` | 约 2.15 GB(2,258,432,391 字节) | 含全部引擎与模型,装完即可用 |
-| `models_v1.1.zip` | 约 1.25 GB(1,315,275,949 字节) | 抠图模型包,只给标准版用 |
+| `ALHPro_v1.5.0_Setup.exe` | **1,929,631,443 字节**（1,840.24 MiB / 1.80 GiB / 1.93 GB 十进制，< 2 GiB） | **唯一免费完整版单安装包**：内置全部免费引擎与模型（含 5 个免费抠图模型），装完即可用 |
 
-标准版在 Releases 页面下载:https://github.com/AlLHHH/ALH-Pro/releases
+`ALHPro_v1.5.0_Setup.exe` SHA-256：`4A43AC0116BA6364DF54D8664D8B57E569D4452FB30145658352410C7B3B44DE`
 
-完整版超过 GitHub 单个附件 2 GB 的上限,放在百度网盘:https://pan.baidu.com/s/1XfUXwR685bV2XgmU-dycCQ?pwd=6eym 提取码 `6eym`
+从 v1.5.0 起不再拆分“标准版 + models_v1.1.zip 模型包 + 网盘完整版”：单个完整版安装包即含全部免费模型，可直接在 GitHub Releases 下载（小于 GitHub 单附件 2 GiB 上限）。
 
-GitHub 直连慢的时候,在链接前加镜像前缀:
+GitHub Releases：https://github.com/AlLHHH/ALH-Pro/releases
+
+国内镜像（百度网盘）：https://pan.baidu.com/s/1XfUXwR685bV2XgmU-dycCQ?pwd=6eym 提取码 `6eym`
+
+GitHub 直连慢的时候，在链接前加镜像前缀：
 
 - https://gh-proxy.com/ (即 `https://gh-proxy.com/https://github.com/...`)
 - https://ghproxy.net/
 
-安装包签名情况:当前安装包与主程序未做代码签名,首次运行时 Windows SmartScreen 会提示「更多信息 → 仍要运行」。完整版体积大,首次打开时安全软件会完整扫描一遍,双击后短暂没有反应属于正常,扫描结束后再打开就快了。
+安装包签名情况：当前安装包与主程序未做代码签名，首次运行时 Windows SmartScreen 会提示「更多信息 → 仍要运行」。完整版体积较大，首次打开时安全软件会完整扫描一遍，双击后短暂没有反应属于正常，扫描结束后再打开就快了。
 
-升级只需下载新安装包覆盖安装,引擎、模型和设置都会保留。安装前请先完全退出正在运行的 ALH Pro,否则覆盖安装会跳过被占用的文件。
+升级只需下载新安装包覆盖安装，引擎、模型和设置都会保留。安装前请先完全退出正在运行的 ALH Pro，否则覆盖安装会跳过被占用的文件。若抠图模型文件缺失或被安全软件误删，重新运行 `ALHPro_v1.5.0_Setup.exe` 覆盖安装即可修复。
 
 ## 系统要求
 
@@ -126,6 +128,6 @@ dotnet build ImgUpscalerUI/ImgUpscalerUI.csproj -c Release -p:Platform=x64
 
 ## 声明
 
-官网与 GitHub Releases 是仅有的两个官方下载渠道,其它站点提供的 ALH Pro 安装包与本项目无关。
+官网、GitHub Releases 与作者百度网盘镜像（提取码 `6eym`）是官方下载渠道，其它站点提供的 ALH Pro 安装包与本项目无关。
 
 作者:AlL.H

@@ -17,6 +17,11 @@ public class GpuNameNvidiaTests
     [InlineData("NVIDIA GeForce RTX 5060 Laptop GPU", true)]          // 50 系(Blackwell)
     [InlineData("NVIDIA GeForce GTX 1060", true)]
     [InlineData("NVIDIA GeForce GTX 960M", true)]
+    [InlineData("GeForce GT 710", true)]
+    [InlineData("GeForce GT 1030", true)]
+    [InlineData("geforce gt 710", true)]
+    [InlineData("GTX 750 Ti", true)]
+    [InlineData("Quadro K2200", true)]
     [InlineData("Quadro RTX 5000", true)]
     [InlineData("NVIDIA RTX 5000 Ada Generation", true)]
     [InlineData("Intel(R) Iris(R) Xe Graphics", false)]

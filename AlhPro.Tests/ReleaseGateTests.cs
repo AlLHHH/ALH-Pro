@@ -53,8 +53,8 @@ public class ReleaseGateTests
         var s = Script;
         Assert.Contains("<Version>", s);
         Assert.Contains("installer.iss", s);
-        Assert.Contains("installer_full.iss", s);
-        Assert.Contains("installer_nocut.iss", s);
+        // v1.5.0 起统一为唯一完整版单安装包:发版闸门只检查 installer.iss(旧 full/nocut 已退役归档)
+        Assert.Contains("foreach ($iss in 'installer.iss')", s);
         Assert.Contains("RELEASE_NOTES.md", s);
         Assert.Contains("release_history.json", s);
         Assert.Contains("发布公告_v", s);

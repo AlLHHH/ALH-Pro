@@ -154,12 +154,11 @@ public class RealCuganContractTests
 
     // ───────────────────────── ④ 安装器:不许把刚装的引擎删掉 ─────────────────────────
 
-    /// <summary>**这条直接防住"功能白做"**:三个安装器脚本的 `[InstallDelete]` 段里
-    /// 不许再出现 `engines\realcugan`(v1.0 时代的清理规则),否则升级安装会删掉新装的引擎。</summary>
+    /// <summary>**这条直接防住"功能白做"**:安装器脚本的 `[InstallDelete]` 段里
+    /// 不许再出现删除整个 `engines\realcugan` 目录(或引擎/在用权重)的旧规则,否则升级安装会删掉新装的引擎。
+    /// v1.5.0 起只允许精准清理已归档的未使用模型文件 up2x-denoise1x/2x。</summary>
     [Theory]
     [InlineData("installer.iss")]
-    [InlineData("installer_full.iss")]
-    [InlineData("installer_nocut.iss")]
     public void Installers_no_longer_delete_the_realcugan_engine_directory(string iss)
     {
         var text = ReadRepoFile(iss);
@@ -171,7 +170,14 @@ public class RealCuganContractTests
         // 连注释一起搜会自己绊倒自己(InterpDropdownContractTests 第一次跑就踩过同一个坑)。
         var effective = string.Join("\n", section.Split('\n')
             .Where(l => !l.TrimStart().StartsWith(";", StringComparison.Ordinal)));
-        Assert.DoesNotContain(@"engines\realcugan", effective);
+        // 绝不许删整个 realcugan 目录/引擎/在用权重
+        Assert.DoesNotContain(@"Type: filesandordirs; Name: ""{app}\engines\realcugan", effective);
+        Assert.DoesNotContain(@"realcugan-ncnn-vulkan-2026.exe", effective);
+        Assert.DoesNotContain(@"up2x-conservative", effective);
+        Assert.DoesNotContain(@"up2x-no-denoise", effective);
+        Assert.DoesNotContain(@"up2x-denoise3x", effective);
+        Assert.DoesNotContain(@"up3x-", effective);
+        Assert.DoesNotContain(@"up4x-", effective);
     }
 
     // ───────────────────────── ⑤ 打包必带清单 + 界面接线 ─────────────────────────

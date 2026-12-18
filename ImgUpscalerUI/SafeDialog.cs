@@ -1,3 +1,11 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+
 namespace ALHPro;
 
 /// <summary>ContentDialog 的安全包装（2026-09-23 修 A1 / A10；2026-10-16 加串行闸门）。
@@ -37,12 +45,13 @@ internal static class SafeDialog
     /// <summary>排队并弹出对话框；返回"是否真弹出来了 + 用户结果"。
     /// `Shown == false` 时 `Result` 恒为 None 且**不代表用户点了什么**（别据此取消任务）。</summary>
     public static async Task<(bool Shown, Microsoft.UI.Xaml.Controls.ContentDialogResult Result)> TryShowAsync(
-        Microsoft.UI.Xaml.Controls.ContentDialog dlg, string what = "对话框", int waitMs = DefaultWaitMs)
+        Microsoft.UI.Xaml.Controls.ContentDialog dlg, string what = "对话框", int waitMs = DefaultWaitMs,
+        System.Threading.CancellationToken cancellationToken = default)
     {
         bool entered = false;
         try
         {
-            entered = await _gate.WaitAsync(waitMs > 0 ? waitMs : DefaultWaitMs).ConfigureAwait(true);
+            entered = await _gate.WaitAsync(waitMs > 0 ? waitMs : DefaultWaitMs, cancellationToken).ConfigureAwait(true);
             if (!entered)
             {
                 AppLogger.Warn($"{what}没能弹出来：前一个对话框一直没关，等了 {waitMs} 毫秒后跳过这次弹窗"
@@ -50,8 +59,14 @@ internal static class SafeDialog
                 return (false, Microsoft.UI.Xaml.Controls.ContentDialogResult.None);
             }
             System.Threading.Interlocked.Increment(ref _openCount);
+            cancellationToken.ThrowIfCancellationRequested();
+            ApplyDialogSkin(dlg);
             var result = await dlg.ShowAsync();
             return (true, result);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -73,4 +88,48 @@ internal static class SafeDialog
     public static async Task<Microsoft.UI.Xaml.Controls.ContentDialogResult> ShowAsync(
         Microsoft.UI.Xaml.Controls.ContentDialog dlg, string what = "对话框")
         => (await TryShowAsync(dlg, what).ConfigureAwait(true)).Result;
+
+    /// <summary>展示前统一注入不透明细边暗色皮肤(与专业版 AppTheme.Prepare 同款口径):
+    /// #11141B 底、#222836 1px 边、#3B74E6 品牌蓝主按钮 + 白色主按钮字。
+    /// 自身任何失败都只记日志，绝不影响对话框正常弹出。</summary>
+    private static void ApplyDialogSkin(ContentDialog dlg)
+    {
+        try
+        {
+            dlg.RequestedTheme = ElementTheme.Dark;
+
+            var bg = new SolidColorBrush(Color.FromArgb(255, 17, 20, 27));          // #11141B
+            var border = new SolidColorBrush(Color.FromArgb(255, 34, 40, 54));      // #222836
+            var sep = new SolidColorBrush(Color.FromArgb(255, 26, 31, 43));         // #1A1F2B
+            var smoke = new SolidColorBrush(Color.FromArgb(184, 4, 5, 7));          // #B8040507
+            var accent = new SolidColorBrush(Color.FromArgb(255, 59, 116, 230));    // #3B74E6
+            var accentHover = new SolidColorBrush(Color.FromArgb(255, 77, 131, 240));   // #4D83F0
+            var accentPressed = new SolidColorBrush(Color.FromArgb(255, 49, 99, 201));  // #3163C9
+            var accentFg = new SolidColorBrush(Microsoft.UI.Colors.White);
+
+            dlg.Background = bg;
+            dlg.BorderBrush = border;
+            dlg.BorderThickness = new Thickness(1);
+            dlg.CornerRadius = new CornerRadius(8);
+
+            dlg.Resources["ContentDialogBackground"] = bg;
+            dlg.Resources["ContentDialogTopOverlay"] = bg;
+            dlg.Resources["ContentDialogBorderBrush"] = border;
+            dlg.Resources["ContentDialogSeparatorBorderBrush"] = sep;
+            dlg.Resources["ContentDialogSmokeFill"] = smoke;
+            dlg.Resources["ContentDialogBorderThickness"] = new Thickness(1);
+            dlg.Resources["ContentDialogCornerRadius"] = new CornerRadius(8);
+            dlg.Resources["OverlayCornerRadius"] = new CornerRadius(8);
+            dlg.Resources["AccentButtonBackground"] = accent;
+            dlg.Resources["AccentButtonBackgroundPointerOver"] = accentHover;
+            dlg.Resources["AccentButtonBackgroundPressed"] = accentPressed;
+            dlg.Resources["AccentButtonForeground"] = accentFg;
+            dlg.Resources["AccentButtonForegroundPointerOver"] = accentFg;
+            dlg.Resources["AccentButtonForegroundPressed"] = accentFg;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("弹窗暗色皮肤应用失败(不影响弹窗显示): " + ex.Message);
+        }
+    }
 }

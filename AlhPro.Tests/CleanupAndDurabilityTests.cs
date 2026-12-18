@@ -77,12 +77,10 @@ namespace AlhPro.Tests
             Assert.Contains("保存设置失败", src);
         }
 
-        /// <summary>三份安装脚本都要先删掉旧的主程序/资源包/WinUI 运行时,否则
+        /// <summary>唯一完整版安装脚本 installer.iss 要先删掉旧的主程序/资源包/WinUI 运行时,否则
         /// "新主程序 + 旧资源包"就是用户看到的「主界面加载失败」。</summary>
         [Theory]
         [InlineData("installer.iss")]
-        [InlineData("installer_full.iss")]
-        [InlineData("installer_nocut.iss")]
         public void Installers_clear_stale_ui_files(string iss)
         {
             var src = Read(iss);

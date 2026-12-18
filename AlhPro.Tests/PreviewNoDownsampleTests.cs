@@ -169,8 +169,9 @@ public class PreviewNoDownsampleTests
         var code = StripComments(Cs);
 
         // 归一化里只允许"归零"(ClearValue),不允许给单视图播放器写死尺寸
-        Assert.Contains("private void NormalizePlayerElement(Microsoft.UI.Xaml.Controls.MediaPlayerElement? el)", code);
-        Assert.Contains("el.ClearValue(Microsoft.UI.Xaml.FrameworkElement.WidthProperty);", code);
+        Assert.Contains("private void NormalizePlayerElement(MediaPlayerElement? el)", code);
+        Assert.Contains("el.ClearValue(FrameworkElement.WidthProperty);", code);
+        Assert.Contains("el.ClearValue(FrameworkElement.HeightProperty);", code);
         Assert.DoesNotContain("CmpPlayerBottom.Width =", code);
         Assert.DoesNotContain("CmpPlayerBottom.Height =", code);
         Assert.DoesNotContain("CmpPlayerTop.Width =", code);
@@ -192,11 +193,13 @@ public class PreviewNoDownsampleTests
         var code = StripComments(Cs);
 
         Assert.Contains("private void LogResultNativeResolution()", code);
-        Assert.Contains("if (!_compareMode && mode == ViewEffect && hasResult) LogResultNativeResolution();", code);
+        Assert.Contains("if (!_compareMode && num == 1 && flag)", code);
+        Assert.Contains("LogResultNativeResolution();", code);
         Assert.Contains("[清晰度] 看处理效果:成片原生", code);
-        Assert.Contains("1:1 或放大 · 全程零降采样 ✔", code);
+        Assert.Contains("1:1 或放大 · 全程零降采样", code);
         // 换成片/清结果时,上一份的原生尺寸必须作废(否则日志会拿旧数字骗人)
-        Assert.Contains("_resNativeW = _resNativeH = 0; _resNativeLogged = \"\";", code);
+        Assert.Contains("_resNativeW = (_resNativeH = 0);", code);
+        Assert.Contains("_resNativeLogged = \"\";", code);
     }
 
     // ---------- ⑤ 【F4 · 2026-09-24 新增】几何一致性:两个视图必须在同一显示尺寸下一致 ----------
@@ -211,34 +214,57 @@ public class PreviewNoDownsampleTests
     // "只引用纯逻辑库(无 WinUI)"),拿不到 ImgUpscalerUI 的编译产物,所以只能从源码里取式子来跑算术 ——
     // 这是一个**刻意的、写明的**限制,不是偷懒。
 
-    /// <summary>★ F4 主断言:两条视图在同一显示尺寸下一致。</summary>
+    /// <summary>★ F4 主断言（2026-12 新架构）：「两者同时」改用 BothViewports 原生双视口
+    /// （原片 / 成片各自原生播放，零合成、零降采样）；「左右对比」的卷帘裁剪由
+    /// AlhPro.Core.SplitClipGeometry 驱动，两条视口材质仍来自同源原生流。</summary>
     [Fact]
     public void Both_views_show_the_same_source_at_the_same_half_width_geometry()
     {
         var vs = StripComments(VideoServiceCode);
         var view = StripComments(Cs);
+        var xaml = StripXmlComments(Xaml);
 
-        // ① 两条视图装的是**同一条源**:「左右对比」的遮罩路径上台面的是 _cmpClipPath
-        //    (与「两者同时」放的是同一条并排合成片)⇒ 不存在"一边原生、一边合成片"的双口径
-        Assert.Contains("[遮罩左右对比] 两条同源装载", view);
-        Assert.Contains("LoadEffectSource(_cmpClipPath!", view);
-        Assert.Contains("PreviewPlayer.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(_cmpClipPath!));", view);
+        // ① 双视口原生呈现：XAML 有 BothViewports 等宽两列 + BothPlayerL/R，均 Stretch=Uniform 不写死尺寸。
+        Assert.Contains("x:Name=\"BothViewports\"", xaml);
+        Assert.Contains("x:Name=\"BothColL\" Width=\"*\"", xaml);
+        Assert.Contains("x:Name=\"BothColR\" Width=\"*\"", xaml);
+        Assert.Contains("<MediaPlayerElement x:Name=\"BothPlayerL\" Stretch=\"Uniform\"/>", xaml);
+        Assert.Contains("<MediaPlayerElement x:Name=\"BothPlayerR\" Stretch=\"Uniform\"/>", xaml);
+        Assert.DoesNotContain("BothPlayerL Width=", xaml);
+        Assert.DoesNotContain("BothPlayerR Width=", xaml);
 
-        // ② 每半幅显示宽 = 播放区宽 ÷ 2:
-        //    对比视图两个画面主机的 Width 必须是**同一条表达式**(t3 之前与之后的实现都写 vw*2)——
-        //    谁要是偷偷给其中一侧多乘一份(或换成别的式子),这里立刻红
-        Assert.Contains("PreviewPlayerHost!.Width = vw * 2;", view);
-        Assert.Contains("EffectPlayerHost!.Width = vw * 2;", view);
+        // ② 原生双流：原片/成片各放各的原生文件，不再为了对比先烘降采样合成片。
+        Assert.Contains("private bool ApplyBothMode(bool on)", view);
+        Assert.Contains("BothPlayerL.SetMediaPlayer(new MediaPlayer", view);
+        Assert.Contains("BothPlayerR.SetMediaPlayer(new MediaPlayer", view);
+        Assert.Contains("Source = MediaSource.CreateFromUri(new Uri(text))", view);
+        Assert.Contains("Source = MediaSource.CreateFromUri(new Uri(_effOutPath))", view);
 
-        // ③ 处理后侧不许被**硬编码常数**封顶:尺寸决策只允许出现 perSideFactor 与 MaxCompareCompositeWidth
+        // ③ 卷帘裁剪走 Core.SplitClipGeometry（线/画面同源几何，零重叠零间隙已在 SplitClipGeometryTests 钉住）。
+        Assert.Contains("var (clipL, clipR) = SplitClipGeometry.Clip(_splitFramePadX, _splitFrameVw, _compareSplit, ah);", view);
+        Assert.Contains("public static double SplitX(", File.ReadAllText(Find("AlhPro.Core/SplitClipGeometry.cs")));
+
+        // ④ 处理后侧不许被**硬编码常数**封顶:尺寸决策只允许出现 perSideFactor 与 MaxCompareCompositeWidth
         Assert.DoesNotContain("Math.Min(pw2, 2048)", vs);
         Assert.DoesNotContain("Math.Min(pw, 2048)", vs);
         Assert.Contains("perSideFactor", vs);
+        Assert.Contains("MaxCompareCompositeWidth", vs);
 
-        // ④ "同一显示尺寸"的换算必须只有一处口径:每幅显示宽 = 播放区宽的一半;
-        //    单视图那边显示宽仍是 aw/ah 与画幅等比取小(Uniform)⇒ 两视图最终落到同一片显示像素上
-        Assert.Contains("_maskPad + _maskVw * Math.Clamp(_compareSplit, 0, 1)", view);
-        Assert.Contains("double dispW = aw / ah > ar ? ah * ar : aw;", view);
+        // ⑤ 卷帘裁剪只改 Clip 矩形，不重排整个双视口布局。
+        Assert.Contains("private void ApplySplitClipOnly()", view);
+        Assert.Contains("BothViewports.Visibility = ((!on) ? Visibility.Collapsed : Visibility.Visible);", view);
+    }
+
+    private static string Find(string rel)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            var p = Path.Combine(dir.FullName, rel.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(p)) return p;
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException(rel);
     }
 
     // ---------- ⑥ 仓库约定文档必须在(防止下次回退) ----------

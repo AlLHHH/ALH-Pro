@@ -110,16 +110,42 @@ internal static class ProFeatureGate
 			Tag = ProTagPrefix + proKey,
 			Content = panel
 		};
-		AutomationProperties.SetName(item, label);
+		// 2026-12-08：视觉上已有金色「专业版」徽章；无障碍名称也显式带后缀，读屏/自动化不会漏掉。
+		AutomationProperties.SetName(item, label.EndsWith("（专业版）", StringComparison.Ordinal) ? label : label + "（专业版）");
 		if (!string.IsNullOrWhiteSpace(tooltip))
 		{
-			ToolTipService.SetToolTip(item, tooltip);
+			ToolTipService.SetToolTip(item, BuildTooltip(tooltip));
 		}
 		else
 		{
-			ToolTipService.SetToolTip(item, $"{label}：ALH Pro 专业版专属模型，点击前往官网了解专业版");
+			ToolTipService.SetToolTip(item, $"{label}：ALH Pro Max 专业版专属模型，点击前往官网了解专业版");
 		}
 		return item;
+	}
+
+	/// <summary>专业版占位项的提示：正文正常，权重/原生倍率行用绿色（与视频/图片页同一口径）。</summary>
+	private static ToolTip BuildTooltip(string text)
+	{
+		var tb = new TextBlock
+		{
+			TextWrapping = TextWrapping.Wrap,
+			MaxWidth = 440,
+		};
+		var green = new SolidColorBrush(Color.FromArgb(255, 0x7B, 0xD8, 0x8F));
+		var gold = new SolidColorBrush(GoldTextColor);
+		foreach (string line in text.Replace("\r\n", "\n").Split('\n'))
+		{
+			bool isPro = line.Contains("专业版专属模型", StringComparison.Ordinal);
+			bool isWeight = !isPro && (line.StartsWith("权重", StringComparison.Ordinal)
+				|| line.StartsWith("原生 ", StringComparison.Ordinal)
+				|| line.StartsWith("仅 ", StringComparison.Ordinal));
+			tb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+			{
+				Text = line + "\n",
+				Foreground = isPro ? gold : isWeight ? green : null,
+			});
+		}
+		return new ToolTip { Content = tb };
 	}
 
 	/// <summary>点击任意金色专业版模型/置灰专业版开关后弹出的统一引导弹窗。</summary>

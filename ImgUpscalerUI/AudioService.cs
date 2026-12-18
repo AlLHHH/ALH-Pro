@@ -168,12 +168,12 @@ public static class AudioService
     private static int SafePid(Process p) { try { return p.Id; } catch { return -1; } }
 
     /// <summary>
-    /// 音频增强主流程。denoise:0~2(关/弱/强), loudness:bool, lowcut:bool, eq:bool;
-    /// 输出格式:0=WAV,1=FLAC,2=MP3;outDir=输出目录(空=源目录)。
+    /// 音频增强主流程。denoise:0~3(关/弱/中/强), loudness:bool, lowcut:bool, eq:bool;
+    /// 输出格式:0=MP3,1=WAV,2=FLAC。output 为已选定的完整成品路径，不覆盖已有文件。
     /// trimStart/trimEnd:裁剪(秒;0=不裁)。进度按 ffmpeg 时间戳百分比(0-100)。
     /// </summary>
     public static async Task EnhanceAsync(string input, string output, int denoise, bool loudness,
-        bool lowcut, bool eq, int outFmt, int mp3BitrateKbps, double? outDir,
+        bool lowcut, bool eq, int outFmt, int mp3BitrateKbps,
         IProgress<(int pct, string msg)>? progress, CancellationToken ct,
         double trimStart = 0, double trimEnd = 0, int outRate = 0)
     {
@@ -229,7 +229,7 @@ public static class AudioService
             1 => "-c:a pcm_s16le",                            // WAV(UI:1)
             _ => "-c:a flac",                                 // FLAC(UI:2)
         };
-        var psi = NewFfmpegPsi(FfmpegPath, $"-y {trim} -i \"{input}\" {af} {codec} -progress pipe:1 -nostats \"{output}\"");
+        var psi = NewFfmpegPsi(FfmpegPath, $"-n {trim} -i \"{input}\" {af} {codec} -progress pipe:1 -nostats \"{output}\"");
         psi.RedirectStandardOutput = true;
         psi.RedirectStandardError = true;
         psi.StandardOutputEncoding = Encoding.UTF8;
