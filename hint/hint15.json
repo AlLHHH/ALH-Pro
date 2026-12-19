@@ -1,0 +1,6 @@
+{
+  "_note": "专业版总览提示(第15条)。字段同 hint1~hint14: text=文案, color=文字颜色(#RRGGBB/#AARRGGBB), link=点击跳转(可空)。客户端从 hint1 拉到第一个不存在的编号就停,编号必须连续。",
+  "text": "ALH Pro Max 专业版：更多模型与调优，点这里了解",
+  "color": "#F5C84C",
+  "link": "https://alhpro.cn/pro.html"
+}
