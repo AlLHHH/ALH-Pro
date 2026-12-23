@@ -157,7 +157,8 @@ public class DedupTargetFpsRhythmTests
     /// <summary>界面契约(2026-09-16 用户第三次反馈定稿):**不要**单独的模式按钮组 ——
     /// 「指定帧率」就是「输出倍率」那组单选按钮里**多出来的第 7 项**(序号 6),输入框选倍率时置灰、选中它才可输入。
     /// 用户原话:「不要这个多出来的界面 就像是多出来一个倍率的单选按钮 输入框置灰
-    /// 选择这个指定帧率的时候输入框可以输入 而不是多此一举的多一个选倍率和选指定的按钮」。</summary>
+    /// 选择这个指定帧率的时候输入框可以输入 而不是多此一举的多一个选倍率和选指定的按钮」。
+    /// （2026-12-21 确认：帧率/8x 及以上保持免费可用，不加专业版限制。）</summary>
     [Fact]
     public void Target_fps_is_a_seventh_item_in_the_multiplier_radio_group()
     {
@@ -210,30 +211,37 @@ public class DedupTargetFpsRhythmTests
         Assert.Contains("自动 {need}x 补帧", cs);
     }
 
-    /// <summary>界面契约(2026-09-16 审计第 3 条):目标帧率**低于**源帧率时,提示不许再说"输出仍为输入帧率"。
-    ///
-    /// 处理侧对目标帧率至少按 2x 补帧、补完挂 `fps` 滤镜缩回用户选的那个值 ⇒ 输出就是用户选的值。
-    /// 旧文案("补帧只能增帧,输出仍为 {输入帧率} fps")来自"勾选框+手输"那一代,现在是**说反了的死文案**。</summary>
+    /// <summary>界面清理契约（2026-12-21 用户要求）：视频页的去重提示「口型、眨眼等细微动作可能被删，建议先预览。」
+    /// 与「输出帧率 = 输入帧率」提示区（原 DedupHint / InterpHint）整块移除，动态更新代码一并清理；
+    /// 底层去重/补帧/帧率核心计算不受影响（保留各自的开关、逻辑与 VideoService 核心路径）。</summary>
     [Fact]
-    public void Target_fps_below_source_rate_must_not_claim_the_output_stays_at_source_rate()
+    public void Dedup_and_output_fps_hint_blocks_are_removed_without_touching_core_logic()
     {
+        var xaml = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml");
         var cs = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
+        var xamlVisible = Regex.Replace(xaml, "<!--.*?-->", "", RegexOptions.Singleline);
+        var csCode = string.Join("\n", cs.Split('\n').Where(l => !l.TrimStart().StartsWith("//")));
 
-        // ① 旧口径必须彻底消失 —— 查的是**旧代码模式**,不是字符串:
-        //    修订说明的注释里会解释"为什么删",所以不能拿旧文案去扫全文件(注释本身会命中)。
-        //    这里钉的是旧代码那一行的特征片段(它绝不该再出现在任何地方,含注释)。
-        Assert.DoesNotContain("补帧只能增帧,输出仍为", cs);
-        Assert.DoesNotContain("InterpHint.Text += $\"\\n注意:指定 {tfNow:0.##} fps 低于输入帧率 {inFps:0.##} fps,补帧只能增帧", cs);
+        // ① XAML 里两个提示控件与展示文案彻底移除（注释不算展示文本）
+        Assert.DoesNotContain("x:Name=\"DedupHint\"", xamlVisible);
+        Assert.DoesNotContain("x:Name=\"InterpHint\"", xamlVisible);
+        Assert.DoesNotContain("口型、眨眼等细微动作可能被删", xamlVisible);
+        Assert.DoesNotContain("输出帧率 = 输入帧率", xamlVisible);
 
-        // ② 新口径必须如实:说清"仍会自动补帧、补完缩到选定的那个值"
-        Assert.Contains("仍会自动至少 2x 补帧", cs);
-        Assert.Contains("补完再缩到", cs);
-        Assert.Contains("输出就是", cs);
+        // ② 代码里对这两个控件的动态更新/哨兵引用彻底清理（历史沿革注释允许保留）
+        Assert.DoesNotContain("InterpHint", csCode);
+        Assert.DoesNotContain("DedupHint", csCode);
 
-        // ③ 处理侧那两条"重复帧/达不到"告知在当前闸门下不可达,必须留说明 —— 免得后人当成活分支去测/去删
+        // ③ 核心能力与选项仍在：去重/补帧/帧率控件与倍率映射未被误删
+        foreach (var name in new[] { "DedupCheck", "DedupModelCombo", "InterpToggle", "InterpScaleRadios", "FpsModeRadios" })
+            Assert.Contains($"x:Name=\"{name}\"", xaml);
+        Assert.Contains("AlhPro.Core.InterpScaleMap.Multiplier(CurrentScaleIndex())", cs);
+
+        // ④ 处理端的核心计算路径仍在（去重/补帧/帧率逻辑没有被提示移除波及）
         var svc = ReadRepoFile("ImgUpscalerUI", "VideoService.cs");
-        Assert.Contains("死代码说明 · 2026-09-16 审计第 3 条", svc);
-        Assert.Contains("当前不可达", svc);
+        Assert.Contains("去重分析", svc);
+        Assert.Contains("InterpScaleForTargetFps", svc);
+        Assert.Contains("frameInterp", svc);
     }
 
     /// <summary>倍率口径(2026-09-16 审计第 4 条):目标帧率的倍率**只有一份**判据 ——
@@ -323,7 +331,7 @@ public class DedupTargetFpsRhythmTests
             "恢复顺序反了:必须先记 `_lastScaleIndex` 再切「指定帧率」,否则重启后倍率被静默降成 2x");
 
         // ④ 界面摘要也要跟着更新:预设悬停里必须写清"这一档的倍率是按各片帧率现算的",
-        //    否则用户只看到 "60 fps(指定)",无从知道它和「补帧 2x」有什么区别
+        //    否则用户只看到 "60 fps(指定)",无从知道它和「补帧 2x」那道有什么区别
         Assert.Contains("fps(指定,倍率按各片帧率自动定)", cs);
         Assert.Contains("private static string BuildPresetSummary(VideoPreset p)", cs);
     }

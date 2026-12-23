@@ -8,7 +8,7 @@ namespace AlhPro.Tests;
 
 /// <summary>
 /// 专业版预览同步架构契约（2026-12 对齐）：
-///   · 主从时钟滞回 PLL（ApplyDriftRate ±3%）只调倍率，不 flush 解码器；
+///   · 同速采样播放偏差，避免反复调速导致解码时钟停顿；
 ///   · 卷帘拖拽零重排（只更新 SplitClipGeometry 裁剪矩形）；
 ///   · BothViewports 原生双视口；
 ///   · 单 Owner 热回绕防闪黑；
@@ -71,21 +71,21 @@ public sealed class PreviewSyncArchitectureTests
 	}
 
 	[Fact]
-	public void 主从时钟PLL用正负百分之三倍率追平且不写Position()
+	public void 双流同速且采样时不写Position()
 	{
 		string src = Src();
-		string body = MethodBody(src, "private void ApplyDriftRate(");
+		string body = MethodBody(src, "private void ObservePairClock(");
 		string flat = Flatten(body);
 		Assert.Contains("SetPlayerRate(left,baseRate);", flat);
-		Assert.Contains("1.0+boost", flat);
-		Assert.Contains("-0.03", flat);
-		Assert.Contains("0.03", flat);
+		Assert.Contains("SetPlayerRate(right,baseRate);", flat);
+		Assert.Contains("clock.Observe(signed,Environment.TickCount64);", flat);
+		Assert.DoesNotContain("baseRate*", flat);
 		Assert.Contains("doublewant=left.Position.TotalSeconds-EffectiveOrigStart;", flat);
 		Assert.DoesNotContain(".Position=", flat);
 		// 两处调用：双视口 50ms 时钟 / 对比看门狗
 		string all = Flatten(src);
-		Assert.Contains("ApplyDriftRate(playbackSession,playbackSession2,", all);
-		Assert.Contains("ApplyDriftRate(mediaPlaybackSession2,mediaPlaybackSession,baseRate,isCmp:true);", all);
+		Assert.Contains("ObservePairClock(playbackSession,playbackSession2,", all);
+		Assert.Contains("ObservePairClock(mediaPlaybackSession2,mediaPlaybackSession,baseRate,isCmp:true);", all);
 	}
 
 	[Fact]
@@ -145,7 +145,7 @@ public sealed class PreviewSyncArchitectureTests
 		string src = Src();
 		string loopBody = Flatten(MethodBody(src, "private void LoopSeg_Click("));
 		Assert.Contains("_loopSeg=LoopSegBtn?.IsChecked==true;", loopBody);
-		// 三处契约接线保留，但原生循环必须立即关闭（单 Owner：由同步时钟统一回卷）。
+		// 原生循环始终关闭（单 Owner：由同步时钟统一回卷）。
 		Assert.Contains("BothPlayerL.MediaPlayer.IsLoopingEnabled=false;", loopBody);
 		Assert.Contains("BothPlayerR.MediaPlayer.IsLoopingEnabled=false;", loopBody);
 		Assert.Contains("CmpPlayerBottom.MediaPlayer.IsLoopingEnabled=false;", loopBody);
@@ -158,7 +158,7 @@ public sealed class PreviewSyncArchitectureTests
 		Assert.Contains("boolinBothWrapQuiet=(nowBoth-_bothLastWrapAt)<500;", flat);
 		Assert.Contains("leftWaitStartAt=nowBoth;", flat);
 		Assert.Contains("bottomWaitStartAt=nowSplit;", flat);
-		Assert.Contains("rRel>=0.02||(nowBoth-leftWaitStartAt)>=350", flat);
+		Assert.Contains("PreviewPairClock.CanResumeOriginal(rRel,num3,nowBoth-leftWaitStartAt)", flat);
 		Assert.Contains("num2>=0.02||(nowSplit-bottomWaitStartAt)>=350", flat);
 	}
 
@@ -195,7 +195,7 @@ public sealed class PreviewSyncArchitectureTests
 		Assert.Contains("EnsureTimelineThumbsAsync(item.Path);", src);
 		Assert.Contains("await RunFfmpegQuietAsync(", src);
 		string flat = Flatten(src);
-		Assert.Contains("System.IO.Path.Combine(System.IO.Path.GetTempPath(),\"ALHPro\",\"tlthumb\"", flat);
+		Assert.Contains("System.IO.Path.Combine(VideoService.PickTempRoot(),\"ALHPro\",\"tlthumb\"", flat);
 		string xaml = Xaml();
 		Assert.Contains("x:Name=\"PrevTimeline\"", xaml);
 		Assert.Contains("x:Name=\"PrevThumbs\"", xaml);
@@ -205,8 +205,8 @@ public sealed class PreviewSyncArchitectureTests
 	public void 预览临时文件隔离在TEMP的ALHPro_preview目录()
 	{
 		string flat = Flatten(Src());
-		Assert.Contains("System.IO.Path.Combine(System.IO.Path.GetTempPath(),\"ALHPro\",\"preview\")", flat);
-		Assert.Contains("Path.Combine(Path.GetTempPath(),\"ALHPro\",\"preview\")", flat);
+		Assert.Contains("System.IO.Path.Combine(VideoService.PickTempRoot(),\"ALHPro\",\"preview\")", flat);
+		Assert.Contains("Path.Combine(VideoService.PickTempRoot(),\"ALHPro\",\"preview\")", flat);
 		// 清理逻辑覆盖 preview 目录；对齐原片短片也写在 preview 目录。
 		Assert.Contains("BuildAlignedOrigPreviewClipAsync", Src());
 	}

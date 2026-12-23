@@ -43,10 +43,19 @@ public static class RifeOnnxService
     static int ConcurrencyOfSession(InferenceSession session)
         => _sessionDml.TryGetValue(session, out var tag) ? Math.Max(1, tag.Concurrency) : 1;
 
-    /// <summary>这个会话【确实】跑在哪个 DirectML 设备上(-1 = CPU 会话)。查不到标志时按调用方的 gpuId 兜底
-    /// (只可能是本类之外建的会话)。</summary>
-    static int DmlOfSession(InferenceSession session, int gpuId)
-        => _sessionDml.TryGetValue(session, out var tag) ? tag.Dml : (gpuId >= 0 ? gpuId : -1);
+    /// <summary>这个会话【确实】跑在哪个 DirectML 设备上(-1 = CPU 会话/未登记)。
+    /// 只信建会话时钉上的真实标志,不再用调用方"想要 GPU"的 gpuId 兜底 —— 拿不到证据就按 CPU 看待,绝不谎报 DirectML。</summary>
+    static int DmlOfSession(InferenceSession session)
+        => _sessionDml.TryGetValue(session, out var tag) ? tag.Dml : -1;
+
+    /// <summary>对外暴露:这个会话【确实】建在 DirectML 上(未登记/CPU 会话=false)。</summary>
+    public static bool IsSessionOnDml(InferenceSession session)
+        => ActualDmlDeviceOfSession(session) >= 0;
+
+    /// <summary>对外暴露:这个会话【实际】所在的 DirectML 设备号(-1 = 不是 DML 会话/未登记)。
+    /// 调用方(GPU 路线)必须据此拒绝静默落 CPU 的会话,不能只看创建前请求的 dmlGpu。</summary>
+    public static int ActualDmlDeviceOfSession(InferenceSession session)
+        => session is not null && _sessionDml.TryGetValue(session, out var tag) ? tag.Dml : -1;
 
     /// <summary>ONNX 模型路径(engines/rife/rife49.onnx;不存在返回 null = 不启用 ONNX 路线)。</summary>
     public static string? FindModel()
@@ -68,7 +77,9 @@ public static class RifeOnnxService
     /// 双卡机上引擎序与 DXGI 序相反(实测:引擎 [0 独显][1 核显] vs DXGI [#0 核显][#1 独显]),
     /// 两次映射正好互相抵消成"选独显 → 建到核显",而所有日志与设备号都显示独显。
     /// → 编号空间只允许解析一次:解析在调用方,这里直接用。dmlDevice&lt;0 表示调用方明确要 CPU。
-    /// 失败规则与超分一致:持久设备错误(887A)重抛(不落 CPU),其它失败打明确日志并回退 CPU。
+    /// 持久设备错误(887A)重抛(不落 CPU);其它失败打明确日志并产出一条 CPU 会话(onDml=false,标志 -1)。
+    /// GPU 路线的调用方必须用 <see cref="ActualDmlDeviceOfSession"/>/<see cref="IsSessionOnDml"/> 复核实际设备,
+    /// 遇到 CPU 会话明确失败/走降级链,绝不静默整批落 CPU。
     /// <paramref name="onDml"/> 出参 = 这个会话【确实】建在 DirectML 上(见 _sessionDml 说明:C-4 要靠显式标志,
     /// 不靠 gpuId&gt;=0 推断);DML append 失败时它是 false,而返回的会话是纯 CPU 会话。</summary>
     static InferenceSession BuildSession(int dmlDevice, out bool onDml)
@@ -125,19 +136,34 @@ public static class RifeOnnxService
     /// DirectML InferenceSession 非线程安全)。由调用方负责 finally 里 Dispose。
     /// 【concurrency 不只是循环次数】它同时决定每路能用多少显存(总预算 ÷ 路数),进而决定分块大小——
     /// 所以这里把并发数钉在会话上(见 TagSession/ConcurrencyOfSession),RunCore 才能按路数收紧分块。
-    /// <paramref name="dmlDevice"/> 必须是【已解析的 DirectML 设备号】(见 BuildSession 说明,不要传引擎 -g 编号)。</summary>
+    /// <paramref name="dmlDevice"/> 必须是【已解析的 DirectML 设备号】(见 BuildSession 说明,不要传引擎 -g 编号)。
+    /// 【A1】dmlDevice>=0 时 BuildSession 仍可能因 DML append 非持续性失败退回 CPU 会话(标志 -1);
+    /// 调用方必须逐个用 <see cref="ActualDmlDeviceOfSession"/> / <see cref="IsSessionOnDml"/> 复核实际设备,
+    /// 在 GPU 路线下遇到 CPU 会话应明确失败/走降级链,不得整批静默落 CPU。</summary>
     public static InferenceSession[] CreateSessions(int concurrency, int dmlDevice)
     {
         var arr = new InferenceSession[Math.Max(1, concurrency)];
-        for (int i = 0; i < arr.Length; i++)
+        int built = 0;
+        try
         {
-            arr[i] = BuildSession(dmlDevice, out bool onDml);
-            // 把"这个会话到底跑在 DML 上还是 CPU 上"钉在会话本身上:调用方(VideoService)只会把 dmlDevice
-            // 传回来,没法区分这两者,而熔断/连击的写法必须靠这个标志(C-4 ④)。
-            // 并发路数一并记上:N 路 = N 份推理工作集同时在显存里,分块必须按 1/N 的预算收紧。
-            TagSession(arr[i], onDml ? dmlDevice : -1, arr.Length);
+            for (int i = 0; i < arr.Length; i++)
+            {
+                arr[i] = BuildSession(dmlDevice, out bool onDml);
+                built = i + 1;
+                // 把"这个会话到底跑在 DML 上还是 CPU 上"钉在会话本身上:调用方(VideoService)只会把 dmlDevice
+                // 传回来,没法区分这两者,而熔断/连击的写法必须靠这个标志(C-4 ④)。
+                // 并发路数一并记上:N 路 = N 份推理工作集同时在显存里,分块必须按 1/N 的预算收紧。
+                TagSession(arr[i], onDml ? dmlDevice : -1, arr.Length);
+            }
+            return arr;
         }
-        return arr;
+        catch
+        {
+            // 中途某一路建会话失败:把前面已建的会话 Dispose 掉,绝不泄漏。
+            for (int j = 0; j < built; j++)
+                try { arr[j].Dispose(); } catch { }
+            throw;
+        }
     }
 
     /// <summary>用【指定会话】在 img0/img1 间插 time 帧,写入 outputPng。worker 用自己独占的会话调用,
@@ -162,7 +188,7 @@ public static class RifeOnnxService
     /// <summary>设备可用性守卫(三个入口共用一处,2026-09-16 抽出):设备已摘除/连续失败 ⇒ 快速失败,
     /// **绝不落到 CPU**(那会把整段视频拖成几十分钟;gpuId=-1 是调用方明确要 CPU 的唯一场景)。
     /// 原先这段在两个入口里各写一份,新增入口时极易漏掉一条判据。</summary>
-    static void EnsureDeviceUsable(int gpuId)
+    internal static void EnsureDeviceUsable(int gpuId)
     {
         if (gpuId != -1 && EsrganOnnxService.DmlDeviceDead)
             throw new InvalidOperationException(
@@ -223,7 +249,14 @@ public static class RifeOnnxService
         // 【C-4 ④】这个会话【确实】跑在 DirectML 上吗?由建会话时钉在会话上的标志决定,绝不用 gpuId>=0 推断:
         // gpuId 只表示调用方"要 GPU",而 DML append 失败时会话其实是纯 CPU 会话 —— 拿这种会话的成功去
         // ClearDmlStrikes(该 GPU),等于每次 CPU 成功都把 GPU 的死活洗白,设备级熔断永远无法触发。
-        int dmDevice = DmlOfSession(session, gpuId);
+        int dmDevice = DmlOfSession(session);
+        // 【A1】请求 GPU(gpuId>=0)但会话实际不在 DirectML 上(建会话时 DML append 失败留下的 CPU 会话)：
+        // 绝不静默在这条 CPU 会话上继续跑;明确抛出,交由调用方的降级链/错误处理。
+        // 只有调用方明确要 CPU(gpuId<0,例如逐对偶发失败时只对本对帧的 CPU 重算)才允许 CPU 会话。
+        if (gpuId >= 0 && dmDevice < 0)
+            throw new InvalidOperationException(
+                $"RIFE ONNX:请求 GPU(DirectML 设备 {gpuId}),但推理会话实际不在 DirectML 上(实际是 CPU 会话)——"
+                + "按「补帧不落 CPU」策略中止;请重新选择显卡或重启软件后重试。");
         bool dmlSession = dmDevice >= 0;
         // 分块大小按【显存 ÷ 并发路数】自适应:0 = 整帧(优先),>0 = 分块边长。理由与实测数据见 ResolveInterpTile。
         // CPU 会话不受显存墙约束 → 保持整帧(与旧行为一致,不引入新的失败面)。
@@ -328,7 +361,7 @@ public static class RifeOnnxService
     /// 16 是实测值:现行 512 分块 + 16px 余量下,真实素材上块边界处的"逐列相邻差分"与整帧基准之比只有
     /// 0.45~1.14 倍(没有尖峰);只有强空间变化运动(zoom 106%)才会露出边界台阶(见 ResolveInterpTile)。
     /// 所以 16 足够压住边界,不需要为此加大(加大 = 块更贵、更慢)。</summary>
-    const int TileMargin = 16;
+    internal const int TileMargin = 16;
 
     // ---------- 整帧/分块的显存模型:常量全部由本机取证实测标定,不是拍脑袋的档位 ----------
     // 取证环境:RTX 4060 Laptop 8G(TotalVramGB=8.0 / EffectiveVramGB=6.0)、DirectML、rife49.onnx、

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using AlhPro.Core;
 
@@ -51,8 +53,14 @@ public static class AdFetcher
     public static volatile AdInfo[] Latest = DefaultAds();
 
     /// <summary>界面当前这条列表的"张数下限"(本地缓存的张数 / 上一轮完整结果的张数)。
-    /// 渐进发布时不许发比它更短的列表:半截的一轮(某几个文件这轮没拉到)不该把一整排广告顶少。</summary>
-    private static int _adBaselineCount;
+    /// 渐进发布时不许发比它更短的列表:半截的一轮(某几个文件这轮没拉到)不该把一整排广告顶少。
+    /// 【回归修复】无本地缓存时 Latest 是内置 2 张默认卡,基线必须同步初始化为 2:
+    /// 旧实现留 0 会让首轮残缺的 1 张广告覆盖默认 2 张(既缩水又不完整)。</summary>
+    private static int _adBaselineCount = Latest.Length;
+
+    /// <summary>真实发布过的完整广告张数(默认 2 张内置占位不算;真实缓存/真实发布才更新)。
+    /// 单健康源 404 只能用于无损补全(本次条数不少于该基线);真正的下架缩减需 API/多源确证。</summary>
+    private static int _adRealPublishedCount;
 
     /// <summary>默认本地兜底广告(启动立即显示,避免首次进软件无广告;网络拉取成功后覆盖)。</summary>
     private static AdInfo[] DefaultAds() => new[]
@@ -132,10 +140,12 @@ public static class AdFetcher
     /// 只能等启动时清掉 3 天前的文件。现在:超过有效期重下;广告内容一改立即重下(见 RefreshAsync)。</summary>
     public static readonly TimeSpan ImageCacheTtl = TimeSpan.FromHours(2);
 
-    /// <summary>下载失败后的静默期:这段时间内不再重试同一张图(有旧图就先用旧图),避免离线时每 30 秒各端点轮一遍。</summary>
+    /// <summary>图片下载失败后的静默期(保留下方原字段注释的语义)。</summary>
     private static readonly TimeSpan ImageRetryCooldown = TimeSpan.FromMinutes(10);
 
-    private static readonly System.Collections.Generic.Dictionary<string, DateTime> _imgRetryAfterUtc = new();
+    /// <summary>下载失败后的静默期:这段时间内不再重试同一张图(有旧图就先用旧图),避免离线时每 30 秒各端点轮一遍。
+    /// 【审查 B8】UI 渲染、后台预取、Task.Run 可能并发读写同一字典 → 改用 ConcurrentDictionary,别再用裸 Dictionary。</summary>
+    private static readonly ConcurrentDictionary<string, DateTime> _imgRetryAfterUtc = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// 把广告图取到本地临时文件并返回路径(供 BitmapImage 直接读本地文件,避免网络图加载失败/裂图)。
@@ -186,7 +196,7 @@ public static class AdFetcher
             byte[]? bytes = null;
             // ① GitHub API Contents(有额度时最稳的一条路)。【2026-10-04】API 已在冷却期(403 限流/被墙)就跳过它,
             // 直接走镜像 —— 别为了几张图再把"60 次/小时"的额度花掉,那是"检查更新"也要用的。
-            if (DateTime.UtcNow >= _apiCooldownUntilUtc)
+            if (TryReserveApiCall())
             {
                 try
                 {
@@ -194,10 +204,11 @@ public static class AdFetcher
                     var body = await _http.GetStringAsync(api).ConfigureAwait(false);
                     var b64 = ExtractBase64Content(body);
                     if (b64 is not null) { bytes = Convert.FromBase64String(b64); RememberChannel(api); }
+                    else MarkApiCooldown();
                 }
                 catch
                 {
-                    _apiCooldownUntilUtc = DateTime.UtcNow + ApiRetryCooldown;   // 403/超时 → 与 JSON 通道共用冷却
+                    MarkApiCooldown();   // 403/超时/被墙 → 与 JSON 通道共用冷却
                 }
             }
             // ②~⑤ 镜像(上一轮用通的通道排最前,免得每张图都先等死通道超时)
@@ -218,8 +229,31 @@ public static class AdFetcher
                 _imgRetryAfterUtc[cache] = DateTime.UtcNow + ImageRetryCooldown;
                 return exists && len > 0 ? cache : null;   // 下载失败:有旧图先用旧图
             }
-            _imgRetryAfterUtc.Remove(cache);
-            System.IO.File.WriteAllBytes(cache, bytes);
+            _imgRetryAfterUtc.TryRemove(cache, out _);
+            // 【审查 B8】缓存写盘改为临时文件 + Flush + 原子替换:UI 读图时不会读到写了一半的 jpg。
+            try
+            {
+                var tmp = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    using (var fs = new System.IO.FileStream(tmp, System.IO.FileMode.CreateNew,
+                               System.IO.FileAccess.Write, System.IO.FileShare.None))
+                    {
+                        fs.Write(bytes, 0, bytes.Length);
+                        fs.Flush(flushToDisk: true);
+                    }
+                    System.IO.File.Move(tmp, cache, overwrite: true);
+                }
+                finally
+                {
+                    try { if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp); } catch { }
+                }
+            }
+            catch
+            {
+                // 写盘失败(占用/磁盘满):旧图若还在就继续用旧图,不把半截文件暴露给界面。
+                return exists && len > 0 ? cache : null;
+            }
             return cache;
         }
         catch { return null; }
@@ -270,9 +304,6 @@ public static class AdFetcher
         catch { }
     }
 
-    /// <summary>广告拉取失败是否已提示过一次(避免一次启动里反复刷屏;网络波动/被墙很常见,只需友好提示一次)。</summary>
-    private static bool _adWarnedOnce;
-
     /// <summary>安全上限:最多探测 ad1..ad20(自适应停止,这里只是兜底)。与本地缓存同一口径(<see cref="AdCache.MaxFiles"/>)。</summary>
     private const int MaxFiles = AdCache.MaxFiles;
 
@@ -290,11 +321,95 @@ public static class AdFetcher
     /// 60 次/小时/出口 IP,还和"检查更新"共用 —— 广告把额度吃干后更新检查也一起 403
     /// (诊断日志 2026-10-04 15:44:18 就是 `403 (rate limit exceeded)`;实测 403 后每个文件还得再等
     /// jsDelivr 超时 7 秒 + raw 超时 9 秒,9 个文件就是两分钟)。
-    /// 现在 API 一旦失败就冷却:冷却期内一个文件都不问它,优先走镜像,把额度留给更新检查。</summary>
-    private static DateTime _apiCooldownUntilUtc = DateTime.MinValue;
+    /// 现在 API 一旦失败就冷却:冷却期内一个文件都不问它,优先走镜像,把额度留给更新检查。
+    /// 【审查 B6】AdFetcher(广告/广告图)与 TipFetcher(提示)共用这一份冷却与小时预算(锁保护),
+    /// 避免 TipFetcher 绕过冷却每 10 分钟再打约 16 次 API(≈96 次/小时,直接超 60 次/小时配额)。</summary>
+    private static readonly object _apiGateLock = new();
 
     /// <summary>API 通道失败后的冷却时长(取轮询间隔:下次轮询时再试一次,通了就继续用它 —— 它是最快的一条)。</summary>
     private static readonly TimeSpan ApiRetryCooldown = TimeSpan.FromMinutes(10);
+
+    /// <summary>共享 GitHub API 的每小时请求预算(匿名限额 60 次/小时,还要给更新检查留余量)。</summary>
+    private const int ApiHourlyRequestBudget = 45;
+
+    /// <summary>预算/冷却判据在 Core(纯逻辑可单测):预算用完只是干净跳过,不设置失败冷却;
+    /// 条件请求 304(不计 GitHub 配额)与整轮超时取消会退回预约。</summary>
+    private static readonly AlhPro.Core.ApiBudgetGate _apiBudget =
+        new(ApiHourlyRequestBudget, TimeSpan.FromHours(1), ApiRetryCooldown);
+
+    /// <summary>每个异步调用链最近一次预约的时间戳(供无参 RefundApiCall 兼容旧路径)。</summary>
+    private static readonly System.Threading.AsyncLocal<DateTime?> _lastApiReservation = new();
+
+    /// <summary>Core 网络编排(健康源优先/单请求超时/确证缺失/轮次不空等);提示与广告共用同一健康状态。
+    /// 初始偏好 host 复用 AdFetcher 持久化的 _preferredHost;Core 只会在本轮实际候选 URL 白名单中命中它。</summary>
+    private static readonly AlhPro.Core.FeedHostHealth _feedHostHealth =
+        new(() => DateTime.UtcNow, TimeSpan.FromMinutes(10), _preferredHost);
+
+    /// <summary>生产 HTTP 文本适配器(可控测试可走同一 FeedHttpTextFetcher;取消令牌原样传入)。</summary>
+    private static readonly AlhPro.Core.FeedHttpTextFetcher _adMirrorHttp =
+        new((url, cancellationToken) => _http.GetStringAsync(url, cancellationToken));
+    private static readonly AlhPro.Core.FeedFileFetcher _feedFileFetcher =
+        new(_feedHostHealth, () => DateTime.UtcNow, AlhPro.Core.FeedFileFetcher.DefaultPerRequestTimeout);
+    private static readonly AlhPro.Core.FeedNumberedFetcher _feedNumberedFetcher =
+        new(_feedFileFetcher, () => DateTime.UtcNow);
+    private static readonly AlhPro.Core.FeedRefreshGate _refreshGate = new();
+
+    internal static AlhPro.Core.FeedFileFetcher SharedFeedFileFetcher => _feedFileFetcher;
+    internal static AlhPro.Core.FeedNumberedFetcher SharedNumberedFetcher => _feedNumberedFetcher;
+
+    /// <summary>当前是否处于共享 API 冷却期(冷却期内所有 GitHub API 调用都应跳过,直接走镜像)。</summary>
+    internal static bool IsApiInCooldown()
+    {
+        lock (_apiGateLock) return _apiBudget.IsInCooldown(DateTime.UtcNow);
+    }
+
+    /// <summary>预算是否已满(不是失败冷却;仅用于跳过 API 改写走镜像/raw,不惩罚 10 分钟)。</summary>
+    internal static bool IsApiBudgetExhausted()
+    {
+        lock (_apiGateLock) return _apiBudget.IsBudgetExhausted(DateTime.UtcNow);
+    }
+
+    /// <summary>在真正发起 GitHub API 请求前调用:冷却中/小时预算用完返回 false;成功则预约一次并返回 true。
+    /// 【回归修复】预算耗尽只返回 false 干净跳过(不再写 10 分钟失败冷却);窗口滑出后自动恢复。</summary>
+    internal static bool TryReserveApiCall()
+    {
+        return TryReserveApiCall(out _);
+    }
+
+    internal static bool TryReserveApiCall(out DateTime reservedAtUtc)
+    {
+        lock (_apiGateLock)
+        {
+            bool ok = _apiBudget.TryReserve(DateTime.UtcNow, out var at);
+            reservedAtUtc = at;
+            if (ok) _lastApiReservation.Value = at;
+            return ok;
+        }
+    }
+
+    /// <summary>退回一次预约(条件请求 304 不计配额 / 整轮取消超时)。</summary>
+    internal static void RefundApiCall(DateTime reservedAtUtc)
+    {
+        lock (_apiGateLock) _apiBudget.Refund(reservedAtUtc);
+        if (_lastApiReservation.Value == reservedAtUtc) _lastApiReservation.Value = null;
+    }
+
+    /// <summary>退回当前异步链路最近一次预约(没有则无操作)。</summary>
+    internal static void RefundApiCall()
+    {
+        var at = _lastApiReservation.Value;
+        if (at is { } t)
+        {
+            RefundApiCall(t);
+            _lastApiReservation.Value = null;
+        }
+    }
+
+    /// <summary>记一次共享 API 失败冷却(403/限流/超时/返回不可解析都算),后续所有调用方立即跳过 API。</summary>
+    internal static void MarkApiCooldown()
+    {
+        lock (_apiGateLock) _apiBudget.MarkCooldown(DateTime.UtcNow);
+    }
 
     /// <summary>把"上次用通的通道 host"存在本地(纯文本一行),下次启动直接先试它。</summary>
     private static string AdChannelStateFile => System.IO.Path.Combine(
@@ -332,6 +447,9 @@ public static class AdFetcher
         catch { }
     }
 
+    /// <summary>提示/广告镜像拉取成功时也记一下偏好 host(共享健康源偏好,下次启动先试它)。</summary>
+    internal static void RememberChannelUrl(string? url) => RememberChannel(url);
+
     /// <summary>广告列表的本地缓存目录(<c>%LOCALAPPDATA%\ALHPro\ads\</c>)。格式与判据在纯逻辑类 <see cref="AdCache"/>。</summary>
     private static string AdsCacheDir =>
         AdCache.Dir(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
@@ -349,31 +467,15 @@ public static class AdFetcher
     {
         try
         {
-            var dir = AdsCacheDir;
-            if (!System.IO.Directory.Exists(dir)) return false;
-            var list = new System.Collections.Generic.List<AdInfo>();
-            for (int i = 1; i <= AdCache.MaxFiles; i++)
-            {
-                var f = System.IO.Path.Combine(dir, AdCache.FileNameOf(i));
-                if (!System.IO.File.Exists(f)) break;   // 断号即止(与联网拉取同一口径)
-                var ad = AdCache.ParseAd(System.IO.File.ReadAllText(f));
-                if (ad is null) continue;               // 单个文件坏了只丢它自己,后面照读
-                list.Add(ad);
-            }
-            if (list.Count == 0) return false;
-            var ads = list.ToArray();
+            if (!AlhPro.Core.AdFeedCache.TryLoad(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    out var ads, out var savedUtc)
+                || ads.Length == 0) return false;
             Latest = ads;
             _adBaselineCount = ads.Length;
-            _lastAdsFingerprint = AdMirror.Fingerprint(FingerprintLines(ads));
-            try
-            {
-                var stamp = System.IO.Path.Combine(dir, AdCache.StampFileName);
-                if (System.IO.File.Exists(stamp)
-                    && DateTime.TryParse(System.IO.File.ReadAllText(stamp).Trim(), null,
-                        System.Globalization.DateTimeStyles.RoundtripKind, out var t))
-                    CacheSavedUtc = t.ToUniversalTime();
-            }
-            catch { }
+            _adRealPublishedCount = ads.Length;
+            _lastAdsFingerprint = AlhPro.Core.AdFeedCache.Fingerprint(ads);
+            if (savedUtc != DateTime.MinValue) CacheSavedUtc = savedUtc;
             return true;
         }
         catch { return false; }
@@ -385,25 +487,12 @@ public static class AdFetcher
     {
         try
         {
-            var dir = AdsCacheDir;
-            System.IO.Directory.CreateDirectory(dir);
-            for (int i = 0; i < ads.Length; i++)
-            {
-                var f = System.IO.Path.Combine(dir, AdCache.FileNameOf(i + 1));
-                var tmp = f + ".tmp";
-                System.IO.File.WriteAllText(tmp, AdCache.ToJson(ads[i]), new System.Text.UTF8Encoding(false));
-                System.IO.File.Move(tmp, f, overwrite: true);
-            }
-            // 作者删了广告 → 把多出来的旧缓存文件收掉(编号在本次张数之外的;认不出编号的不动)
-            foreach (var f in System.IO.Directory.EnumerateFiles(dir, "ad*.json"))
-            {
-                var idx = AdCache.IndexOf(System.IO.Path.GetFileName(f));
-                if (idx <= 0 || idx > ads.Length) { try { System.IO.File.Delete(f); } catch { } }
-            }
-            var savedUtc = DateTime.UtcNow;
-            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, AdCache.StampFileName), savedUtc.ToString("o"));
+            if (!AlhPro.Core.AdFeedCache.TrySave(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    ads, out var savedUtc)) return;
             CacheSavedUtc = savedUtc;
             _adBaselineCount = ads.Length;
+            _adRealPublishedCount = ads.Length;
         }
         catch { }
     }
@@ -414,53 +503,63 @@ public static class AdFetcher
     private static string _lastAdsFingerprint = "";
     private static DateTime _adsChangedAtUtc = DateTime.MinValue;
 
-    /// <summary>把广告列表摊成指纹用的行(按编号顺序,内容一变指纹就变)。</summary>
-    private static System.Collections.Generic.List<string> FingerprintLines(AdInfo[] ads)
-    {
-        var lines = new System.Collections.Generic.List<string>(ads.Length);
-        foreach (var a in ads)
-            lines.Add($"{a.Title}|{a.Text}|{a.Image}|{a.Link}|{a.LinkText}|{a.Sponsor}");
-        return lines;
-    }
-
     /// <summary>启动时一次性拉取(失败静默,保留旧缓存)。
     /// <paramref name="onUpdated"/>:每拿到一张新卡就回调一次(界面借此立刻重绘),可空。</summary>
-    public static async Task RefreshAsync(Action? onUpdated = null)
+    public static async Task RefreshAsync(Action? onUpdated = null, CancellationToken ct = default)
     {
-        // 【2026-10-04 修「广告等好久都不出现」】原实现是"整轮全拉完才 Latest = ads",
-        // 于是首屏那两张内置兜底卡要顶到整轮(最坏几分钟)结束才被在线广告换掉。
-        // 现在每拿到一张就先发布一次:在线广告一张一张出现,不再等整轮。
-        void Publish(AdInfo[] ads)
+        if (!_refreshGate.TryEnter()) return;
+        try
         {
+            // 【2026-10-04 修「广告等好久都不出现」】原实现是"整轮全拉完才 Latest = ads",
+            // 于是首屏那两张内置兜底卡要顶到整轮(最坏几分钟)结束才被在线广告换掉。
+            // 现在每拿到一张就先发布一次:在线广告一张一张出现,不再等整轮。
+            void Publish(AdInfo[] ads)
+            {
+                if (ads is not { Length: > 0 }) return;
+                Latest = ads;
+                // 【回归修复】展示基线跟随实际已发布列表:残缺轮把展示从 2 抬到 5 后,基线同步为 5,
+                // 下一轮残缺的 2 张会被渐进/收尾两道规则同时挡住,不会退回 2;完整轮可正常缩容。
+                _adBaselineCount = ads.Length;
+                _adRealPublishedCount = ads.Length;
+                try { onUpdated?.Invoke(); } catch { }
+            }
+
+            // 【2026-10-17】渐进发布加一道下限:本地缓存/上一轮完整结果有 N 张时,半截的一轮(某个文件这轮没拉到、
+            // 只拿到 2 张)不许把界面上那排广告顶少 —— 上一轮的内容先留着,等这一轮完整了再换。
+            void PublishProgressive(AdInfo[] ads)
+            {
+                if (ads is not { Length: > 0 }
+                    || !AlhPro.Core.FeedRoundRules.CanPublishAdProgressive(ads.Length, _adBaselineCount)) return;
+                Publish(ads);
+            }
+
+            var (ads, complete) = await FetchAllDetailedAsync(PublishProgressive, ct).ConfigureAwait(false);
             if (ads is not { Length: > 0 }) return;
-            Latest = ads;
-            try { onUpdated?.Invoke(); } catch { }
-        }
-
-        // 【2026-10-17】渐进发布加一道下限:本地缓存/上一轮完整结果有 N 张时,半截的一轮(某个文件这轮没拉到、
-        // 只拿到 2 张)不许把界面上那排广告顶少 —— 上一轮的内容先留着,等这一轮完整了再换。
-        void PublishProgressive(AdInfo[] ads)
-        {
-            if (ads is not { Length: > 0 } || ads.Length < _adBaselineCount) return;
+            // 【审查 B2】残缺轮不许用更短的列表覆盖界面,也不许更新内容指纹/变更时间:
+            // 否则少卡、图片缓存被误判过期,下一轮还会把旧图当过期重下。只有整轮完整(或张数不少于当前基线)才收尾。
+            if (!AlhPro.Core.FeedRoundRules.ShouldCommitAdRound(complete, ads.Length, _adBaselineCount)) return;
+            if (complete)
+            {
+                var fp = AlhPro.Core.AdFeedCache.Fingerprint(ads);
+                if (!string.Equals(fp, _lastAdsFingerprint, StringComparison.Ordinal))
+                {
+                    _lastAdsFingerprint = fp;
+                    _adsChangedAtUtc = DateTime.UtcNow;   // 内容变了 → 之前缓存的广告图一律按过期处理
+                }
+            }
             Publish(ads);
-        }
+            // 【2026-10-17 用户要求】整份拉到才落本地缓存:残缺的一轮不写,免得把上次的好缓存换成半截。
+            if (complete) SaveCachedAds(ads);
 
-        var (ads, complete) = await FetchAllDetailedAsync(PublishProgressive).ConfigureAwait(false);
-        if (ads is not { Length: > 0 }) return;
-        var fp = AdMirror.Fingerprint(FingerprintLines(ads));
-        if (!string.Equals(fp, _lastAdsFingerprint, StringComparison.Ordinal))
+            // 【2026-10-04 用户报「广告图也要等很久才加载出来」】列表一拿到就**后台预取图片**:
+            // 图片原来只在"轮播到那张卡"的一瞬间才开始下载(文字先出现、图几秒后才补上)。预取后,
+            // 等 30 秒轮播转到带图的卡时,图早就在本地缓存里了(缓存 2 小时有效,有效期内一个请求都不发)。
+            _ = PrefetchImagesAsync(ads, ct);
+        }
+        finally
         {
-            _lastAdsFingerprint = fp;
-            _adsChangedAtUtc = DateTime.UtcNow;   // 内容变了 → 之前缓存的广告图一律按过期处理
+            _refreshGate.Exit();
         }
-        Publish(ads);
-        // 【2026-10-17 用户要求】整份拉到才落本地缓存:残缺的一轮不写,免得把上次的好缓存换成半截。
-        if (complete) SaveCachedAds(ads);
-
-        // 【2026-10-04 用户报「广告图也要等很久才加载出来」】列表一拿到就**后台预取图片**:
-        // 图片原来只在"轮播到那张卡"的一瞬间才开始下载(文字先出现、图几秒后才补上)。预取后,
-        // 等 30 秒轮播转到带图的卡时,图早就在本地缓存里了(缓存 2 小时有效,有效期内一个请求都不发)。
-        _ = PrefetchImagesAsync(ads);
     }
 
     /// <summary>已经预取成功的图片地址(同一张不用重复排队)。</summary>
@@ -470,7 +569,7 @@ public static class AdFetcher
     /// <summary>后台把广告图先下到本地缓存,轮到显示时就是本地文件(不再"文字先来、图等几秒")。
     /// 顺序执行、失败静默:不并发打网络,顺带把"哪家通道能通"喂给后面的图片(见 <see cref="RememberChannel"/>)。
     /// 缓存仍在有效期内时 <see cref="FetchImageToTempAsync"/> 直接返回本地文件,所以重复调用也很便宜。</summary>
-    public static async Task PrefetchImagesAsync(AdInfo[]? ads = null)
+    public static async Task PrefetchImagesAsync(AdInfo[]? ads = null, CancellationToken ct = default)
     {
         try
         {
@@ -478,6 +577,7 @@ public static class AdFetcher
             if (list is not { Length: > 0 }) return;
             foreach (var a in list)
             {
+                if (ct.IsCancellationRequested) return;
                 var url = a?.Image;
                 if (string.IsNullOrWhiteSpace(url)) continue;
                 lock (_prefetched) { if (_prefetched.Contains(url)) continue; }
@@ -506,47 +606,32 @@ public static class AdFetcher
     /// <para><paramref name="onProgress"/>:每多拿到一张就回调一次(已拿到的按编号顺序),界面可以边拉边显示。</para>
     /// <para>【2026-10-17】Complete = 从 ad1 到"第一个不存在的编号"之间每个编号都拿到了 —— 只有这种完整的一轮
     /// 才允许覆盖本地缓存,否则一次网络抖动就会把用户攒下的整份广告换成残缺的几张。</para></summary>
-    public static async Task<(AdInfo[] Ads, bool Complete)> FetchAllDetailedAsync(Action<AdInfo[]>? onProgress = null)
+    public static async Task<(AdInfo[] Ads, bool Complete)> FetchAllDetailedAsync(Action<AdInfo[]>? onProgress = null, CancellationToken ct = default)
     {
         var got = new System.Collections.Generic.Dictionary<int, AdInfo>();
         int published = 0;
-        int firstMissing = MaxFiles + 1;
-        for (int round = 1; round <= 4; round++)
-        {
-            // 第二轮起只走 API 通道;API 已冷却(限流/被墙)就一条通道都没有 → 不必空等 20/40/60 秒。
-            if (round > 1 && DateTime.UtcNow < _apiCooldownUntilUtc) break;
-            bool allDone = true;
-            bool allowMirrors = round == 1;   // 只有第一轮试镜像(之后只重试能通的 API 通道)
-            for (int i = 1; i <= MaxFiles; i++)
+        var result = await _feedNumberedFetcher.FetchAdsAsync(
+            maxFiles: MaxFiles,
+            maxRounds: 4,
+            mirrorUrlsFor: i => AlhPro.Core.FeedMirrorCatalog.ForAd(i),
+            apiFetchFor: (i, ct) => FetchAdApiOutcomeAsync($"{AdFilePrefix}{i}.json", ct),
+            mirrorFetch: FetchAdMirrorTextAsync,
+            canRetryApi: () => !IsApiInCooldown() && !IsApiBudgetExhausted(),
+            tryAccept: (i, body) =>
             {
-                if (got.ContainsKey(i) || i > firstMissing) continue;
-                var file = $"{AdFilePrefix}{i}.json";
-                var json = await FetchFileRawAsync(file, allowMirrors).ConfigureAwait(false);
-                if (json is null) { firstMissing = i; break; }              // 404 → 该编号不存在,到此为止
-                if (string.IsNullOrWhiteSpace(json)) { allDone = false; continue; }   // 本轮失败 → 下轮再试
-                var ad = ParseAd(json);
-                if (ad is not null)
+                var ad = ParseAd(body);
+                if (ad is null) return false;
+                got[i] = ad;
+                // 逐张发布:在线广告一张一张顶掉内置兜底,不用等整轮跑完(见 RefreshAsync 的注释)。
+                if (onProgress is not null && got.Count != published)
                 {
-                    got[i] = ad;
-                    // 逐张发布:在线广告一张一张顶掉内置兜底,不用等整轮跑完(见 RefreshAsync 的注释)。
-                    if (onProgress is not null && got.Count != published)
-                    {
-                        published = got.Count;
-                        try { onProgress(Snapshot(got)); } catch { }
-                    }
+                    published = got.Count;
+                    try { onProgress(Snapshot(got)); } catch { }
                 }
-            }
-            if (allDone) break;
-            try { await Task.Delay(TimeSpan.FromSeconds(20 * round)).ConfigureAwait(false); } catch { break; }
-        }
-        // 按编号顺序输出(避免依赖 Linq)
-        // 【2026-09-17 用户要求:这类网络信息不要出现在日志里】成功/失败都静默:
-        // 广告只是作者推广位,拉到就显示、拉不到就用内置默认,不需要打扰用户,也不需要留痕。
-        // 完整性:1..(第一个不存在的编号-1) 全都拿到才算完整(见方法注释)。
-        bool complete = true;
-        for (int i = 1; i < firstMissing; i++)
-            if (!got.ContainsKey(i)) { complete = false; break; }
-        return (Snapshot(got), complete);
+                return true;
+            },
+            realPublishedBaseline: _adRealPublishedCount, cancellationToken: ct).ConfigureAwait(false);
+        return (Snapshot(got), result.Complete);
     }
 
     /// <summary>拉取全部广告文件(只要结果;完整性判据见 <see cref="FetchAllDetailedAsync"/>)。</summary>
@@ -572,22 +657,180 @@ public static class AdFetcher
     }
 
     /// <summary>走 GitHub API Contents 通道取文件原文(dir="ad"/"hint")。
-    /// =null 表示文件确实不存在;="" 表示本轮失败,可换镜像。TipFetcher 也复用这个方法(别再各写一份)。</summary>
-    public static async Task<string?> FetchViaApiAsync(string dir, string file)
+    /// =null 表示文件确实不存在;="" 表示本轮失败/冷却中,可换镜像。TipFetcher 也复用这个方法(别再各写一份)。
+    /// 【审查 B6】入口统一走 <see cref="TryReserveApiCall"/>:共享冷却与小时预算;首个 API 失败后立即
+    /// <see cref="MarkApiCooldown"/>,同一轮里后续文件直接返回 "" 不再打 API(只走镜像)。</summary>
+    public static async Task<string?> FetchViaApiAsync(string dir, string file, CancellationToken cancellationToken = default)
     {
+        if (!TryReserveApiCall()) return "";
         try
         {
             var url = $"https://api.github.com/repos/AlLHHH/ALH-Pro/contents/{dir}/{file}";
-            var body = await _http.GetStringAsync(url).ConfigureAwait(false);
+            var body = await _http.GetStringAsync(url, cancellationToken).ConfigureAwait(false);
             var b64 = ExtractBase64Content(body);
-            if (b64 is null) return "";
+            if (b64 is null) { MarkApiCooldown(); return ""; }
             return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            RefundApiCall();   // 整轮超时/取消不是"API 坏了":退回预约,不占预算也不记冷却
+            throw;
         }
         catch (HttpRequestException hre) when (hre.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
-            return null;   // 404 → 该编号不存在
+            return null;   // 404 → 该编号不存在(不消耗冷却)
         }
-        catch { return ""; }
+        catch
+        {
+            MarkApiCooldown();
+            return "";
+        }
+    }
+
+    /// <summary>API Contents 拉取结果:显式区分"拿到内容 / 304 未变(带上次正文)/ 404 / 预算跳过 / 失败"。
+    /// 预算不足或冷却中返回 <see cref="ApiFetchStatus.Skipped"/>:调用方干净地换镜像/raw,
+    /// 不应把它当成 403 失败再触发 10 分钟冷却。</summary>
+    public enum ApiFetchStatus { Content, NotModified, NotFound, Skipped, Failed }
+
+    public readonly record struct ApiFetchResult(ApiFetchStatus Status, string? Body)
+    {
+        public bool HasContent => (Status is ApiFetchStatus.Content or ApiFetchStatus.NotModified)
+            && !string.IsNullOrEmpty(Body);
+    }
+
+    private sealed record ApiCacheEntry(string ETag, string Body);
+
+    /// <summary>条件请求缓存(ETag + 上次正文),内存 + %LOCALAPPDATA%\ALHPro\api-cache 落盘。
+    /// 再次启动也能带 If-None-Match:GitHub 对 304 不计数,显著降低启动瞬时配额消耗。</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ApiCacheEntry> _apiConditionalCache
+        = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string ApiConditionalCacheDir =>
+        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ALHPro", "api-cache");
+
+    private static string ApiCacheKey(string dir, string file) => dir + "_" + file;
+
+    private static string ApiCachePath(string key) =>
+        System.IO.Path.Combine(ApiConditionalCacheDir, key + ".txt");
+
+    private static bool TryGetCachedApiEntry(string key, out ApiCacheEntry? entry)
+    {
+        if (_apiConditionalCache.TryGetValue(key, out entry)) return true;
+        try
+        {
+            var f = ApiCachePath(key);
+            if (System.IO.File.Exists(f))
+            {
+                var raw = System.IO.File.ReadAllText(f);
+                int nl = raw.IndexOf('\n');
+                if (nl > 0)
+                {
+                    string etag = raw.Substring(0, nl).Trim();
+                    string body = raw.Substring(nl + 1);
+                    if (etag.Length > 0 && body.Length > 0)
+                    {
+                        entry = new ApiCacheEntry(etag, body);
+                        _apiConditionalCache[key] = entry;
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+        entry = null;
+        return false;
+    }
+
+    private static void SaveApiCacheEntry(string key, string etag, string body)
+    {
+        var entry = new ApiCacheEntry(etag, body);
+        _apiConditionalCache[key] = entry;
+        try
+        {
+            var dir = ApiConditionalCacheDir;
+            System.IO.Directory.CreateDirectory(dir);
+            var f = ApiCachePath(key);
+            var tmp = f + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                System.IO.File.WriteAllText(tmp, etag + "\n" + body, new System.Text.UTF8Encoding(false));
+                System.IO.File.Move(tmp, f, overwrite: true);
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(tmp)) System.IO.File.Delete(tmp); } catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void RemoveApiCacheEntry(string key)
+    {
+        _apiConditionalCache.TryRemove(key, out _);
+        try
+        {
+            var f = ApiCachePath(key);
+            if (System.IO.File.Exists(f)) System.IO.File.Delete(f);
+        }
+        catch { }
+    }
+
+    /// <summary>生产路径统一使用的条件请求版 Contents API:
+    /// 带缓存 ETag 发 If-None-Match → 304 时退回本次预算预约(304 不计 GitHub 配额)并返回缓存正文;
+    /// 整轮超时/取消也退回预约;预算不足/冷却中直接 Skipped 不冷却;真正失败才 MarkApiCooldown。</summary>
+    public static async Task<ApiFetchResult> FetchViaApiConditionalAsync(
+        string dir, string file, CancellationToken cancellationToken = default)
+    {
+        string key = ApiCacheKey(dir, file);
+        if (!TryReserveApiCall(out var reservedAt)) return new ApiFetchResult(ApiFetchStatus.Skipped, null);
+        bool refunded = false;
+        try
+        {
+            TryGetCachedApiEntry(key, out var cached);
+            var url = $"https://api.github.com/repos/AlLHHH/ALH-Pro/contents/{dir}/{file}";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (!string.IsNullOrEmpty(cached?.ETag))
+                req.Headers.TryAddWithoutValidation("If-None-Match", cached!.ETag);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, cancellationToken)
+                .ConfigureAwait(false);
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotModified)
+            {
+                RefundApiCall(reservedAt);
+                refunded = true;
+                if (cached is { Body.Length: > 0 })
+                    return new ApiFetchResult(ApiFetchStatus.NotModified, cached.Body);
+                return new ApiFetchResult(ApiFetchStatus.Failed, null);
+            }
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                return new ApiFetchResult(ApiFetchStatus.NotFound, null);
+            if (!resp.IsSuccessStatusCode)
+            {
+                MarkApiCooldown();
+                return new ApiFetchResult(ApiFetchStatus.Failed, null);
+            }
+            string body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            string? b64 = ExtractBase64Content(body);
+            if (b64 is null) { MarkApiCooldown(); return new ApiFetchResult(ApiFetchStatus.Failed, null); }
+            string text = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+            string? etag = resp.Headers.ETag?.ToString();
+            if (!string.IsNullOrEmpty(etag)) SaveApiCacheEntry(key, etag!, text);
+            else RemoveApiCacheEntry(key);
+            return new ApiFetchResult(ApiFetchStatus.Content, text);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (!refunded) RefundApiCall(reservedAt);   // 整轮超时取消不浪费预算
+            throw;
+        }
+        catch
+        {
+            MarkApiCooldown();
+            return new ApiFetchResult(ApiFetchStatus.Failed, null);
+        }
+        finally
+        {
+            if (!refunded) _lastApiReservation.Value = null;
+        }
     }
 
     /// <summary>镜像通道(URL 模板,`{0}` = 广告文件名)。顺序按真机实测可用性排 ——
@@ -607,53 +850,58 @@ public static class AdFetcher
     /// 记住上次成功的通道并优先它(见 <see cref="AdMirror.PreferHost"/>)—— 否则每个文件都要重头等一遍死通道超时。</para></summary>
     private static async Task<string?> FetchFileRawAsync(string file, bool allowMirrors)
     {
-        // 候选通道:API(不在冷却期时)+ 镜像(只在第一轮)。上次用通的那家排最前。
-        var channels = new System.Collections.Generic.List<string>(6);
-        if (DateTime.UtcNow >= _apiCooldownUntilUtc) channels.Add(ApiChannel);
-        if (allowMirrors) channels.AddRange(MirrorChannels());
-        var ordered = AdMirror.PreferHost(channels, _preferredHost);
+        var outcome = await FetchAdFileAsync(file, allowMirrors, new AlhPro.Core.FeedRoundState(), CancellationToken.None)
+            .ConfigureAwait(false);
+        if (outcome.Kind == AlhPro.Core.FeedFileOutcomeKind.ConfirmedMissing) return null;
+        if (outcome.Kind == AlhPro.Core.FeedFileOutcomeKind.Content) return outcome.Body ?? string.Empty;
+        return string.Empty;
+    }
 
-        // 【2026-09-17 用户反馈"后台一直在跑"】镜像在用户网络下全部超时(7 秒/条 × 3 条 × 9 文件 × 多轮 ≈ 二十多分钟空转),
-        // 所以只在第一轮试镜像;后续轮次只重试 API 通道(它才是这台机器上真正能通的那条)。
+    private static async Task<AlhPro.Core.FeedFileOutcome> FetchAdFileAsync(
+        string file, bool allowMirrors, AlhPro.Core.FeedRoundState state, CancellationToken cancellationToken)
+    {
+        string[] urls = allowMirrors
+            ? AlhPro.Core.FeedMirrorCatalog.ForAdFile(file)
+            : Array.Empty<string>();
+        return await _feedFileFetcher.FetchAsync(
+            urls,
+            allowMirrors,
+            state,
+            ct => FetchAdApiOutcomeAsync(file, ct),
+            FetchAdMirrorTextAsync,
+            deadlineExpired: null,
+            cancellationToken).ConfigureAwait(false);
+    }
 
-        bool sawNotFound = false;
-        foreach (var ch in ordered)
-        {
-            if (ch == ApiChannel)
-            {
-                var viaApi = await FetchViaApiAsync("ad", file).ConfigureAwait(false);
-                if (viaApi is null) return null;              // API 明确说文件不存在 → 停止自适应
-                if (viaApi.Length > 0) { RememberChannel(ApiChannel); return viaApi; }
-                // 403(限流)/超时/被墙 → 冷却:后面的文件不再逐个问 API(额度留给"检查更新")。
-                _apiCooldownUntilUtc = DateTime.UtcNow + ApiRetryCooldown;
-                continue;
-            }
+    /// <summary>广告单文件 API 适配:冷却/预算耗尽干净跳过(不记失败冷却),404 才是 API 确证缺失;
+    /// 取消令牌真实传入条件请求(可取消时走 3 参重载,无取消令牌时保持原 2 参兼容契约)。</summary>
+    private static async Task<AlhPro.Core.FeedApiOutcome> FetchAdApiOutcomeAsync(string file, CancellationToken cancellationToken)
+    {
+        if (IsApiInCooldown() || IsApiBudgetExhausted()) return AlhPro.Core.FeedApiOutcome.Skipped;
+        var viaApi = await FetchAdApiConditionalAsync(file, cancellationToken).ConfigureAwait(false);
+        if (viaApi.Status == ApiFetchStatus.NotFound) return AlhPro.Core.FeedApiOutcome.NotFound;
+        if (viaApi.HasContent)
+            return viaApi.Status == ApiFetchStatus.NotModified
+                ? AlhPro.Core.FeedApiOutcome.NotModified(viaApi.Body)
+                : AlhPro.Core.FeedApiOutcome.Content(viaApi.Body);
+        return viaApi.Status == ApiFetchStatus.Skipped
+            ? AlhPro.Core.FeedApiOutcome.Skipped
+            : AlhPro.Core.FeedApiOutcome.Failed;
+    }
 
-            var url = string.Format(ch, file);
-            try
-            {
-                var json = await _http.GetStringAsync(url).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(json)) { RememberChannel(url); return json; }
-            }
-            catch (HttpRequestException hre)
-            {
-                // 404 = 文件不存在:记下,若所有端点都 404 才返回 null(代表"该编号不存在,停止拉取")
-                if (hre.StatusCode == System.Net.HttpStatusCode.NotFound) { sawNotFound = true; continue; }
-                // 非 404 失败:静默(用户要求不要把这类网络信息写进日志)
-            }
-            catch (Exception)
-            {
-                // 【日志友好化】广告文件拉取失败【不刷屏、不说人看不懂的技术英文】。
-                // 网络抖动/被墙很常见(尤其国内直连 GitHub),没必要每个文件每个端点都刷一条原始异常。
-                // 这里只记一次友好的说明(真正的网络排查可看诊断包里的 request 状态码),普通用户/看报告的人能懂。
-                if (!_adWarnedOnce)
-                {
-                    _adWarnedOnce = true;
-                    // 【2026-09-17 用户要求】静默:不写日志、不提示。拉不到就用内置默认广告,用户无感。
-                }
-            }
-        }
-        return sawNotFound ? null : string.Empty;   // 全端点 404 → null;否则空串(非404失败,继续尝试但不中断)
+    private static Task<ApiFetchResult> FetchAdApiConditionalAsync(string file, CancellationToken cancellationToken)
+        => cancellationToken.CanBeCanceled
+            ? FetchViaApiConditionalAsync("ad", file, cancellationToken)
+            : FetchViaApiConditionalAsync("ad", file);
+
+    /// <summary>广告镜像 raw 文本拉取:复用 Core 生产适配器(单请求有界超时 + 明确分类 404/超时/5xx/网络失败/取消)。</summary>
+    private static async Task<AlhPro.Core.FeedHttpReply> FetchAdMirrorTextAsync(
+        string url, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var reply = await _adMirrorHttp.FetchAsync(url, timeout, cancellationToken).ConfigureAwait(false);
+        if (reply.Kind == AlhPro.Core.FeedHttpReplyKind.Success && !string.IsNullOrWhiteSpace(reply.Body))
+            RememberChannel(url);
+        return reply;
     }
 
     /// <summary>解析单个广告文件;字段缺失/异常返回 null。

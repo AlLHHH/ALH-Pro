@@ -1,206 +1,103 @@
 using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Animation;
 
 namespace ALHPro.Views;
 
-/// <summary>
-/// 页面共用的展开/收起动效工具：
-/// - 展开：先在完全透明态（Opacity = 0）下一次性落定自然布局（Height = NaN），
-///   杜绝首帧闪现与动画结束时的二次高度跳变，随后纯 GPU 合成淡入（130ms CubicEaseOut），无位移抖动；
-/// - 收起：纯 GPU 合成柔和淡出（80ms CubicEaseIn）后折叠，零布局重排卡顿与错位；
-/// - 默认启用动画，同时尊重 Windows 系统「减少动画」开关（UISettings.AnimationsEnabled）；
-///   查询系统设置失败或动画启动出错时，安全退回直接切换 Visibility。
-/// 【免费版适配】不依赖专业版私有设置项，自包含系统动效开关判断。
-/// </summary>
+/// <summary>仅在勾选状态实际改变时淡入淡出，布局始终使用面板的自然高度。</summary>
 internal static class FoldAnimator
 {
-    private const int OpenFadeMs = 130;
-    private const int CloseFadeMs = 80;
-    private static readonly Dictionary<FrameworkElement, Storyboard> Stories = new();
-    private static readonly Dictionary<FrameworkElement, bool> TargetOpen = new();
-    private static readonly Dictionary<FrameworkElement, int> Generations = new();
-    private static readonly Dictionary<FrameworkElement, Thickness> BaseMargins = new();
+    private const int OpenFadeMs = 240;
+    private const int CloseFadeMs = 165;
+
+    private sealed class State
+    {
+        public bool Open;
+        public Storyboard? Story;
+    }
+
+    private static readonly ConditionalWeakTable<FrameworkElement, State> States = new();
 
     private static bool SystemAnimationsEnabled()
     {
-        try
-        {
-            return new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
-        }
-        catch
-        {
-            // 拿不到系统动效设置时直接走 Visibility 切换，避免动画路径出异常。
-            return false;
-        }
+        try { return new Windows.UI.ViewManagement.UISettings().AnimationsEnabled; }
+        catch { return false; }
     }
+
+    private static State GetState(FrameworkElement panel) =>
+        States.GetValue(panel, static p => new State { Open = p.Visibility == Visibility.Visible });
 
     public static void Attach(FrameworkElement? panel)
     {
-        if (panel == null) return;
-        BaseMargins[panel] = panel.Margin;
+        if (panel != null) GetState(panel);
     }
 
-    public static bool IsOpen(FrameworkElement? panel)
+    public static bool IsOpen(FrameworkElement? panel) => panel != null && GetState(panel).Open;
+
+    private static void Stop(State state)
     {
-        if (panel == null) return false;
-        if (TargetOpen.TryGetValue(panel, out bool open)) return open;
-        return panel.Visibility == Visibility.Visible;
+        var previous = state.Story;
+        state.Story = null;
+        try { previous?.Stop(); } catch { }
+    }
+
+    private static void Finish(FrameworkElement panel, State state)
+    {
+        // 先隐藏再停止动画，避免释放 HoldEnd 时闪出末帧。
+        panel.Visibility = state.Open ? Visibility.Visible : Visibility.Collapsed;
+        Stop(state);
+        panel.Opacity = 1;
     }
 
     public static void SetOpen(FrameworkElement? panel, bool show, bool instant = false)
     {
         if (panel == null) return;
-        bool doInstant = instant || !panel.IsLoaded || !SystemAnimationsEnabled();
-        if (!doInstant && Stories.ContainsKey(panel) && TargetOpen.TryGetValue(panel, out bool cur) && cur == show)
+        var state = GetState(panel);
+        if (!instant && state.Open == show &&
+            (state.Story != null || (panel.Visibility == Visibility.Visible) == show)) return;
+
+        state.Open = show;
+        if (instant || panel.XamlRoot == null || !SystemAnimationsEnabled())
         {
+            Finish(panel, state);
             return;
         }
-        double curOp = (panel.Visibility == Visibility.Visible) ? panel.Opacity : 0.0;
-        StopStory(panel);
-        TargetOpen[panel] = show;
-        if (show)
-        {
-            Open(panel, doInstant, curOp);
-        }
-        else
-        {
-            Close(panel, doInstant, curOp);
-        }
-    }
 
-    private static void StopStory(FrameworkElement panel)
-    {
-        if (Stories.TryGetValue(panel, out Storyboard? sb))
+        // 快速反向点击时，从当前亮度继续，旧 Completed 不能再折叠已重新打开的面板。
+        double from = panel.Visibility == Visibility.Visible ? Math.Clamp(panel.Opacity, 0, 1) : 0;
+        Stop(state);
+        if (show ? from >= 0.999 : from <= 0.001)
         {
-            try { sb.Stop(); } catch { }
-            Stories.Remove(panel);
-        }
-    }
-
-    private static Thickness BaseMarginOf(FrameworkElement panel)
-        => BaseMargins.TryGetValue(panel, out Thickness m) ? m : panel.Margin;
-
-    private static void Instant(FrameworkElement panel, bool show)
-    {
-        TargetOpen[panel] = show;
-        panel.Height = double.NaN;
-        panel.Margin = BaseMarginOf(panel);
-        panel.Opacity = 1.0;
-        panel.Clip = null;
-        panel.RenderTransform = null;
-        panel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private static DoubleAnimation MakeOpacityAnim(double from, double to, double ms, EasingFunctionBase ease)
-    {
-        return new DoubleAnimation
-        {
-            From = from,
-            To = to,
-            Duration = new Duration(TimeSpan.FromMilliseconds(ms)),
-            EasingFunction = ease,
-            EnableDependentAnimation = false
-        };
-    }
-
-    private static void Open(FrameworkElement panel, bool instant, double curOp)
-    {
-        if (instant)
-        {
-            Instant(panel, true);
+            Finish(panel, state);
             return;
         }
-        if (panel.Visibility == Visibility.Visible && double.IsNaN(panel.Height) && panel.Opacity >= 0.99 && panel.RenderTransform == null)
-        {
-            return;
-        }
-        Thickness baseMargin = BaseMarginOf(panel);
-        double fromOp = Math.Clamp(curOp, 0.0, 1.0);
-        // 关键：必须先将 Opacity 置为 fromOp（折叠态即为 0），再切换 Visibility = Visible，
-        // 彻底杜绝展开首帧闪出完整内容，且全程不施加 TranslateY/Height 变化，零位移零跳动。
-        panel.Opacity = fromOp;
-        panel.Height = double.NaN;
-        panel.Margin = baseMargin;
-        panel.Clip = null;
-        panel.RenderTransform = null;
-        panel.Visibility = Visibility.Visible;
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var sb = new Storyboard();
-        var oAnim = MakeOpacityAnim(fromOp, 1.0, OpenFadeMs, ease);
-        Storyboard.SetTarget(oAnim, panel);
-        Storyboard.SetTargetProperty(oAnim, "Opacity");
-        sb.Children.Add(oAnim);
-
-        int gen = Generations.TryGetValue(panel, out int g) ? g + 1 : 1;
-        Generations[panel] = gen;
-        sb.Completed += (_, _) =>
-        {
-            if (!Generations.TryGetValue(panel, out int cur) || cur != gen) return;
-            Stories.Remove(panel);
-            panel.Opacity = 1.0;
-            panel.Height = double.NaN;
-            panel.Margin = baseMargin;
-            panel.Clip = null;
-            panel.RenderTransform = null;
-        };
-        Stories[panel] = sb;
         try
         {
-            sb.Begin();
+            panel.Opacity = from;
+            panel.Visibility = Visibility.Visible;
+            var fade = new DoubleAnimation
+            {
+                From = from,
+                To = show ? 1 : 0,
+                Duration = new Duration(TimeSpan.FromMilliseconds(show ? OpenFadeMs : CloseFadeMs)),
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseInOut }
+            };
+            Storyboard.SetTarget(fade, panel);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            var story = new Storyboard();
+            story.Children.Add(fade);
+            story.Completed += (_, _) =>
+            {
+                if (ReferenceEquals(state.Story, story)) Finish(panel, state);
+            };
+            state.Story = story;
+            story.Begin();
         }
         catch (Exception ex)
         {
-            Stories.Remove(panel);
-            try { ALHPro.AppLogger.Warn($"[FoldAnimator#open] {ex.GetType().Name}: {ex.Message}"); } catch { }
-            Instant(panel, true);
-        }
-    }
-
-    private static void Close(FrameworkElement panel, bool instant, double curOp)
-    {
-        if (instant || panel.Visibility != Visibility.Visible)
-        {
-            Instant(panel, false);
-            return;
-        }
-        Thickness baseMargin = BaseMarginOf(panel);
-        double fromOp = Math.Clamp(curOp, 0.0, 1.0);
-        panel.Clip = null;
-        panel.RenderTransform = null;
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-        var sb = new Storyboard();
-        var oAnim = MakeOpacityAnim(fromOp, 0.0, CloseFadeMs, ease);
-        Storyboard.SetTarget(oAnim, panel);
-        Storyboard.SetTargetProperty(oAnim, "Opacity");
-        sb.Children.Add(oAnim);
-
-        int gen = Generations.TryGetValue(panel, out int g) ? g + 1 : 1;
-        Generations[panel] = gen;
-        sb.Completed += (_, _) =>
-        {
-            if (!Generations.TryGetValue(panel, out int cur) || cur != gen) return;
-            Stories.Remove(panel);
-            panel.Visibility = Visibility.Collapsed;
-            panel.Height = double.NaN;
-            panel.Margin = baseMargin;
-            panel.Opacity = 1.0;
-            panel.Clip = null;
-            panel.RenderTransform = null;
-        };
-        Stories[panel] = sb;
-        try
-        {
-            sb.Begin();
-        }
-        catch (Exception ex)
-        {
-            Stories.Remove(panel);
-            try { ALHPro.AppLogger.Warn($"[FoldAnimator#close] {ex.GetType().Name}: {ex.Message}"); } catch { }
-            Instant(panel, false);
+            Finish(panel, state);
+            AppLogger.Warn($"面板动效不可用: {ex.Message}");
         }
     }
 }

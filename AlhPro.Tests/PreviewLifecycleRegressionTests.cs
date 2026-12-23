@@ -29,9 +29,11 @@ public class PreviewLifecycleRegressionTests
         Assert.Contains("_effForPath", select);
         Assert.Contains("staleResult", select);
         Assert.Contains("_effCts?.Cancel()", select);
+        Assert.Contains("await OpenPreviewPageAsync(it);", select);
+        select = ExtractMethod(code, "private async Task OpenPreviewPageAsync(");
         Assert.Contains("CleanupEffectResult();", select);
         int cleanupAt = select.IndexOf("CleanupEffectResult();", StringComparison.Ordinal);
-        int initAt = select.IndexOf("await InitEffectForAsync(it);", StringComparison.Ordinal);
+        int initAt = select.IndexOf("await InitEffectForAsync(item);", StringComparison.Ordinal);
         Assert.True(cleanupAt > 0 && initAt > cleanupAt, "切素材必须先清理旧预览结果，再初始化新素材");
         Assert.Contains("ApplyPreviewView();", select);
 
@@ -86,7 +88,7 @@ public class PreviewLifecycleRegressionTests
         // PlayEffectResult 与 ApplyPreviewView 在入口拦截隐藏/离页。
         string play = ExtractMethod(code, "private void PlayEffectResult(string path)");
         int playGuard = play.IndexOf("if (!IsPreviewOverlayActive)", StringComparison.Ordinal);
-        int modeAt = play.IndexOf("_previewViewMode = 2;", StringComparison.Ordinal);
+        int modeAt = play.IndexOf("_previewViewMode = Math.Clamp(_previewViewMode, 0, 3);", StringComparison.Ordinal);
         Assert.True(playGuard > 0 && modeAt > playGuard, "PlayEffectResult 必须在切视图/起播前判可见性");
 
         string apply = ExtractMethod(code, "private void ApplyPreviewView()");
@@ -123,12 +125,12 @@ public class PreviewLifecycleRegressionTests
         Assert.Contains("TryDeleteTempFile(clipOut, retries: 1);", oceCatch);
         Assert.Contains("throw;", oceCatch);
         Assert.Contains("TryDeleteTempFile(clipOut, retries: 1);", build.Substring(nextCatch));
-        Assert.Contains("await proc.WaitForExitAsync(ct);", build);
+        Assert.Contains("await VideoService.RunProbeAsync(psi, 60000, ct);", build);
         Assert.Contains("ct.ThrowIfCancellationRequested();", build);
 
         string start = ExtractMethod(code, "private async Task StartEffectPreviewAsync(");
         int runAt = start.IndexOf("await RunPreviewAsync(", StringComparison.Ordinal);
-        int buildAt = start.IndexOf("_effOrigClipPath = await BuildAlignedOrigPreviewClipAsync(", StringComparison.Ordinal);
+        int buildAt = start.IndexOf("producedOrig = await BuildAlignedOrigPreviewClipAsync(", StringComparison.Ordinal);
         int warmAt = start.IndexOf("WarmResultPlayer(text2);", StringComparison.Ordinal);
         Assert.True(runAt > 0 && buildAt > runAt && warmAt > buildAt, "找不到 RunPreview/对齐原片/交付播放顺序");
         string beforeBuild = start.Substring(runAt, buildAt - runAt);
@@ -277,7 +279,7 @@ public class PreviewLifecycleRegressionTests
         var code = CodeOnly(ReadVideoCode());
         var xaml = ReadVideoXaml();
 
-        Assert.Contains("private bool CanRunPreview => !_effBusy && !_effTooShort && _effRealLen >= 1.99;", code);
+        Assert.Contains("private bool CanRunPreview => !_effBusy && !_savingPreview && !_loadingPreview && HasVideoWork && !_effTooShort && _effRealLen >= 1.99;", code);
 
         string deck = ExtractMethod(code, "private void UpdatePreviewDeck()");
         Assert.Contains("EffectRunBtn.IsEnabled = CanRunPreview;", deck);

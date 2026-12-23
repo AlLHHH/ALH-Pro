@@ -13,6 +13,13 @@ namespace ALHPro.Views;
 
 public sealed partial class UpscaleView : UserControl
 {
+    internal void RefreshProVisibility()
+    {
+        ProFeatureGate.RefreshCombo(UnifiedImageModelCombo);
+        BlurRepairRow.Visibility = ProFeatureGate.EntryVisibility;
+        PreserveAlphaProRow.Visibility = ProFeatureGate.EntryVisibility;
+    }
+
     /// <summary>【2026-11-12】窗口级拖放入口:拖到图片页任意位置都算"添加图片"。</summary>
     public Task AcceptDroppedFilesAsync(string[] paths) => ToolGrid.AddImagesAsync(paths);
 
@@ -180,6 +187,8 @@ public sealed partial class UpscaleView : UserControl
         PreDenoiseCheck.Checked += (_, _) => SaveSettings();
         PreDenoiseCheck.Unchecked += (_, _) => SaveSettings();
         DenoiseLevelCombo.SelectionChanged += (_, _) => SaveSettings();
+        SelectedOnlyCheck.Checked += (_, _) => SaveSettings();
+        SelectedOnlyCheck.Unchecked += (_, _) => SaveSettings();
         RememberCheck.Checked += (_, _) => SaveSettings();
         RememberCheck.Unchecked += (_, _) => SaveSettings();
 
@@ -189,7 +198,7 @@ public sealed partial class UpscaleView : UserControl
     /// <summary>给模型下拉的每一项挂悬停提示(用户要求:每一个模型的悬停提示里**最后**加一行绿字「权重 Nx」)。
     ///
     /// 【现状修正】这个下拉此前**没有任何悬停提示**;基础文字只用该模型**已有**的字段
-    /// (<paramref name="label"/> = <c>EngineService.AnimeModels/PhotoModels</c> 里那串显示名,已含体量 MB 与快/中/慢),
+    /// (<paramref name="label"/> = <c>EngineService.AnimeModels/PhotoModels</c> 里那串显示名,已是最终显示文案(类别 · 名称（速度档）)),
     /// **不编造任何实测数字** —— 数字要么在 Label 里、要么在 <see cref="AlhPro.Core.EngineScalePolicy.NativeWeightLabel"/>
     /// 的权重结论里,两者都是既有口径。
     /// 【绿字行】与视频页同一口径:`#7BD88F` + 以「权重」开头;函数返回空串(认不出/不适用)时**不加**这一行。
@@ -224,17 +233,16 @@ public sealed partial class UpscaleView : UserControl
             {
                 // 首次使用(无设置文件):必须放行保存(_settingsLoaded=true),否则用户第一次改参数就被
                 // 下方 SaveSettings 的 !_settingsLoaded 守卫挡住 → 图片页永远记不住、文件永不创建(实测 upscale-settings.json 缺失)
-                _settingsLoaded = true;
                 return;
             }
-            var d = System.Text.Json.JsonSerializer.Deserialize<UpscaleSettings>(
-                File.ReadAllText(SettingsFile));
+            var d = AlhPro.Core.LocalJson.Read<UpscaleSettings>(SettingsFile, why => AppLogger.Warn("Upscale 设置损坏，尝试读取上次备份: " + why));
             if (d is null) return;
             // 诊断:记录设置文件读到的值与时间戳(排查"记不住格式/码率")
             AppLogger.Info($"[记忆] 图片设置加载: Fmt={d.Fmt}(0=JPG/1=PNG), ImgQualityMode={d.ImgQualityMode}, Remember={d.Remember}, 文件时间={File.GetLastWriteTime(SettingsFile):HH:mm:ss}");
             // 开关本身总是恢复;关闭时不恢复其他参数
             RememberCheck.IsChecked = d.Remember;
             if (!d.Remember) return;
+            NormalizeImageScale(d);
             if (d.Mode is >= 0 and <= 1) ModeRadios.SelectedIndex = ModeFromStored(d.Mode);
             // 模型同 ApplyImgSettings:优先按模型名定位,找不到才退回下标(两处必须同一读法)
             int lmi = FindModelIndexByName(d.W2xModelName, d.Mode == 1);
@@ -256,6 +264,7 @@ public sealed partial class UpscaleView : UserControl
             RefreshQualityCombo();
             // 输出码率档位(仅 JPG 恢复;PNG 只有"无损"一项不恢复):
             // JPG 用 ImgQualityMode(0-4);旧版滑条值兼容映射;无有效档位保持"默认(推荐)"(RefreshQualityCombo 兜底)
+            _lastJpgQuality = d.ImgQualityMode is >= 0 and <= 4 ? d.ImgQualityMode : 2;
             if (FmtCombo.SelectedIndex == 0)
             {
                 if (d.ImgQualityMode is >= 0 and <= 4) ImgQualityCombo.SelectedIndex = d.ImgQualityMode;
@@ -288,15 +297,15 @@ public sealed partial class UpscaleView : UserControl
                 ImgQualityCustomBox.Text = d.ImgQualityCustom.ToString(System.Globalization.CultureInfo.InvariantCulture);
             PreDenoiseCheck.IsChecked = d.PreDenoise;
             if (d.DenoiseLevel is >= 0 and <= 2) DenoiseLevelCombo.SelectedIndex = d.DenoiseLevel;
-            if (!string.IsNullOrWhiteSpace(d.OutDir) && Directory.Exists(d.OutDir))
+            // 移动盘离线时也显示已保存的路径，执行时再检查。
+            if (!string.IsNullOrWhiteSpace(d.OutDir))
             {
                 OutDirBox.Text = d.OutDir;
                 _customOutDir = d.OutDir;
             }
-            _settingsLoaded = true;   // 恢复完成,此后才允许保存(防构造期默认覆盖用户设置)
         }
         catch { /* 读取失败用默认值 */ }
-        _settingsLoaded = true;   // 读取失败也放行(否则首次全新安装永远无法保存)
+        finally { _settingsLoaded = true; }
     }
 
     private void SaveSettings()
@@ -305,6 +314,7 @@ public sealed partial class UpscaleView : UserControl
         // (实测日志:启动时"进入页面→保存Fmt=0→加载Fmt=0"——保存抢先于加载,把用户 PNG(1) 覆盖回 JPG(0))
         // 应用预设期间(_suppressEvents)也禁止保存:避免中途部分状态写盘,由 ApplyImgSettings 末尾统一保存
         if (!_settingsLoaded || _suppressEvents) return;
+        if (_syncingUnifiedImg || ModelCombo.SelectedIndex < 0) return;
         try
         {
             var d = new UpscaleSettings
@@ -318,6 +328,7 @@ public sealed partial class UpscaleView : UserControl
                 // 这里与 CollectSettings 共用同一个 SelectedModelName()(不许各算一份)。
                 W2xModelName = SelectedModelName(),
                 Scale = ScaleRadios.SelectedIndex,
+                ScaleOptionCount = 4,
                 Noise = -1,   // 动漫档已是 Real-CUGAN:降噪强度由模型 tag 决定,旧字段只为兼容保留
                 Tta = TtaCheck.IsChecked == true,
                 SelectedOnly = SelectedOnlyCheck.IsChecked == true,
@@ -343,12 +354,11 @@ public sealed partial class UpscaleView : UserControl
                 OutDir = _customOutDir ?? "",
             };
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
-            File.WriteAllText(SettingsFile,
-                System.Text.Json.JsonSerializer.Serialize(d));
+            AppSettings.WriteAtomic(SettingsFile, System.Text.Json.JsonSerializer.Serialize(d), flushToDisk: false);
             // 诊断:记录每次保存(排查"改格式/码率后记不住")
             AppLogger.Info($"[记忆] 图片设置保存: Fmt={d.Fmt}, ImgQualityMode={d.ImgQualityMode}, QualityCombo.Sel={ImgQualityCombo.SelectedIndex}, _lastJpgQuality={_lastJpgQuality}, 时间={DateTime.Now:HH:mm:ss}");
         }
-        catch { /* 保存失败忽略 */ }
+        catch (Exception ex) { AppLogger.Warn("UpscaleView 保存上次参数失败: " + ex.Message); }
     }
 
     /// <summary>当前模式选中模型的【引擎侧名】(models-cunet / realesrgan-x4plus …)。
@@ -389,12 +399,9 @@ public sealed partial class UpscaleView : UserControl
         W2xModel = ModelCombo.SelectedIndex,
         W2xModelName = SelectedModelName(),
         Scale = ScaleRadios.SelectedIndex,
+        ScaleOptionCount = 4,
         Noise = -1,
         Tta = TtaCheck.IsChecked == true,
-        // 【F3 · 2026-09-25 t47 审计】「只处理选中的图片」也要进预设快照:它此前只在 SaveSettings(设置文件)
-        // 里存、在 LoadSettings 里恢复 —— 而 ApplyImgSettings 一条都不读 ⇒ "存了却没生效"(与视频页那个
-        // 漏项方向相反、同一类问题)。写侧在这里补齐,读侧见 ApplyImgSettings 里那行。
-        SelectedOnly = SelectedOnlyCheck.IsChecked == true,
         Fmt = FmtCombo.SelectedIndex,
         Detail = (int)DetailSlider.Value,
         Sharpen = (int)SharpenSlider.Value,
@@ -426,7 +433,7 @@ public sealed partial class UpscaleView : UserControl
         /// 只在 OfficialRev &lt; 当前基线 时才覆盖一次,之后用户自己的改动会被尊重,直到下次基线提升。
         /// 约定:Rev = 0 表示"早期版本写入的老预设"(那时还没有 OfficialRev 字段)。</summary>
         public int OfficialRev { get; set; }
-        public UpscaleSettings Params { get; set; } = new();
+        public UpscaleSettings Params { get; set; } = null!;
     }
 
     /// <summary>图片预设文件(file=img-presets.json);导出/导入用 .alhimg 后缀(与视频页 .alhpreset 区分)。</summary>
@@ -436,7 +443,7 @@ public sealed partial class UpscaleView : UserControl
 
     /// <summary>图片预设文件"存在但读不出来"时的只读保护(与视频页同一套,理由见 VideoView.ProtectCorruptPresetFile):
     /// 原来解析失败就返回空列表,紧接着内置预设检查会把内置写回去 → 用户自建预设被无声覆盖掉。
-    /// 现在:备份成 .bak + 本次运行拒绝写该文件。</summary>
+    /// 现在:损坏副本单独保存为 .corrupt，保留上一次有效的 .bak，本次运行只读。</summary>
     private static bool _imgPresetFileUnreadable;
 
     private static void ProtectCorruptImgPresetFile(string why)
@@ -445,11 +452,20 @@ public sealed partial class UpscaleView : UserControl
         _imgPresetFileUnreadable = true;
         try
         {
-            var bak = ImgPresetFile + ".bak";
-            File.Copy(ImgPresetFile, bak, true);
+            var bak = ImgPresetFile + ".corrupt";
+            File.Copy(ImgPresetFile, bak, overwrite: false);
             AppLogger.Warn($"⚠ 图片预设文件读不出来({why})——已备份为 {Path.GetFileName(bak)},本次运行不再写入该文件(避免覆盖你原有预设)");
         }
         catch (Exception ex) { AppLogger.Warn($"⚠ 图片预设文件读不出来({why}),且备份失败:{ex.Message.Split('\n')[0]}"); }
+    }
+
+    private static string UniquePresetName(string? name, List<UpscalePreset> list)
+        => AlhPro.Core.PresetPolicy.UniqueName(name, list.Select(p => p.Name).Concat(BuiltinImgPresets().Select(p => p.Name)));
+
+    private static void NormalizeImageScale(UpscaleSettings d)
+    {
+        d.Scale = AlhPro.Core.PresetPolicy.ImageScale(d.Scale, d.ScaleOptionCount);
+        d.ScaleOptionCount = 4;
     }
 
     private static List<UpscalePreset> LoadImgPresets()
@@ -457,29 +473,69 @@ public sealed partial class UpscaleView : UserControl
         try
         {
             if (!File.Exists(ImgPresetFile)) return new();
-            var text = File.ReadAllText(ImgPresetFile);
-            if (string.IsNullOrWhiteSpace(text)) return new();   // 空文件=没有预设(不是损坏)
-            var list = System.Text.Json.JsonSerializer.Deserialize<List<UpscalePreset>>(text);
-            if (list == null) { ProtectCorruptImgPresetFile("内容为 null"); return new(); }
-            return list;
+            var list = AlhPro.Core.LocalJson.Read<List<UpscalePreset>>(ImgPresetFile, ProtectCorruptImgPresetFile);
+            if (list.Any(p => p?.Params == null)) ProtectCorruptImgPresetFile("预设参数缺失");
+            list.RemoveAll(p => p?.Params == null);
+            bool changed = false;
+            var reserved = BuiltinImgPresets().Select(p => p.Name).ToArray();
+            var taken = new HashSet<string>(reserved, StringComparer.OrdinalIgnoreCase);
+            var restored = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var p in list)
+            {
+                if (p.IsOfficial && reserved.Contains(p.Name) && restored.Add(p.Name)) continue;
+                string name = AlhPro.Core.PresetPolicy.UniqueName(p.Name, taken);
+                if (p.IsOfficial || name != p.Name) changed = true;
+                p.Name = name;
+                p.IsOfficial = false;
+                p.OfficialRev = 0;
+                taken.Add(name);
+            }
+            foreach (var p in list)
+            {
+                if (p.Params.ScaleOptionCount != 4) changed = true;
+                NormalizeImageScale(p.Params);
+            }
+            if (changed) SaveImgPresets(list);
+            return _imgPresetFileUnreadable ? WithOfficialPresets(list) : list;
         }
-        catch (Exception ex) { ProtectCorruptImgPresetFile(ex.Message.Split('\n')[0]); return new(); }
+        catch (Exception ex) { ProtectCorruptImgPresetFile(ex.Message.Split('\n')[0]); return WithOfficialPresets(new()); }
     }
 
-    private static void SaveImgPresets(List<UpscalePreset> list)
+    // 文件处于只读保护时也能使用内置预设，不将默认值写回受损文件。
+    private static List<UpscalePreset> WithOfficialPresets(List<UpscalePreset> list)
+    {
+        foreach (var (name, rev, make) in BuiltinImgPresets())
+        {
+            var item = list.FirstOrDefault(p => p.IsOfficial && p.Name == name);
+            if (item == null)
+            {
+                item = new UpscalePreset { Name = name, IsOfficial = true };
+                list.Insert(0, item);
+            }
+            if (item.Params == null || item.OfficialRev < rev)
+            {
+                item.OfficialRev = rev;
+                item.Params = make();
+            }
+        }
+        return list;
+    }
+
+    private static bool SaveImgPresets(List<UpscalePreset> list)
     {
         try
         {
             if (_imgPresetFileUnreadable)
             {
                 AppLogger.Warn("图片预设文件本次运行处于只读保护(先前读不出来),已跳过这次写入");
-                return;
+                return false;
             }
-            if (list.Count == 0) { if (File.Exists(ImgPresetFile)) File.Delete(ImgPresetFile); return; }
+            if (list.Count == 0) { if (File.Exists(ImgPresetFile)) File.Delete(ImgPresetFile); return true; }
             Directory.CreateDirectory(Path.GetDirectoryName(ImgPresetFile)!);
-            File.WriteAllText(ImgPresetFile, System.Text.Json.JsonSerializer.Serialize(list));
+            AppSettings.WriteAtomic(ImgPresetFile, AlhPro.Core.PresetPolicy.Serialize(list));
+            return true;
         }
-        catch { }
+        catch (Exception ex) { AppLogger.Warn("保存图片预设失败: " + ex.Message); return false; }
     }
 
     /// <summary>官方内置图片预设定义(名字 + 参数基线版本 Rev + 一套默认参数)。
@@ -506,7 +562,7 @@ public sealed partial class UpscaleView : UserControl
     {
         ( "通用变清晰", 4, new Func<UpscaleSettings>(() => new UpscaleSettings
         {
-            Remember = true, Mode = 0, W2xModel = 0, W2xModelName = "models-se:-1", Scale = 1, Noise = -1, Tta = false, SelectedOnly = false,
+            Remember = true, Mode = 0, W2xModel = 0, W2xModelName = "models-se:-1", ScaleOptionCount = 4, Scale = 1, Noise = -1, Tta = false, SelectedOnly = false,
             Fmt = 0, Detail = 0, Sharpen = 0, Clarity = 0, Deblur = 0, Usm = 20, Edge = 0, DetailEnhance = 50,
             Denoise = 50, Aa = 30, Dehaze = 0, ImgQualityMode = 2, ImgQualityCustom = 92, ImgQuality = 92,
             PreDenoise = true, DenoiseLevel = 0, OutDir = "",
@@ -517,7 +573,7 @@ public sealed partial class UpscaleView : UserControl
         // 老用户永远停在 3x + 92,而列表里明明写着官方预设。
         ( "清晰MAX", 4, new Func<UpscaleSettings>(() => new UpscaleSettings
         {
-            Remember = true, Mode = 1, W2xModel = 2, W2xModelName = "realesrgan-x4plus", Scale = 3, Noise = 3, Tta = false, SelectedOnly = false,
+            Remember = true, Mode = 1, W2xModel = 2, W2xModelName = "realesrgan-x4plus", ScaleOptionCount = 4, Scale = 3, Noise = 3, Tta = false, SelectedOnly = false,
             Fmt = 0, Detail = 0, Sharpen = 0, Clarity = 0, Deblur = 0, Usm = 30, Edge = 0, DetailEnhance = 60,
             Denoise = 50, Aa = 50, Dehaze = 0, ImgQualityMode = 3, ImgQualityCustom = 92, ImgQuality = 98,
             PreDenoise = true, DenoiseLevel = 2, OutDir = "",
@@ -527,7 +583,7 @@ public sealed partial class UpscaleView : UserControl
     /// <summary>确保每个官方内置图片预设存在,并把【参数基线过旧】的官方预设更新到新基线。
     /// 规则(与视频页 EnsureBuiltinPresets 完全一致,同一套 Rev 机制):
     ///   · 缺失 → 用官方默认创建(标记官方 + 记下当前 Rev)。
-    ///   · 同名但本来不是官方 → 只标记为官方,【不动参数】(用户自己攒的同名预设保留原样)。
+    ///   · 自建同名仅改名，不纳入官方升级。
     ///   · 同名、是官方、且 OfficialRev &lt; 当前 Rev → 用新基线【覆盖参数】并记下新 Rev(只覆盖这一次)。
     ///     这条是刻意为之:老用户手里的官方预设必须被更新,否则永远带着旧语义的档位。
     ///   · 用户自建的其它预设(名字不同)一律不碰、不删、不改参数。
@@ -546,7 +602,7 @@ public sealed partial class UpscaleView : UserControl
             int updated = 0;
             foreach (var (name, rev, make) in BuiltinImgPresets())
             {
-                var existing = list.FirstOrDefault(x => x.Name == name);
+                var existing = list.FirstOrDefault(x => x.IsOfficial && x.Name == name);
                 if (existing == null)
                 {
                     // 缺失 → 用官方默认创建,标记官方 + 记下当前基线,排在已有预设之前(官方靠前)
@@ -560,20 +616,6 @@ public sealed partial class UpscaleView : UserControl
                     });
                     changed = true;
                     AppLogger.Info($"[内置预设] 已创建官方图片预设「{name}」(基线 Rev {rev})");
-                    continue;
-                }
-                // 同名但本来不是官方 → 只标记为官方,不动参数(用户自己攒的同名预设保留原样)
-                // 【必须 continue】原实现只置 IsOfficial 就往下走,而紧接着的 `OfficialRev < rev` 对用户自建
-                // 预设必然成立(其 OfficialRev = 0)→ **用户攒的参数被官方基线整份覆盖**,还先被写进了官方模型名;
-                // 日志却宣称"你自建的预设未动"。2026-09-12 自检发现(与视频页同一个 问题)。
-                // 现在:标记为官方 + 把 Rev 补到当前值(表示已按当前基线结算过),然后 continue,参数一个都不动。
-                if (!existing.IsOfficial)
-                {
-                    existing.IsOfficial = true;
-                    existing.OfficialRev = rev;
-                    changed = true;
-                    AppLogger.Info($"[内置预设] 「{name}」是官方图片预设名,但这条是你自建的:已标记为官方," +
-                        "参数保持你自己那套(不覆盖、不重置)");
                     continue;
                 }
                 // 【只补字段、不提 Rev】老文件里没有"模型名"这个字段(W2xModelName 是后加的)。
@@ -598,8 +640,8 @@ public sealed partial class UpscaleView : UserControl
             }
             if (changed)
             {
-                SaveImgPresets(list);
-                AppLogger.Info($"[内置预设] 官方图片预设检查完成(缺失已补 / 同名已标记官方 / 基线过旧已更新 {updated} 项;用户自建预设未动)");
+                if (!SaveImgPresets(list)) return;
+                AppLogger.Info($"[内置预设] 官方图片预设检查完成(缺失已补 / 重名已分开 / 基线过旧已更新 {updated} 项;用户自建预设未动)");
             }
         }
         catch { }
@@ -608,6 +650,7 @@ public sealed partial class UpscaleView : UserControl
     /// <summary>把一套图片参数快照套回当前页面(抑制事件回调写盘)。</summary>
     private void ApplyImgSettings(UpscaleSettings d)
     {
+        if (d == null) return;
         _suppressEvents = true;
         try
         {
@@ -618,14 +661,14 @@ public sealed partial class UpscaleView : UserControl
             if (mi < 0) mi = d.W2xModel;
             // 旧预设的模型序号可能无效或指向专业版占位，统一回到当前模式的第一项。
             ModelCombo.SelectedIndex = IsFreeModelIndex(mi) ? mi : 0;
-            // 【F3 的另一半】「只处理选中的图片」:预设里存了(CollectSettings),这里必须恢复,否则
-            // "套完预设那个勾停在上一次的状态" —— 与视频页那条漏项同一类(存了却没生效)。
-            SelectedOnlyCheck.IsChecked = d.SelectedOnly;
             // 与 LoadSettings 同一读法:同一字段只允许一套语义。两处不一致会让同一个预设/设置值
             // 在"应用预设"与"重启恢复"下得到不同倍率(用户看到"预设每次套出来都不一样")
             if (d.Scale is >= 0 and <= 4) ScaleRadios.SelectedIndex = Math.Clamp(d.Scale, 0, 3);
                 TtaCheck.IsChecked = d.Tta;
             if (d.Fmt is >= 0 and <= 1) FmtCombo.SelectedIndex = d.Fmt;
+            _lastJpgQuality = d.ImgQualityMode is >= 0 and <= 4 ? d.ImgQualityMode : 2;
+            ImgQualityCustomBox.Text = (d.ImgQualityCustom is >= 1 and <= 100 ? d.ImgQualityCustom : 92)
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
             RefreshQualityCombo();
             if (FmtCombo.SelectedIndex == 0)
             {
@@ -692,8 +735,13 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         var (shownSave, saveResult) = await ALHPro.SafeDialog.TryShowAsync(dlg, "保存为预设");
         if (!shownSave || saveResult != ContentDialogResult.Primary) return;
         string name = string.IsNullOrWhiteSpace(box.Text) ? defaultName : box.Text.Trim();
+        name = UniquePresetName(name, list);
         list.Add(new UpscalePreset { Name = name, SavedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), Params = CollectSettings() });
-        SaveImgPresets(list);
+        if (!SaveImgPresets(list))
+        {
+            await ShowPresetHintAsync("预设未保存。请检查预设文件是否损坏、磁盘空间和写入权限。");
+            return;
+        }
         await ShowPresetHintAsync($"已保存预设「{name}」。点「使用预设」可查看、应用、删除。");
     }
 
@@ -744,6 +792,15 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
 
         var inner = new StackPanel { Spacing = 12 };
         inner.Children.Add(topBar); inner.Children.Add(listView); inner.Children.Add(bottomBar);
+        var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        inner.Children.Add(feedback);
+        void Notify(string message)
+        {
+            feedback.Text = message;
+            feedback.Visibility = Visibility.Visible;
+        }
+        if (_imgPresetFileUnreadable) Notify("预设文件异常，当前为只读模式。可先导出可用预设，原文件已保留。");
+        var displayed = new List<UpscalePreset>();
         ContentDialog dlg = new() { Title = "图片预设", Content = inner, CloseButtonText = "", XamlRoot = this.XamlRoot };
 
         // 【与视频页预设一致】每行套一层 item 内边距,非末行加分隔线 —— 视觉与视频页预设列表统一
@@ -765,6 +822,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 case 1: cur = cur.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList(); break;
                 case 2: cur = cur.OrderByDescending(x => x.SavedAt, StringComparer.OrdinalIgnoreCase).ToList(); break;
             }
+            displayed = cur;
             listView.Items.Clear();
             for (int i = 0; i < cur.Count; i++)
             {
@@ -794,15 +852,22 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                     rowEx.Children.Add(name); Grid.SetColumn(name, 0); rowEx.Children.Add(cb); Grid.SetColumn(cb, 1); AddRow(rowEx, i, cur.Count);
                     continue;
                 }
+                if (cur[i].IsOfficial)
+                {
+                    var officialRow = new Grid();
+                    officialRow.Children.Add(name);
+                    AddRow(officialRow, i, cur.Count);
+                    continue;
+                }
                 var delBtn = new Button { Content = "\uE74D", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe MDL2 Assets"), FontSize = 13, Background = null, BorderThickness = new Microsoft.UI.Xaml.Thickness(0), Padding = new Microsoft.UI.Xaml.Thickness(6, 2, 6, 2), VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center, MinWidth = 0, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 229, 72, 77)) };
                 ToolTipService.SetToolTip(delBtn, "删除该预设");
-                if (pendingDel == presetName)
+                if (!cur[i].IsOfficial && pendingDel == presetName)
                 {
                     name.Text = "确定要删除此预设吗?"; name.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 229, 72, 77));
                     var span = new StackPanel { Orientation = Microsoft.UI.Xaml.Controls.Orientation.Horizontal, Spacing = 6, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center };
                     var ok = new Button { Content = "✓", FontSize = 14, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 168, 0)), MinWidth = 0, Padding = new Microsoft.UI.Xaml.Thickness(6, 2, 6, 2), Background = null, BorderThickness = new Microsoft.UI.Xaml.Thickness(0) };
                     var cancel = new Button { Content = "✕", FontSize = 14, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 229, 72, 77)), MinWidth = 0, Padding = new Microsoft.UI.Xaml.Thickness(6, 2, 6, 2), Background = null, BorderThickness = new Microsoft.UI.Xaml.Thickness(0) };
-                    ok.Click += (_, _) => { var latest = LoadImgPresets(); var hit = latest.FirstOrDefault(x => x.Name == presetName); if (hit != null) { latest.Remove(hit); SaveImgPresets(latest); } pendingDel = null; if (latest.Count == 0) { try { dlg.Hide(); } catch { } return; } RebuildList(); };
+                    ok.Click += (_, _) => { var latest = LoadImgPresets(); var hit = latest.FirstOrDefault(x => !x.IsOfficial && x.Name == presetName); if (hit == null || !latest.Remove(hit) || !SaveImgPresets(latest)) { Notify("删除失败，请重新打开预设列表并检查写入权限。"); return; } pendingDel = null; if (latest.Count == 0) { try { dlg.Hide(); } catch { } return; } RebuildList(); };
                     cancel.Click += (_, _) => { pendingDel = null; RebuildList(); };
                     span.Children.Add(ok); span.Children.Add(cancel);
                     var rowG = new Grid(); rowG.ColumnDefinitions.Add(new ColumnDefinition { Width = new Microsoft.UI.Xaml.GridLength(1, Microsoft.UI.Xaml.GridUnitType.Star) }); rowG.ColumnDefinitions.Add(new ColumnDefinition { Width = Microsoft.UI.Xaml.GridLength.Auto });
@@ -828,7 +893,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
             WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
             var file = await picker.PickSaveFileAsync();
             if (file == null) return;
-            try { await System.IO.File.WriteAllTextAsync(file.Path, System.Text.Json.JsonSerializer.Serialize(toExport)); AppLogger.UserAction($"图片:导出 {toExport.Count} 个预设到 {file.Path}"); }
+            try { await System.IO.File.WriteAllTextAsync(file.Path, AlhPro.Core.PresetPolicy.Serialize(toExport)); AppLogger.UserAction($"图片:导出 {toExport.Count} 个预设到 {file.Path}"); }
             catch (Exception ex) { AppLogger.Warn("导出图片预设失败:" + ex.Message); }
         }
 
@@ -838,15 +903,18 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
             if (exportMode)
             {
                 var selected = exportChecks.Where(x => x.cb.IsChecked == true).Select(x => x.p).ToList();
-                if (selected.Count == 0) { await ShowPresetHintAsync("还没勾选任何预设。先勾选要导出的预设,再点「确定导出」。"); return; }
+                if (selected.Count == 0) { Notify("请先勾选要导出的预设。"); return; }
                 await ExportPresetsAsync(selected);
                 exportMode = false; pendingDel = null; SetBottomMode(); RebuildList();
                 return;
             }
             int s = listView.SelectedIndex; if (s < 0) return;
-            var cur = LoadImgPresets(); var byName = sortCombo.SelectedIndex == 1 ? cur.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList()
-                : sortCombo.SelectedIndex == 2 ? cur.OrderByDescending(x => x.SavedAt, StringComparer.OrdinalIgnoreCase).ToList() : cur;
-            if (s < byName.Count) { ApplyImgSettings(byName[s].Params); SaveSettings(); }
+            if (s < displayed.Count)
+            {
+                var preset = displayed[s];
+                try { ApplyImgSettings(preset.Params); SaveSettings(); }
+                catch (Exception ex) { AppLogger.Error("应用图片预设失败", ex); Notify("预设参数无效"); return; }
+            }
             try { dlg.Hide(); } catch { }
         };
         // 「关闭」(左灰):普通态=直接关窗;导出态=取消导出,退回普通态
@@ -862,42 +930,40 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         };
         importBtn.Click += async (_, _) =>
         {
-            var picker = new FileOpenPicker();
-            picker.FileTypeFilter.Add(".json"); picker.FileTypeFilter.Add(ImgPresetExt);
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-            var file = await picker.PickSingleFileAsync();
-            if (file == null) return;
-            // 【格式校验】图片预设必须是 .alhimg(或内容含图片专属字段)。若用户误选了视频预设(.alhpreset),
-            // 公开字段(如 Scale)会错读成图片参数且不提示——必须显式校验并明确提示,绝不静默混入。
-            if (!file.FileType.Equals(ImgPresetExt, StringComparison.OrdinalIgnoreCase))
-            {
-                await ShowPresetHintAsync("文件不是图片预设格式。请导入「ALH Pro 图片预设」(.alhimg)文件;视频预设(.alhpreset)请在视频页导入。");
-                return;
-            }
             try
             {
-                var json = await System.IO.File.ReadAllTextAsync(file.Path);
-                // 再校验内容确实含图片专属字段(W2xModel/PreDenoise 等),防"后缀对但内容是视频预设"的伪装
-                bool isImage = json.Contains("\"W2xModel\"", StringComparison.Ordinal)
-                    || json.Contains("\"PreDenoise\"", StringComparison.Ordinal);
-                if (!isImage)
+                var picker = new FileOpenPicker();
+                picker.FileTypeFilter.Add(ImgPresetExt);
+                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+                var file = await picker.PickSingleFileAsync();
+                if (file == null) return;
+                if (!file.FileType.Equals(ImgPresetExt, StringComparison.OrdinalIgnoreCase))
                 {
-                    await ShowPresetHintAsync("文件内容不是图片预设(可能是视频预设或已损坏)。请导入图片预设(.alhimg)文件。");
+                    Notify("请导入图片预设文件（.alhimg）。");
                     return;
                 }
-                var imported = System.Text.Json.JsonSerializer.Deserialize<List<UpscalePreset>>(json) ?? new();
+                var json = await System.IO.File.ReadAllTextAsync(file.Path);
+                var imported = AlhPro.Core.PresetPolicy.ReadEntries<UpscalePreset>(json, image: true);
                 var existing = LoadImgPresets(); int added = 0;
                 foreach (var p in imported)
                 {
                     if (existing.Count >= MaxImgPresets) break;
-                    var nm = p.Name; int k = 1;
-                    while (existing.Any(x => x.Name == nm)) nm = $"{p.Name} ({++k})";
-                    p.Name = nm; existing.Add(p); added++;
+                    if (p?.Params == null) continue;
+                    NormalizeImageScale(p.Params);
+                    p.Name = UniquePresetName(p.Name, existing);
+                    p.IsOfficial = false;
+                    p.OfficialRev = 0;
+                    existing.Add(p);
+                    added++;
                 }
-                SaveImgPresets(existing); RebuildList(); await ShowPresetHintAsync($"已导入 {added} 个图片预设。");
+                if (added == 0) { Notify("没有可导入的预设，或已达到预设数量上限。"); return; }
+                if (!SaveImgPresets(existing)) { Notify("导入未保存，请检查预设文件和写入权限。"); return; }
+                pendingDel = null;
+                RebuildList();
+                Notify($"已导入 {added} 个图片预设。" + (added < imported.Count ? "已达预设上限，其余未导入。" : ""));
             }
-            catch (Exception ex) { AppLogger.Warn("导入图片预设失败(格式不对):" + ex.Message); }
+            catch (Exception ex) { AppLogger.Warn("导入图片预设失败: " + ex.Message); Notify("导入失败，请确认文件是有效的图片预设。"); }
         };
         // 【2026-10-16】预设窗口本身也是一个 ContentDialog ⇒ 必须走闸门,否则内部按钮再弹提示就是 0x80000019。
         await ALHPro.SafeDialog.ShowAsync(dlg, "图片预设");
@@ -924,7 +990,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         bool photo = d.Mode == 1;
         var sb = new System.Text.StringBuilder();
         sb.AppendLine(p.IsOfficial ? $"「{p.Name}」[官方]" : $"「{p.Name}」({p.SavedAt})");
-        sb.AppendLine("模式: " + (photo ? "Real-ESRGAN(照片)" : "waifu2x(动漫)"));
+        sb.AppendLine("模式: " + (photo ? "Real-ESRGAN(照片)" : "Real-CUGAN(动漫)"));
         sb.AppendLine("模型: " + ModelLabelOf(d, photo));
         sb.AppendLine("倍率: " + (d.Scale switch
         {
@@ -934,12 +1000,12 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
             3 => "4x",
             _ => $"倍率索引 {d.Scale}",
         }));
-        sb.AppendLine(photo
-            ? "降噪级别: 不适用(Real-ESRGAN 不支持;本预设用「预处理降噪」代替)"
-            : "降噪级别: " + (d.Noise switch { 0 => "不降噪", 1 => "弱", 2 => "中", 3 => "强", _ => "?" }));
-        sb.AppendLine("预处理降噪: " + (d.PreDenoise
-            ? "开 · " + (d.DenoiseLevel switch { 0 => "弱", 1 => "中", 2 => "强", _ => "?" })
-            : "关"));
+        if (photo)
+            sb.AppendLine("预处理降噪: " + (d.PreDenoise
+                ? "开 · " + (d.DenoiseLevel switch { 1 => "中", 2 => "强", _ => "弱" })
+                : "关"));
+        else
+            sb.AppendLine("降噪由所选 Real-CUGAN 模型决定");
         sb.AppendLine("高级增强(TTA): " + (d.Tta ? "开(耗时约 2~3 倍)" : "关"));
         sb.AppendLine("增强: " + $"去雾{d.Dehaze} 减少杂色{d.Denoise} 锐化{d.Sharpen} 清晰{d.Clarity} 钝化蒙版{d.Usm} " +
             $"保留细节{d.Detail} 细节增强{d.DetailEnhance} 去模糊{d.Deblur} 边缘增强{d.Edge} 边缘抗锯齿{d.Aa}");
@@ -989,6 +1055,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         /// 读取侧一律优先按名定位,名字找不到(老文件没有这个字段)才退回上面的下标 —— 向后兼容。</summary>
         public string W2xModelName { get; set; } = "";
         public int Scale { get; set; } = 1;
+        public int ScaleOptionCount { get; set; }
         public int Noise { get; set; } = 0;
         public bool Tta { get; set; } = false;
         public bool SelectedOnly { get; set; } = false;
@@ -1063,10 +1130,10 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 || (int)DenoiseSlider.Value > 0 || (int)AaSlider.Value > 0 || (int)DehazeSlider.Value > 0
                 || (int)EdgeSlider.Value > 0;
             if (enh) slow.Add("细节增强");
-            if (PreDenoiseCheck.IsChecked == true) slow.Add("预处理降噪");
+            if (!IsCuganMode && PreDenoiseCheck.IsChecked == true) slow.Add("预处理降噪");
             if (slow.Count > 0 && ToolGrid.Items.Count > 0 && !_running)
             {
-                SpeedHint.Text = $"⚠ 已启用 {string.Join("、", slow)} 处理时间会增加";
+                SpeedHint.Text = $"{string.Join("、", slow)} 会增加处理时间。";
                 SpeedHint.Visibility = Visibility.Visible;
             }
             else SpeedHint.Visibility = Visibility.Collapsed;
@@ -1077,7 +1144,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         {
             if (!IsCuganMode && EngineService.ShouldUseOnnxEsrgan())
             {
-                SpeedHint.Text = "✅ 已按此显卡自动选用稳定引擎处理(无需其他设置)";
+                SpeedHint.Text = "已根据显卡自动选择处理引擎。";
                 SpeedHint.Visibility = Visibility.Visible;
             }
         }
@@ -1286,20 +1353,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     private void Log(string msg)
     {
         AppLogger.Info(msg);   // 同步写诊断日志文件
-        var line = $"[{DateTime.Now:HH:mm:ss}] {msg}";
-        // 【包起来】同抠图/视频页:文本刷新 + ChangeView 会抛 COMException/LayoutCycleException,
-        // 日志文件已落盘,界面刷不动不能把任务带崩。
-        try
-        {
-            var text = TaskLogText.Text;
-            TaskLogText.Text = text == "日志:等待任务..." ? line : text + "\n" + line;
-            // 自动清理:超过 200 行,删除最旧的一半
-            var lines = TaskLogText.Text.Split('\n');
-            if (lines.Length > 200)
-                TaskLogText.Text = string.Join("\n", lines.Skip(80)) + "\n";
-            TaskLogScroll.ChangeView(null, TaskLogScroll.ScrollableHeight, null, true);
-        }
-        catch (Exception ex) { VideoView.NoteUiRefreshFailure("图片日志追加/自动滚动", ex); }
+        TaskLogDisplay.Append(TaskLogScroll, TaskLogText, msg);
     }
 
     // ---------- 单击仅选中,不弹预览;双击打开大图预览 ----------
@@ -1535,6 +1589,20 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         ModelTooltipMirror.Apply(UnifiedImageModelCombo);
     }
 
+    private async void PreserveAlphaProOverlay_PointerPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        try
+        {
+            AppLogger.UserAction("图片:点击「保留透明底(专业版)」");
+            await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, "图片超分保留透明底", "开启后可在超分时自动保护透明通道与边缘色扩散防黑边，并锁定无损 PNG 导出。");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("图片保留透明底专业版引导失败: " + ex.Message);
+        }
+    }
+
     // ---------- 选择 ----------
     public void PickImage() => PickBtn_Click(this, new RoutedEventArgs());
     public void Run() => RunBtn_Click(this, new RoutedEventArgs());
@@ -1685,11 +1753,34 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         dst.Save(destPngPath, System.Drawing.Imaging.ImageFormat.Png);
     }
 
+    /// <summary>Real-CUGAN 入口前置校验:按当前选中的档位与倍率核对程序/配套权重。
+    /// 动漫模式实际走 Real-CUGAN,不因缺少无关的 waifu2x 拦截;也不会因为其它档位可用就放行当前选中的档位。
+    /// 返回 true = 已提示并应中止本次入口。</summary>
+    private async Task<bool> ShowSelectedRealCuganMissingAsync()
+    {
+        string tag = AlhPro.Core.RealCugan.Tags[
+            Math.Clamp(ModelCombo.SelectedIndex, 0, AlhPro.Core.RealCugan.Tags.Length - 1)].Tag;
+        int targetScale = EngineScaleOf(ScaleRadios.SelectedIndex);
+        var check = DeviceUpscaleAvailability.CheckRealCuganSelection(tag, targetScale);
+        if (check.Status == AlhPro.Core.RealCuganSelectionStatus.Ready) return false;
+        if (check.Status == AlhPro.Core.RealCuganSelectionStatus.EngineMissing)
+        {
+            await ShowErrorAsync("未找到 Real-CUGAN 引擎(engines\\realcugan 缺失) — 请重新安装或恢复完整引擎包");
+            return true;
+        }
+        int scale = check.EngineScale > 0 ? check.EngineScale : targetScale;
+        await ShowErrorAsync(
+            $"所选「{AlhPro.Core.RealCugan.Label(tag)}」缺少 {scale}x 配套权重" +
+            $"(engines\\realcugan\\{AlhPro.Core.RealCugan.ModelDir(tag)}) — 请重新安装或恢复完整引擎包");
+        return true;
+    }
+
     // 区域放大:只对框选区域做 AI 放大,产出新图加入列表
     private async void RegionUpscaleAsync(ImageItem item, int x, int y, int w, int h)
     {
         if (_running) return;
         var isCugan = IsCuganMode;
+        if (isCugan && await ShowSelectedRealCuganMissingAsync()) return;
         string engine, model;
         if (isCugan)
         {
@@ -1709,7 +1800,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         var gpuId = CurrentGpuId;
         var srcDir = Path.GetDirectoryName(item.OriginalPath.Length > 0 ? item.OriginalPath : item.Path)!;
         var baseDir = _customOutDir ?? srcDir;
-        var outPath = UniquePath(baseDir,
+        var outPath = Path.Combine(baseDir,
             Path.GetFileNameWithoutExtension(item.Name) + $"_选区放大{scale}x_{ModelShort(engine)}.png");
         _running = true;
         _paused = false;
@@ -1722,6 +1813,8 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         string? tmpExif = null;
         try
         {
+            Directory.CreateDirectory(baseDir);
+            using var pending = new PendingImageOutput(baseDir);
             Log($"→ 区域放大 {w}×{h} @({x},{y}) 倍数 {scale}x 引擎 {engine}/{model}");
             // 降温休息(每小时/温度墙):全软件覆盖,选区放大同样生效
             await SafeRender.RestIfDueAsync(0, null, CancellationToken.None);
@@ -1735,15 +1828,15 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 tmpExif = regionSrc;
                 Log("  检测到 EXIF 旋转,已先旋转为标准方向再裁剪选区");
             }
-            await EngineService.UpscaleRegionAsync(regionSrc, outPath,
+            await EngineService.UpscaleRegionAsync(regionSrc, pending.TempPath,
                 x, y, w, h, engine, model, scale, noise, gpuId, tta);
+            outPath = await pending.PublishAsync(outPath);
             await ToolGrid.AddImagesAsync(new[] { outPath });
             StatusChanged?.Invoke($"选区放大完成 → {Path.GetFileName(outPath)}");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
             await ShowErrorAsync("选区放大失败: " + ex.Message);
         }
         finally
@@ -1781,13 +1874,15 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
             return;
         }
         if (items.Length == 0 || _running) return;
-        // 引擎前置校验:所选算法缺引擎立即提示(不让它失败后才知道)
-        var needEngine = IsCuganMode
-            ? (EngineService.FindWaifu2x() is null ? "waifu2x 引擎" : null)
-            : (EngineService.FindRealESRGAN() is null ? "Real-ESRGAN 引擎" : null);
-        if (needEngine != null)
+        // 引擎前置校验:按当前算法与选中模型核对必需组件(不让它失败后才知道)。
+        // 动漫模式实际走 Real-CUGAN:缺 waifu2x 不能拦它;缺 Real-CUGAN 程序或该档该倍率的配套权重才拦。
+        if (IsCuganMode)
         {
-            await ShowErrorAsync($"未找到{needEngine}(engines 目录缺失) — 请确认软件引擎包完整(程序目录 engines\\ 下应有 waifu2x / realesrgan 等文件夹),或重新安装/恢复引擎");
+            if (await ShowSelectedRealCuganMissingAsync()) return;
+        }
+        else if (EngineService.FindRealESRGAN() is null)
+        {
+            await ShowErrorAsync("未找到Real-ESRGAN 引擎(engines 目录缺失) — 请确认软件引擎包完整(程序目录 engines\\ 下应有 realesrgan 等文件夹),或重新安装/恢复引擎");
             return;
         }
         // 自定义码率:选了该项但没填/填了非法值 → 提示并拦截(避免按"默认"悄悄处理)
@@ -2060,7 +2155,7 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                         else
                         {
                             if (engine == "realesrgan" && !esrganNcnnOk)
-                                Log("⚠ 自检:当前显卡与老引擎不兼容且未找到稳定版,回退旧引擎(可能失败,建议改用 waifu2x)");
+                                Log("⚠ 自检:老引擎不兼容且无稳定版,回退旧引擎(可能失败,请更新驱动)");
                                 // 【把原因说清】探测带回的失败形态直接进日志 + 黄字提示:
                                 // "初始化即崩"在 50 系上就是 NVIDIA 的驱动问题,不能让它看起来像我们的问题。
                                 if (!string.IsNullOrEmpty(EngineService.LastProbeUserMessage))
@@ -2083,6 +2178,9 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                     }
                     catch (OperationCanceledException)
                     {
+                        // 取消同样不留本次临时输出/转码输入(最终成品路径只在成功改名后出现)
+                        try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+                        try { if (converted != null && File.Exists(converted)) File.Delete(converted); } catch { }
                         throw;
                     }
                     catch (Exception ex)
@@ -2154,16 +2252,54 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                         await Task.Run(() => EngineService.EnhanceImage(outPath, sharpen, detail, clarity, deblur, usm, edge, detailEnhance, progress, denoise: denoise, aa: aa, dehaze: dehaze,
                             jpgQuality: imgQ / 100f, pngCompress: pngCompress), ct);
                     }
-                    catch (OperationCanceledException) { throw; }   // 取消必须继续传播(否则被标"✓ 完成")
+                    catch (OperationCanceledException)
+                    {
+                        try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+                        throw;   // 取消必须继续传播(否则被标"✓ 完成")
+                    }
                     catch (Exception ex)
                     {
-                        // 单张增强失败不中断整批(如文件被占用)
-                        Log($"  ⚠ 增强失败(已跳过):{ex.Message}");
+                        // 增强失败不能静默交付未增强结果:清理本次临时输出,该张判失败(不计成功/不标完成)
+                        AppLogger.Error($"图片画质增强失败: {item.Name}", ex);
+                        try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+                        Log($"  ✗ 画质增强失败:{ex.Message}(不完整输出已清理)");
+                        item.StatusText = "✗ 失败";
+                        failCount++;
+                        RefreshProgressBar(items, $"失败 {item.Name}");
+                        continue;
                     }
                 }
                 // 整张处理完成(超分+增强都结束)后,才原子移动到输出目录的最终文件名 → 目录只在真正完成时出现成品
-                try { File.Move(outPath, finalOut, true); outPath = finalOut; }
-                catch { /* move 失败(文件被占用等):保留临时路径,继续按当前 outPath 处理 */ }
+                // 提交证据只认本次无覆盖原子发布成功;不凭事后 finalExists/词法路径判成功,也绝不在失败时删目标:
+                // 预存或并发第三方目标会被保留,失败/取消只清理本次自有临时输出与跨卷暂存半成品。
+                // 大文件跨卷复制与文件被占用时的退避重试会阻塞线程,必须离开 UI 线程执行(界面仍可刷新/响应强制结束);
+                // 回调日志先缓冲,await 回到 UI 线程后再写界面,异常/取消仍从该 await 传播到外层 catch。
+                if (ct.IsCancellationRequested)
+                {
+                    // 调度前已取消:不启动后台提交(不移动 finalOut),只清理本次自有临时输出
+                    try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+                    throw new OperationCanceledException(ct);
+                }
+                progress.Report((99, "正在保存输出..."));
+                var commitLogs = new System.Collections.Generic.List<string>();
+                var commit = await Task.Run(() => AlhPro.Core.OutputCommitRules.CommitOwnedTempFile(
+                    outPath, finalOut, ct, msg => { lock (commitLogs) commitLogs.Add(msg); }));
+                string[] commitMessages = commitLogs.ToArray();
+                foreach (var commitMsg in commitMessages) Log("  " + commitMsg);
+                if (!commit.Success)
+                {
+                    if (commit.Outcome == AlhPro.Core.OutputCommitOutcome.Canceled)
+                        throw new OperationCanceledException(ct);
+                    var commitError = new IOException(
+                        $"输出落盘失败({commit.Outcome}):{commit.Error} [{commit.DescribeState()}]");
+                    AppLogger.Error($"图片移入输出目录失败: {item.Name}", commitError);
+                    Log($"  ✗ 移入输出目录失败:{commitError.Message}");
+                    item.StatusText = "✗ 失败";
+                    failCount++;
+                    RefreshProgressBar(items, $"失败 {item.Name}");
+                    continue;
+                }
+                outPath = finalOut;
                 // 输出信息:分辨率 / 大小
                 item.Info = await Task.Run(() =>
                 {

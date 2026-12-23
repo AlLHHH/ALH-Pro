@@ -18,10 +18,6 @@
         <Grid Grid.Column="0" Background="{StaticResource AppPanelBrush}"
               BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,1,0"
               CornerRadius="0">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel Padding="14,16,14,12" Spacing="8">
 
@@ -56,6 +52,13 @@
                     </RadioButtons>
 
                     <TextBlock Text="AI 分离" Style="{StaticResource SectionTitle}" Margin="0,4,0,0"/>
+                    <TextBlock Text="分离模型" FontSize="11" Opacity="0.72"/>
+                    <ComboBox x:Name="AudioSepModelCombo" HorizontalAlignment="Stretch" SelectedIndex="0"
+                              SelectionChanged="AudioSepModelCombo_Changed"
+                              ToolTipService.ToolTip="分离模型决定可用轨道与输出轨数，选择后下方模式会自动开放对应能力">
+                        <ComboBoxItem Content="HT-Demucs 人声精调 · 4轨" Tag="htdemucs_ft_vocals"/>
+                    </ComboBox>
+                    <TextBlock x:Name="AudioSepModelSummary" Style="{StaticResource HintText}" FontSize="11" Opacity="0.65" TextWrapping="Wrap"/>
                     <RadioButtons x:Name="DemucsRadios" SelectedIndex="0" MaxColumns="2"
                                   ToolTipService.ToolTip="可单独导出人声、伴奏，分别保存为两个文件，或按各轨音量混为一个文件"
                                   AutomationProperties.Name="人声分离方式"
@@ -217,17 +220,31 @@
                                   Checked="RememberAudio_Changed" Unchecked="RememberAudio_Changed"/>
                     </Grid>
 
-                    <!-- 日志(仅后台文件记录，界面隐藏；保留控件名兼容既有代码) -->
-                    <Border Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="RunBtn" Content="开始处理" HorizontalAlignment="Stretch" MinHeight="40"
+                                Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="RunBtn_Click"
+                                ToolTipService.ToolTip="按当前参数处理列表中的全部音频"/>
+                        <Button x:Name="CancelBtn" Grid.Column="1" Content="强制结束" MinHeight="40"
+                                Background="#E5484D" Foreground="White" IsEnabled="False"
+                                Click="CancelBtn_Click" ToolTipService.ToolTip="停止当前批次"/>
+                    </Grid>
+                    <ProgressBar x:Name="AudioProgress" Minimum="0" Maximum="100" Value="0"/>
+                    <TextBlock x:Name="AudioStatus" Text="" Style="{StaticResource HintText}" TextWrapping="Wrap"
+                               MaxLines="2" TextTrimming="CharacterEllipsis"/>
+
+                    <Border Background="{StaticResource AppBgBrush}"
                             BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
                             CornerRadius="5" Padding="8,6">
-                        <!-- 滚动条常驻:与视频页同一处修复(见 VideoView.xaml 的说明)。
-                             Auto + 自动折行 + StackPanel 会成"滚动条出现↔换行变高"的布局循环(LayoutCycleException),
-                             常驻滚动条让内容宽度恒定,环路断掉。 -->
-                        <ScrollViewer x:Name="LogScroll" MaxHeight="180"
+                        <!-- 固定高度和滚动条宽度，避免长日志自动折行时反复触发布局。 -->
+                        <ScrollViewer x:Name="LogScroll" Height="116"
                                       VerticalScrollBarVisibility="Visible"
                                       HorizontalScrollBarVisibility="Disabled">
-                            <TextBlock x:Name="LogText" FontSize="10" Opacity="0.7"
+                            <TextBlock x:Name="LogText" FontSize="11" Foreground="{StaticResource AppSubTextBrush}"
+                                       IsTextSelectionEnabled="True" AutomationProperties.Name="任务日志"
                                        TextWrapping="Wrap" Text="日志:等待任务..."/>
                         </ScrollViewer>
                     </Border>
@@ -235,25 +252,6 @@
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- 展开分轨或高级选项时，开始、停止和进度仍然可见。 -->
-            <StackPanel Grid.Row="1" Spacing="6" Padding="14,12"
-                        BorderThickness="0,1,0,0" BorderBrush="{StaticResource AppDividerBrush}">
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="RunBtn" Content="开始处理" HorizontalAlignment="Stretch" MinHeight="40"
-                            Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="RunBtn_Click"
-                            ToolTipService.ToolTip="按当前参数处理列表中的全部音频"/>
-                    <Button x:Name="CancelBtn" Grid.Column="1" Content="强制结束" MinHeight="40"
-                            Background="#E5484D" Foreground="White" IsEnabled="False"
-                            Click="CancelBtn_Click" ToolTipService.ToolTip="停止当前批次"/>
-                </Grid>
-                <ProgressBar x:Name="AudioProgress" Minimum="0" Maximum="100" Value="0"/>
-                <TextBlock x:Name="AudioStatus" Text="" Style="{StaticResource HintText}" TextWrapping="Wrap"
-                           MaxLines="2" TextTrimming="CharacterEllipsis"/>
-            </StackPanel>
         </Grid>
 
         <!-- 右侧：工具栏 + 列表 + 预览(带裁剪) -->

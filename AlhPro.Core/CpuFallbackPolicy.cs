@@ -104,6 +104,21 @@ public static class CpuFallbackPolicy
     public static int RetryDelayMsAfterAttempt(int attempt)
         => attempt >= 1 && attempt <= HwEncodeRetryDelaysMs.Length ? HwEncodeRetryDelaysMs[attempt - 1] : 0;
 
+    /// <summary>导出报错/提示用的恢复预检通俗短句（每条 ≤40 字）：找到编码器为成功；
+    /// 确实未找到可用编码器提示更新驱动后重试；超时或检测失败（原因未定）提示稍后重试或重启软件，
+    /// 不再把“没测完/超时”说成“已实测 nvenc/amf/qsv 都不支持”。</summary>
+    public static string DescribeHwEncoderRecoveryHint(HwEncoderRecoveryResult result)
+        => DescribeHwEncoderRecoveryHint(result.Outcome);
+
+    /// <summary>按三态结论取恢复预检短提示（每条 ≤40 字）。</summary>
+    public static string DescribeHwEncoderRecoveryHint(HwEncoderRecoveryOutcome outcome)
+        => outcome switch
+        {
+            HwEncoderRecoveryOutcome.Found => "硬件编码恢复预检通过",
+            HwEncoderRecoveryOutcome.NoEncoderAvailable => "未找到可用的硬件编码器，请更新显卡驱动后重试",
+            _ => "硬件编码检测超时或失败，请稍后重试或重启软件",
+        };
+
     /// <summary>本机连一个可用硬编都没有时的提示错误正文(给用户看的,必须让他能自己救回来)。
     /// 【文案红线 · B8】不许再让用户去设置里找「CPU 计算」——那个选项不存在(找得到才怪)。
     /// 能给的自救:更新驱动、重启、检查核显/独显;老卡本身没有硬件编码器时如实说明,
@@ -119,6 +134,20 @@ public static class CpuFallbackPolicy
          + "如需继续导出，可在【设置】中开启『无硬件编码器时允许 CPU 软编导出（较慢）』后重试"
          + "(开启后将改用 CPU(libx264/libx265)导出视频,耗时明显更长)。\n"
          + "说明:视频处理默认不提供 CPU 软编选项 —— 图片放大 / 抠图 / 音频处理不受影响(那三项用 CPU 完全可用)。";
+
+    /// <summary>界面展示用错误文本:当异常只是"确实未找到可用硬编"的短 hint 时,补上完整指引
+    /// (<see cref="DescribeNoHwEncoder"/>,含如何在设置里开启 CPU 软编);已是完整文案/其他错误则原样返回。
+    /// 短 hint 本身仍保持 ≤40 字约束(见 DescribeHwEncoderRecoveryHint),详细指引只在界面日志/结果窗展示。</summary>
+    public static string ExpandHwEncoderErrorForDisplay(string? message)
+    {
+        string m = (message ?? "").Trim();
+        if (m.Length == 0) return "";
+        string hint = DescribeHwEncoderRecoveryHint(HwEncoderRecoveryOutcome.NoEncoderAvailable);
+        if (!m.Contains(hint, StringComparison.Ordinal)) return m;
+        // 已经带完整指引(含设置项关键词)时不重复拼接。
+        if (m.Contains("无硬件编码器时允许 CPU 软编导出", StringComparison.Ordinal)) return m;
+        return m + "\n" + DescribeNoHwEncoder();
+    }
 
     /// <summary>硬件编码重试若干次仍失败时的提示错误正文。
     /// 【2026-12-18 · P2-5】<paramref name="cpuFallbackEnabled"/> 为 null 时按当前设置(<see cref="AllowsCpuFallback"/>)判断:

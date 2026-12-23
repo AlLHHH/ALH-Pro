@@ -12,7 +12,7 @@ namespace AlhPro.Tests;
 /// 这一组问题的共同危害只有两句话(评审时也拿它当尺子):
 ///   · **用户没动过的东西自己变了** —— F1 预设的 Rev 章漏盖(读侧永远把新数据当老数据);F2 老刻度的
 ///     5 个后处理强度被原样按新刻度喂进去(**画面直接变**,这条是真的);
-///   · **存了却从来没生效** —— F3 视频页「只处理选中的项目」既不入存档也不入预设;F4 图片页设置文件
+///   · **存了却从来没生效** —— F3 视频页「只处理选中的项目」只应随上次设置恢复;F4 图片页设置文件
 ///     缺 `W2xModelName` ⇒ "按名定位"那条保险从未生效。
 ///
 /// 【证据分两层】本文件里凡是涉及**纯逻辑**的都直接执行 `AlhPro.Core` 的真实现(迁移换算表、等效强度换算、
@@ -62,7 +62,7 @@ public class RememberParamsPresetTests
     public void Save_presets_stamps_the_denoise_rev()
     {
         string save = BlockCode(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"),
-            "private static void SavePresets(List<VideoPreset> list)", "private const int MaxPresets = 100;");
+            "private static bool SavePresets(List<VideoPreset> list)", "private const int MaxPresets = 100;");
         Assert.Contains("p.Params.VideoDenoiseRev = AlhPro.Core.DenoiseStrengthOrder.CurrentRev;", save);
         Assert.DoesNotContain("VideoDenoiseRev = 2", save);              // 不许写死数字
         // 盖章循环必须真的遍历列表(不是写了个常量没人用)
@@ -96,7 +96,7 @@ public class RememberParamsPresetTests
     public void Preset_write_stamps_the_post_scale_rev_and_read_migrates_only_when_older()
     {
         string src = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
-        string save = BlockCode(src, "private static void SavePresets(List<VideoPreset> list)", "private const int MaxPresets = 100;");
+        string save = BlockCode(src, "private static bool SavePresets(List<VideoPreset> list)", "private const int MaxPresets = 100;");
         Assert.Contains("p.Params.PostScaleRev = PostScaleCurrentRev;", save);
         // 版本常量只有一处声明(引用它而不是各写一份字面量)
         Assert.Contains("private const int PostScaleCurrentRev = 1;", CodeOnly(src));
@@ -169,8 +169,8 @@ public class RememberParamsPresetTests
         string src = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
         string settings = BlockCode(src, "private void LoadSettings()", "private void ApplyVideoParams(VideoSettings d)");
         string entry = BlockCode(src, "private static bool MigratePresetParams(VideoPreset p)", "private static List<VideoPreset> LoadPresets()");
-        string load = BlockCode(src, "private static List<VideoPreset> LoadPresets()", "private static void SavePresets(List<VideoPreset> list)");
-        string import = BlockCode(src, "private async Task<int> ImportPresetsAsync()", "private async void ApplyPreset(VideoPreset preset)");
+        string load = BlockCode(src, "private static List<VideoPreset> LoadPresets()", "private static bool SavePresets(List<VideoPreset> list)");
+        string import = BlockCode(src, "private async Task<int> ImportPresetsAsync(Action<string> notify)", "private async void ApplyPreset(VideoPreset preset)");
 
         // 设置加载:三处都有
         Assert.Contains("bool migrated = MigrateEsrganModelOrder(d);", settings);
@@ -203,7 +203,7 @@ public class RememberParamsPresetTests
     /// 四层都要在,少一层就是"存了没生效"或"没存":
     ///   ① 设置模型里有字段(否则根本落不了盘);
     ///   ② `CollectVideoParams` 收集时写(存档与预设共用它);
-    ///   ③ `ApplyVideoParams` 恢复时回填(记住参数与套预设共用它);
+    ///   ③ 仅启动时回填，切换预设不改变本次处理范围。
     ///   ④ 处理路径仍然读**控件本身**(不能被字段架空了运行时行为)。
     /// 这条红了 = 用户那个勾又开始"重启后自己回未勾选"。</summary>
     [Fact]
@@ -215,7 +215,12 @@ public class RememberParamsPresetTests
         string collect = BlockCode(src, "private VideoSettings CollectVideoParams()", "private void AnimateShowHide(Microsoft.UI.Xaml.UIElement el, bool show)");
         Assert.Contains("SelectedOnly = SelectedOnlyCheck.IsChecked == true,", collect);
         string apply = BlockCode(src, "private void ApplyVideoParams(VideoSettings d)", "private async void SavePresetBtn_Click(object sender, RoutedEventArgs e)");
-        Assert.Contains("SelectedOnlyCheck.IsChecked = d.SelectedOnly;", apply);
+        var load = BlockCode(src, "private void LoadSettings()", "private void ApplyVideoParams(VideoSettings d)");
+        Assert.Contains("SelectedOnlyCheck.IsChecked = d.SelectedOnly;", load);
+        Assert.DoesNotContain("SelectedOnlyCheck.IsChecked =", apply);
+        Assert.DoesNotContain("OutFileBox.Text = d.OutDir", apply);
+        Assert.Contains("(onlySelected ? VideoList.SelectedItems.Cast<VideoItem>() : _videos)", src);
+        Assert.Matches(@"VideoList\.SelectedItems\.Cast<VideoItem>\(\) : _videos\)\s*\.Where\(v => !v.IsDone\)\.ToArray\(\)", src);
         // 处理路径照旧读控件(存盘只是记住状态,不许反过来变成"跑的是文件里的值")
         Assert.Contains("bool onlySelected = pv == null && SelectedOnlyCheck.IsChecked == true;", CodeOnly(src));
         // 控件本身仍在(XAML 是那份勾选框的唯一来源)
@@ -223,11 +228,9 @@ public class RememberParamsPresetTests
         Assert.Contains("x:Name=\"SelectedOnlyCheck\"", xaml);
     }
 
-    /// <summary>**F3(图片页,反方向的同类漏项)**:`SelectedOnly` 原先只进设置文件、套预设时**不恢复**。
-    /// 现在四个方向齐全:SaveSettings 写、LoadSettings 读、CollectSettings 写(预设)、ApplyImgSettings 读(预设)。
-    /// 这条红了 = 图片页那个勾又开始"存了却没生效"。</summary>
+    /// <summary>图片处理范围只由本机设置恢复，旧预设携带该字段也不得覆盖当前选择。</summary>
     [Fact]
-    public void Image_page_selected_only_round_trips_in_both_files()
+    public void Image_page_selected_only_round_trips_only_in_settings()
     {
         string src = ReadRepoFile("ImgUpscalerUI", "Views", "UpscaleView.xaml.cs");
         string load = BlockCode(src, "private void LoadSettings()", "private void SaveSettings()");
@@ -236,8 +239,8 @@ public class RememberParamsPresetTests
         string apply = BlockCode(src, "private void ApplyImgSettings(UpscaleSettings d)", "private async void SavePresetBtn_Click(object sender, RoutedEventArgs e)");
         Assert.Contains("SelectedOnlyCheck.IsChecked = d.SelectedOnly;", load);           // 设置文件读
         Assert.Contains("SelectedOnly = SelectedOnlyCheck.IsChecked == true,", save);    // 设置文件写
-        Assert.Contains("SelectedOnly = SelectedOnlyCheck.IsChecked == true,", collect); // 预设写(本轮补的)
-        Assert.Contains("SelectedOnlyCheck.IsChecked = d.SelectedOnly;", apply);         // 预设读(本轮补的)
+        Assert.DoesNotContain("SelectedOnly =", collect);
+        Assert.DoesNotContain("SelectedOnlyCheck.IsChecked =", apply);
         Assert.Contains("public bool SelectedOnly { get; set; } = false;", src);         // 字段仍在
     }
 

@@ -12,10 +12,24 @@ namespace AlhPro.Tests;
 public class AudioOffsetArgsTests
 {
     [Theory]
+    [InlineData(" 500000", " -itsoffset -0.5 ")]
+    [InlineData("  25024", " -itsoffset -0.025024 ")]
+    [InlineData("-125000", " -itsoffset 0.125 ")]
+    [InlineData("      0", "")]
+    public void UsesFirstDecodedFrameAfterTrim(string pts, string expected)
+    {
+        string line = $"[showinfo@origin @ abc] n:   0 pts:{pts} pts_time:0.025 duration: 125000 duration_time:0.125";
+        long us = MediaProbe.ReadShowInfoTime(line);
+        Assert.Equal(expected, VideoEncodeGuard.AudioOffsetArgs(us / 1e6));
+        Assert.Equal(125000, MediaProbe.ReadShowInfoTime(line, " duration:"));
+    }
+
+    [Theory]
     [InlineData(0.0, "")]                 // 常见 MP4:start_time 就是 0 ⇒ 零操作
     [InlineData(0.0009, "")]              // 1ms 以内:视为 0
     [InlineData(double.NaN, "")]          // 读不到 ⇒ 不偏移
     [InlineData(double.PositiveInfinity, "")]
+    [InlineData(-0.125, " -itsoffset 0.125 ")]
     [InlineData(0.023, " -itsoffset -0.023 ")]        // 常见的一帧级偏移
     [InlineData(0.5, " -itsoffset -0.5 ")]            // 剪映/手机导出里肉眼可见的那种
     [InlineData(0.066667, " -itsoffset -0.066667 ")]  // 保留 6 位小数

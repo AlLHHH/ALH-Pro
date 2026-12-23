@@ -100,9 +100,9 @@ public class ModelWeightTooltipTests
 
     /// <summary>三个免费补帧模型沿用已有的纯文字提示。</summary>
     [Theory]
-    [InlineData("通用 · RIFE v4.13（推荐）")]
-    [InlineData("通用 · RIFE v4.6（备用）")]
-    [InlineData("通用 · RIFE v4.26（新）")]
+    [InlineData("通用 · RIFE v4.13")]
+    [InlineData("通用 · RIFE v4.6")]
+    [InlineData("通用 · RIFE v4.26")]
     public void Interp_model_items_have_no_weight_line(string content)
     {
         string xaml = ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml");

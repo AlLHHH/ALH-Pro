@@ -54,7 +54,7 @@
                                   SelectedIndex="0" SelectionChanged="ModelCombo_SelectionChanged"
                                   AutomationProperties.Name="抠图模型"
                                   AutomationProperties.HelpText="人像、商品和发丝细节选精细边缘;复杂背景、暗光或多人场景选高精度"
-                                  ToolTipService.ToolTip="BiRefNet 高精度:复杂背景、暗光、远景多人的判别更稳,模型更大、单张更慢;BiRefNet 完整版:复杂背景下再稳一点,也更慢;ISNet 精细边缘:发丝和边缘最细,速度最快;U²-Net:老牌轻量模型,速度快,细节略逊。&#x0a;图片抠图固定用 CPU 推理(GPU 推理会把显卡占满,处理时整机卡顿),所以本页没有「显卡加速」。&#x0a;金色项「U²-Net 人像」需专业版。">
+                                  ToolTipService.ToolTip="BiRefNet 高精度:复杂背景、暗光、远景多人的判别更稳,模型更大、单张更慢;BiRefNet 完整版:复杂背景下再稳一点,也更慢;ISNet 精细边缘:发丝和边缘最细,速度最快;U²-Net:老牌轻量模型,速度快,细节略逊。&#x0a;图片抠图固定用 CPU 推理(GPU 推理会把显卡占满,处理时整机卡顿),所以本页没有「显卡加速」。">
                             <ComboBoxItem Content="BiRefNet 高精度"/>
                             <ComboBoxItem Content="BiRefNet 完整版 (复杂背景)"/>
                             <ComboBoxItem Content="ISNet 精细边缘 (推荐)"/>
@@ -101,10 +101,10 @@
                         <TextBlock Text="主体阈值" Style="{StaticResource SectionTitle}"/>
                         <CheckBox x:Name="AutoThresholdCheck" Content="自适应阈值"
                                   IsChecked="True" Checked="Params_Changed" Unchecked="Params_Changed"
-                                  AutomationProperties.HelpText="按每张图的蒙版分布自动确定前景和背景阈值；取消勾选后可手动调整"
-                                  ToolTipService.ToolTip="自动确定每张图片的前景和背景阈值。取消勾选后可手动调整。"/>
-                        <!-- 手动阈值面板:随自适应阈值勾选状态折叠/展开(纯视觉,不改保存字段) -->
-                        <StackPanel x:Name="ManualThresholdPanel" Spacing="2" Visibility="Collapsed">
+                                  AutomationProperties.HelpText="勾选时自动确定阈值并锁定手动滑块；取消勾选后可手动调整"
+                                  ToolTipService.ToolTip="勾选时自动确定阈值并锁定手动滑块；取消勾选后可手动调整"/>
+                        <!-- 手动阈值面板:随自适应阈值勾选状态启用/置灰禁用(不再隐藏;纯视觉,不改保存字段) -->
+                        <StackPanel x:Name="ManualThresholdPanel" Spacing="2">
                             <!-- 前景阈值 -->
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
@@ -113,7 +113,7 @@
                                     <ColumnDefinition Width="34"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="前景阈值" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+                                <TextBlock x:Name="FgLabel" Text="前景阈值" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
                                 <Slider x:Name="FgSlider" Grid.Column="1" Minimum="0" Maximum="255"
                                         StepFrequency="1" ValueChanged="ParamsSlider_Changed"
                                         AutomationProperties.Name="前景阈值"
@@ -133,7 +133,7 @@
                                     <ColumnDefinition Width="34"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="背景阈值" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
+                                <TextBlock x:Name="BgLabel" Text="背景阈值" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12"/>
                                 <Slider x:Name="BgSlider" Grid.Column="1" Minimum="0" Maximum="255"
                                         StepFrequency="1" ValueChanged="ParamsSlider_Changed"
                                         AutomationProperties.Name="背景阈值"
@@ -245,7 +245,7 @@
                         <Button Content="选择输出文件夹..." Click="BrowseOut_Click"
                                 HorizontalAlignment="Stretch"
                                 ToolTipService.ToolTip="选择输出保存位置;留空时与源图同目录"/>
-                        <TextBlock Text="多张图片时自动在输出目录创建子文件夹"
+                        <TextBlock Text="批量新建子文件夹，留空时放在首张图片旁"
                                    Style="{StaticResource HintText}" TextWrapping="Wrap"/>
                     </StackPanel>
 
@@ -253,7 +253,7 @@
 
                     <!-- 操作按钮:上一排「开始抠图」(占满变宽),中间「暂停/恢复」,最下方「停止」 -->
                     <StackPanel Spacing="8">
-                        <CheckBox x:Name="SelectedOnlyCheck" Content="只处理选中的项目"
+                        <CheckBox x:Name="SelectedOnlyCheck" Checked="Remember_Changed" Unchecked="Remember_Changed" Content="只处理选中的项目"
                                   AutomationProperties.HelpText="列表里只选了一部分图片时勾选;不勾则全部处理"
                                   ToolTipService.ToolTip="勾选后只处理右侧列表里选中的项;不勾选则处理全部"/>
                         <Button x:Name="RunBtn" Content="开始处理"
@@ -284,15 +284,15 @@
                     <TextBlock x:Name="TaskStatus" Style="{StaticResource HintText}"
                                TextTrimming="CharacterEllipsis"/>
 
-                    <!-- 日志详情:仅后台文件记录，界面隐藏(保留控件名兼容既有代码) -->
-                    <Border Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                    <Border Background="{StaticResource AppBgBrush}"
                             BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
                             CornerRadius="5" Padding="8,6">
-                        <!-- 滚动条常驻:见 VideoView.xaml 的说明(Auto + 自动折行会成布局循环) -->
-                        <ScrollViewer x:Name="TaskLogScroll" MaxHeight="220"
+                        <!-- 固定高度和滚动条宽度，避免长日志自动折行时反复触发布局。 -->
+                        <ScrollViewer x:Name="TaskLogScroll" Height="116"
                                       VerticalScrollBarVisibility="Visible"
                                       HorizontalScrollBarVisibility="Disabled">
-                            <TextBlock x:Name="TaskLogText" FontSize="10" Opacity="0.7"
+                            <TextBlock x:Name="TaskLogText" FontSize="11" Foreground="{StaticResource AppSubTextBrush}"
+                                       IsTextSelectionEnabled="True" AutomationProperties.Name="任务日志"
                                        TextWrapping="Wrap"
                                        Text="日志:等待任务..."/>
                         </ScrollViewer>

@@ -51,9 +51,12 @@ public class InterpDropdownContractTests
         var items = InterpItems();
 
         Assert.Equal(ExpectedInterpItemCount, items.Count);
-        Assert.Contains("通用 · RIFE v4.13（推荐）", items[0]);
-        Assert.Contains("通用 · RIFE v4.6（备用）", items[1]);
-        Assert.Contains("通用 · RIFE v4.26（新）", items[2]);
+        var labels = new[] { "通用 · RIFE v4.13", "通用 · RIFE v4.6", "通用 · RIFE v4.26" };
+        for (int i = 0; i < labels.Length; i++)
+        {
+            Assert.Contains($"AutomationProperties.Name=\"{labels[i]}\"", items[i]);
+            Assert.Contains($"Text=\"{labels[i]}\"", items[i]);
+        }
     }
 
     /// <summary>下架的那 4 支不许再作为下拉项回来(先剥注释:注释里会写"删掉的 4 项是……"这规则本身)。</summary>

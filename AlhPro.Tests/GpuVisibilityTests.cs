@@ -144,17 +144,21 @@ public class GpuVisibilityTests
         Assert.Contains("GPU 模式", text);
         Assert.Contains("计算设备", text);
         Assert.Contains("重启", text);
-        Assert.Contains("插上电源", text);          // 真机线索:用户当时没插电
+        Assert.DoesNotContain("插电", text);
+        Assert.DoesNotContain("电池", text);
         Assert.DoesNotContain("设备本身没有提示", text);
     }
 
     [Fact]
-    public void DescribeMissingGpu_设备没有提示时点明供电与显卡模式()
+    public void DescribeMissingGpu_设备没有提示时点明GPU模式与显卡模式()
     {
         var text = GpuVisibility.DescribeMissingGpu("NVIDIA GeForce RTX 5060 Laptop GPU", 0);
         Assert.Contains("设备本身没有提示", text);
-        Assert.Contains("没插电源", text);
+        Assert.Contains("GPU 模式", text);
+        Assert.Contains("仅核显", text);
         Assert.Contains("重新检测", text);
+        Assert.DoesNotContain("插电", text);
+        Assert.DoesNotContain("电池", text);
     }
 
     /// <summary>给界面看的文案【不许出现具体型号】(用户要求:提示要覆盖所有显卡,不能像在说某一款),
@@ -167,7 +171,9 @@ public class GpuVisibilityTests
         Assert.DoesNotContain("5060", ui);
         Assert.Contains("有一张显卡", ui);
         Assert.Contains("设备管理器", ui);          // 处置步骤仍然完整
-        Assert.Contains("插上电源", ui);
+        Assert.Contains("GPU 模式", ui);
+        Assert.DoesNotContain("插电", ui);
+        Assert.DoesNotContain("电池", ui);
         Assert.Contains("日志", ui);                // 明确告诉用户"细节在日志里"
 
         var log = GpuVisibility.DescribeMissingGpu("NVIDIA GeForce RTX 5060 Laptop GPU", 22, includeName: true);

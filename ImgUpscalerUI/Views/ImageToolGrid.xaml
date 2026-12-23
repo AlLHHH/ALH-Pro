@@ -56,41 +56,37 @@
         </Grid.RowDefinitions>
 
         <!-- ============ 工具栏 ============ -->
-        <Border Grid.Row="0" Background="{StaticResource AppPanel2Brush}"
-                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
-                CornerRadius="6" Padding="10,6" Margin="0,0,0,10">
-            <Grid ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="图片列表" VerticalAlignment="Center" FontSize="13"
-                           FontWeight="SemiBold" Opacity="0.8"/>
-                <!-- ListCount(文件数)右侧对齐,占列1 -->
-                <TextBlock x:Name="ListCount" Grid.Column="1" VerticalAlignment="Center"
-                           FontSize="11" Opacity="0.4" HorizontalAlignment="Left"
-                           Margin="4,0,0,0"/>
-                <Button x:Name="ClearSelBtn" Grid.Column="2" Content="取消选择"
-                        IsEnabled="False" Click="ClearSelBtn_Click" Margin="0,0,8,0"
-                        ToolTipService.ToolTip="取消当前全部选中，不清空图片列表"/>
-                <Button x:Name="BatchRenameBtn" Grid.Column="3" Content="批量改名"
-                        IsEnabled="False" Click="BatchRenameBtn_Click" Margin="0,0,8,0"
-                        ToolTipService.ToolTip="按列表顺序为选中图片设置输出文件名（name、name1…），不改磁盘原文件"/>
-                <Button x:Name="RemoveBtn" Grid.Column="4" Content="删除选中"
-                        IsEnabled="False" Click="RemoveBtn_Click" Margin="0,0,8,0"
-                        Visibility="Collapsed"
-                        ToolTipService.ToolTip="从列表移除选中图片，不删除磁盘原文件；处理中需先暂停"/>   <!-- 空列表不显示;有选中项时 UpdateListState 显示 -->
-                <Button x:Name="ClearBtn" Grid.Column="5" Content="清空"
-                        IsEnabled="False" Click="ClearBtn_Click"
-                        Visibility="Collapsed"
-                        ToolTipService.ToolTip="清空图片列表，不删除磁盘原文件"/>   <!-- 空列表不显示;有图片时 UpdateListState 显示 -->
-            </Grid>
-        </Border>
+        <Grid Grid.Row="0" ColumnSpacing="8" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="图片列表" VerticalAlignment="Center" FontSize="13"
+                       FontWeight="SemiBold" Opacity="0.8"/>
+            <!-- ListCount(文件数)右侧对齐,占列1 -->
+            <TextBlock x:Name="ListCount" Grid.Column="1" VerticalAlignment="Center"
+                       FontSize="11" Opacity="0.4" HorizontalAlignment="Left"
+                       Margin="4,0,0,0"/>
+            <Button x:Name="ClearSelBtn" Grid.Column="2" Content="取消选择"
+                    IsEnabled="False" Click="ClearSelBtn_Click" Margin="0,0,8,0"
+                    ToolTipService.ToolTip="取消当前全部选中，不清空图片列表"/>
+            <Button x:Name="BatchRenameBtn" Grid.Column="3" Content="批量改名"
+                    IsEnabled="False" Click="BatchRenameBtn_Click" Margin="0,0,8,0"
+                    ToolTipService.ToolTip="按列表顺序为选中图片设置输出文件名（name、name1…），不改磁盘原文件"/>
+            <Button x:Name="RemoveBtn" Grid.Column="4" Content="删除选中"
+                    IsEnabled="False" Click="RemoveBtn_Click" Margin="0,0,8,0"
+                    Visibility="Collapsed"
+                    ToolTipService.ToolTip="从列表移除选中图片，不删除磁盘原文件；处理中需先暂停"/>   <!-- 空列表不显示;有选中项时 UpdateListState 显示 -->
+            <Button x:Name="ClearBtn" Grid.Column="5" Content="清空"
+                    IsEnabled="False" Click="ClearBtn_Click"
+                    Visibility="Collapsed"
+                    ToolTipService.ToolTip="清空图片列表，不删除磁盘原文件"/>   <!-- 空列表不显示;有图片时 UpdateListState 显示 -->
+        </Grid>
 
         <!-- ============ 缩略图网格(支持鼠标框选多选) ============
              指针事件挂在 GridHost 上:与橡皮筋 RbRect 同坐标系,框选起点/终点精确 -->

@@ -40,8 +40,14 @@ namespace AlhPro.Tests
             int upOnnx = vs.IndexOf("upGpu = -1;          // 触发下方 ONNX 分支", StringComparison.Ordinal);
             Assert.True(upAsk > 0 && upOnnx > upAsk, "超分掉 ONNX 之前没有询问用户");
 
-            // 补帧:两处分支都要问
-            var interpAsks = IndexesOf(vs, "\"补帧引擎在这张显卡上跑不起来\"");
+            // 两个文件分支和内存路线都要在切换前取得同一视频的同意。不能对一个视频重复弹窗。
+            Assert.Single(IndexesOf(vs, "\"补帧引擎在这张显卡上跑不起来\""));
+            Assert.Contains("if (!rifeBackupApproved)", vs);
+            Assert.Contains("rifeBackupApproved = await ConfirmBackupEngineAsync(", vs);
+            var memory = ReadFile("ImgUpscalerUI", "MemoryVideo", "VideoService.Memory.cs");
+            int permission = memory.IndexOf("if (!await j.ApproveBackup(reason))", StringComparison.Ordinal);
+            Assert.True(permission > 0 && memory.IndexOf("return new MemoryDmlRife(", StringComparison.Ordinal) > permission);
+            var interpAsks = IndexesOf(vs, "if (!await ApproveRifeBackupAsync(whyInterp)");
             Assert.Equal(2, interpAsks.Count);
             var interpOnnx = IndexesOf(vs, "interpGpu = -1;   // 本视频后续补帧 API 全部走 ONNX");
             Assert.Equal(2, interpOnnx.Count);

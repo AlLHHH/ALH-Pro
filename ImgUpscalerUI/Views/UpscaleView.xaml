@@ -36,15 +36,7 @@
                     <RadioButtons x:Name="ScaleRadios" SelectedIndex="1" MaxColumns="4"
                                   AutomationProperties.Name="放大倍数">
                         <RadioButtons.Header>
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="放大倍数" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Grid.Column="1" Text="1x 保持原尺寸" Style="{StaticResource HintText}"
-                                           TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                            </Grid>
+                            <TextBlock Text="放大倍数" Style="{StaticResource SectionTitle}"/>
                         </RadioButtons.Header>
                         <RadioButton x:Name="Scale1xRadio" Content="1x" MinWidth="62"
                                      AutomationProperties.Name="1 倍，保持原尺寸"
@@ -71,7 +63,8 @@
                                   DropDownClosed="UnifiedImageModelCombo_DropDownClosed"
                                   Unloaded="UnifiedImageModelCombo_Unloaded"
                                   AutomationProperties.Name="超分模型"
-                                  ToolTipService.ToolTip="按图片类型选择模型，金色项需专业版"/>
+                                  ToolTipService.ToolTip="按图片类型选择模型"/>
+                        <local:BlurRepairProEntry x:Name="BlurRepairRow" Margin="0,8,0,0"/>
                         <ComboBox x:Name="ModelCombo" HorizontalAlignment="Stretch" Visibility="Collapsed"
                                   SelectedIndex="0"
                                   ToolTipService.ToolTip="超分模型：按当前模式选择"/>
@@ -306,6 +299,18 @@
                                      IsSpellCheckEnabled="False" TextChanged="ImgQualityCustomBox_TextChanged"/>
                             <TextBlock Grid.Column="2" Text="1~100" VerticalAlignment="Center" FontSize="11" Opacity="0.6"/>
                         </Grid>
+                        <!-- 专业版占位:置灰 + 金色徽章;透明 Border 拦截点击并引导前往官网专业版 -->
+                        <Grid x:Name="PreserveAlphaProRow" Margin="0,2,0,0">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" IsHitTestVisible="False">
+                                <CheckBox x:Name="PreserveAlphaProCheck" Content="保留透明底" IsChecked="False" IsEnabled="False" Opacity="0.62"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                            <Border x:Name="PreserveAlphaProOverlay" Background="Transparent"
+                                    PointerPressed="PreserveAlphaProOverlay_PointerPressed"
+                                    ToolTipService.ToolTip="保留透明底为 ALH Pro 专业版专属功能，点击前往官网了解专业版"/>
+                        </Grid>
                     </StackPanel>
                     <TextBox x:Name="OutDirBox" PlaceholderText="默认与源图同目录"
                              IsSpellCheckEnabled="False" TextChanged="OutDirBox_TextChanged"
@@ -313,7 +318,7 @@
                     <Button Content="选择输出文件夹..." Click="BrowseOut_Click"
                             HorizontalAlignment="Stretch"
                             ToolTipService.ToolTip="选择输出目录；留空则与源图同目录"/>
-                    <TextBlock Text="多张图片时自动创建输出子文件夹"
+                    <TextBlock Text="批量新建子文件夹，留空时放在首张图片旁"
                                Style="{StaticResource HintText}" TextWrapping="Wrap"/>
 
                     <!-- 操作按钮:上一排「开始放大」(占满变宽),中间「暂停/恢复」,最下方「停止」 -->
@@ -360,15 +365,15 @@
                     <TextBlock x:Name="OutSpecText" FontSize="11" Opacity="0.75"
                                TextWrapping="Wrap" Visibility="Collapsed"/>
 
-                    <!-- 日志详情:仅后台文件记录，界面隐藏(保留控件名兼容既有代码) -->
-                    <Border Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                    <Border Background="{StaticResource AppBgBrush}"
                             BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
                             CornerRadius="5" Padding="8,6">
-                        <!-- 滚动条常驻:见 VideoView.xaml 的说明(Auto + 自动折行会成布局循环) -->
-                        <ScrollViewer x:Name="TaskLogScroll" MaxHeight="220"
+                        <!-- 固定高度和滚动条宽度，避免长日志自动折行时反复触发布局。 -->
+                        <ScrollViewer x:Name="TaskLogScroll" Height="116"
                                       VerticalScrollBarVisibility="Visible"
                                       HorizontalScrollBarVisibility="Disabled">
-                            <TextBlock x:Name="TaskLogText" FontSize="10" Opacity="0.7"
+                            <TextBlock x:Name="TaskLogText" FontSize="11" Foreground="{StaticResource AppSubTextBrush}"
+                                       IsTextSelectionEnabled="True" AutomationProperties.Name="任务日志"
                                        TextWrapping="Wrap"
                                        Text="日志:等待任务..."/>
                         </ScrollViewer>

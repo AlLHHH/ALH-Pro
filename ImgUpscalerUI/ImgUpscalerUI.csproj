@@ -79,6 +79,8 @@
         <None Include="..\assets\runtime\vcruntime140.dll" Link="vcruntime140.dll" CopyToOutputDirectory="PreserveNewest" />
         <None Include="..\assets\runtime\vcruntime140_1.dll" Link="vcruntime140_1.dll" CopyToOutputDirectory="PreserveNewest" />
         <None Include="..\assets\runtime\vcruntime140_threads.dll" Link="vcruntime140_threads.dll" CopyToOutputDirectory="PreserveNewest" />
+        <!-- ncnn 的 OpenMP 依赖必须与 ncnn.dll 同目录。独立引擎目录中的副本不会被应用加载。 -->
+        <None Include="..\assets\runtime\vcomp140.dll" Link="vcomp140.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
     <!-- 窗口顶栏图标:复制到输出目录供 AppWindow.SetIcon 使用 -->
@@ -93,12 +95,17 @@
              现在与 RELEASE_NOTES/使用教程 同款做法:只认仓库根那一份,本目录下的重复文件已删除。 -->
         <None Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest"/>
         <None Include="README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest"/>
+        <!-- 关于页作者头像：随包输出/发布到程序目录 avatar.jpg（作者真实头像，不再依赖运行时生成默认图）。 -->
+        <None Include="..\assets\avatar.jpg" Link="avatar.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+        <!-- ncnn 1.0.20240820，Windows x64 C API。部署脚本只同步应用目录，保留独立模型目录。 -->
+        <None Update="MemoryVideo\ncnn.dll" Link="ncnn.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+        <None Include="..\licenses\ncnn-BSD-3-Clause-Tencent-2017.txt" Link="licenses\ncnn-BSD-3-Clause-Tencent-2017.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
         <None Include="THIRD_PARTY_NOTICES.txt" Link="THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest"/>
         <None Include="..\RELEASE_NOTES.md" Link="RELEASE_NOTES.md" CopyToOutputDirectory="PreserveNewest"/>
         <None Include="..\release_history.json" Link="release_history.json" CopyToOutputDirectory="PreserveNewest"/>
         <!-- 【2026-11-15 用户要求】使用教程板块下线:不再打包 使用教程.md(教程页一起删)。 -->
         <!-- 标题栏/应用内图标:由 icon.ico 提取的 PNG(ffmpeg 转换)。BitmapImage 不支持 .ico,用 PNG 加载 -->
-        <None Include="ALHPro_icon.png" Link="ALHPro_icon.png" CopyToOutputDirectory="PreserveNewest"/>
+        <None Include="ALHPro_icon.png" Link="ALHPro_icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
         <!-- 广告区本地兜底占位图:远程广告图拉取失败/为空时显示(用路径加载,与收款码同款约定,避免裂图) -->
         <None Include="Assets\ad_placeholder.png" Link="ad_placeholder.png" CopyToOutputDirectory="PreserveNewest"/>
         <!-- 【2026-09-13】致谢名单:关于页自动扫描程序目录 thanks\ 文件夹(文件名=网名,.txt=只写名字,图片=带头像)。
@@ -114,8 +121,11 @@
         <Content Include="Assets\Square44x44Logo.targetsize-24_altform-unplated.png" />
         <Content Include="Assets\StoreLogo.png" />
         <Content Include="Assets\Wide310x150Logo.scale-200.png" />
-        <!-- 标题栏/内页图标(ALHPro 品牌,PNG):打包资源,用 ms-appx 协议加载,无运行时 IO 风险 -->
-        <Content Include="Assets\ALHPro_icon.png" />
+        <!-- 标题栏/内页图标(ALHPro 品牌,PNG):打包资源,用 ms-appx 协议加载,无运行时 IO 风险。
+             【2026-12-21 修复左侧栏顶部图标发布后丢失】原先只写了 Content 没有 CopyToPublishDirectory,
+             dotnet publish / 发布版目录下没有 Assets\ALHPro_icon.png ⇒ ms-appx:///Assets/ALHPro_icon.png 加载失败。
+             与 qrcode_qq.png 同口径,显式同时复制到输出目录与发布目录。 -->
+        <Content Include="Assets\ALHPro_icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <!-- 【2026-11-15】官方 Q 群二维码(群号 767832870):左下角「官方Q群」弹窗用 ms-appx 加载,
              必须随包输出,否则点开是一张裂图。尺寸 360×460,PNG 约 107 KB。 -->
         <Content Include="Assets\qrcode_qq.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

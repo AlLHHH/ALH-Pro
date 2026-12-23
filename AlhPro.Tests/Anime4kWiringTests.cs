@@ -79,21 +79,20 @@ public class Anime4kWiringTests
         Assert.DoesNotContain("两个条目二选一", block);   // 1x 只剩 Anime4K 一条
     }
 
-    /// <summary>**1x 档的模型可选性**(2026-09-21 用户定案:"选倍率后 不支持的模型就灰掉"、"1x 也是可以选模型")。
-    /// 规则(用户选的 A 方案):**只灰 1x 这一档** ——
-    ///   · 1x   ⇒ 只有 1x 修复条目可选(Rev11 起只剩「动漫 · Anime4K 修复」一条),其余放大模型全部置灰;
-    ///   · 2x+  ⇒ 反过来:放大模型全可选(**不减少任何现有能力**),1x 条目置灰;
+    /// <summary>**1x 档的模型可选性**(Item 33 口径:1x 与专业版一致放开全部真实模型):
+    ///   · 1x   ⇒ 判据走 Core 的 <see cref="Upscale1x.IsSelectableAt1x"/>:Anime4K 修复条目 + 所有真实模型
+    ///            (Real-ESRGAN / Real-CUGAN,按各自原生倍率超分后缩回原尺寸)均可选;
+    ///   · 2x+  ⇒ 放大模型全可选,1x 条目(Anime4K)置灰/隐藏;
     ///   · 切换倍率时当前选中项若不可用 ⇒ 自动切到该档"上次用的那支",并写日志(不静默)。
-    /// 【为什么必须钉】灰错了不会提示错误:只会在 1x 下让用户选到一个"根本不放大"的放大模型(白跑一遍还看不出问题)。</summary>
+    /// 【为什么必须钉】判据来自 Core 唯一源(不写死 Tag 字面量),且仍不碰 Items 集合(碰集合会触发 WinRT 进程退出)。</summary>
     [Fact]
     public void One_x_only_allows_the_1x_entries_and_vice_versa()
     {
         var cs = ReadFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
         Assert.Contains("private void UpdateModelScaleAvailability()", cs);
-        // 判据来自 Core 的唯一源(不写死 Tag 字面量)
+        // 判据来自 Core 的唯一源(不写死 Tag 字面量):1x 走 IsSelectableAt1x,2x+ 仍隐藏 1x 条目
         Assert.Contains("AlhPro.Core.Upscale1x.Is1xEntry(", cs);
-        // 1x 只留 1x 条目、2x+ 只留放大模型(对称)
-        Assert.Contains("bool usable = is1x ? is1xEntry : !is1xEntry;", cs);
+        Assert.Contains("bool usable = is1x ? AlhPro.Core.Upscale1x.IsSelectableAt1x(tag) : !is1xEntry;", cs);
         // 只置灰**已存在**的项,绝不碰集合(碰 Items 会触发 WinRT E_INVALIDARG 进程退出,踩过)
         Assert.DoesNotContain("VideoEsrganModelCombo.Items.Add(", cs);
         Assert.DoesNotContain("VideoEsrganModelCombo.Items.Remove", cs);
@@ -170,17 +169,17 @@ public class Anime4kWiringTests
         Assert.DoesNotContain("models-cunet", xaml);
     }
 
-    /// <summary>**1x 时必须把引擎锁到 Real-ESRGAN**(自审抓到的界面谎话):
-    /// 1x 的两个条目都在 Real-ESRGAN 的下拉里,那个下拉只在引擎 = Real-ESRGAN 时显示。
-    /// 【2026-09-25】waifu2x 已从视频页移除 ⇒ 不再有"引擎选 waifu2x 时看到三个 2x 模型"的谎话,
-    /// 但"1x 锁引擎"这套机制本身保留(它同时管"切到 1x 时强制 Real-ESRGAN、离开时恢复用户选择")。</summary>
+    /// <summary>**1x 不再把引擎锁到 Real-ESRGAN**(Item 33 口径):
+    /// 1x 档放开全部真实模型(Real-ESRGAN / Real-CUGAN 都走各自的 1x 缩回路线),
+    /// 引擎由当前选中的模型/统一模型下拉决定;不再有 `_lastEngineIndexBefore1x` 强制切换/恢复逻辑。</summary>
     [Fact]
-    public void One_x_locks_the_engine_to_real_esrgan()
+    public void One_x_no_longer_locks_the_engine_to_real_esrgan()
     {
         var cs = ReadFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
-        Assert.Contains("_lastEngineIndexBefore1x", cs);
-        Assert.Contains("VideoEngineRadios.IsEnabled = false;", cs);
-        Assert.Contains("VideoEngineRadios.IsEnabled = true;", cs);   // 离开 1x 恢复
+        Assert.Contains("AlhPro.Core.Upscale1x.IsSelectableAt1x(tag)", cs);
+        Assert.DoesNotContain("_lastEngineIndexBefore1x", cs);
+        Assert.DoesNotContain("VideoEngineRadios.IsEnabled = false;", cs);
+        Assert.DoesNotContain("VideoEngineRadios.IsEnabled = true;", cs);
     }
 
     /// <summary>不支持的项直接**隐藏**(不只置灰):用户抱怨"要滚过 8 个用不了的才看到能用的"。

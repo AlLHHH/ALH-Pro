@@ -77,13 +77,20 @@ public sealed partial class VideoView
         engine = SelectedEngineName;   // 【2026-09-25 修】原来是二值 `SelectedEngineIsReal ? "realesrgan" : "waifu2x"`,
                                        // 于是选中 Real-CUGAN 时经验库指纹键被记成 "waifu2x" ⇒ 预计用时错配(只影响文字,不影响实跑引擎)。
         double scale = VideoScaleRadios.SelectedIndex switch { 1 => 2, 2 => 3, 3 => 4, _ => 1 };
-        if (VideoScaleRadios.SelectedIndex == 0) scale = 2;   // 1x 缩回:内部按 2x 超分再缩回(自定义分辨率已于 2026-09-25 移除)
+        if (VideoScaleRadios.SelectedIndex == 0)
+        {
+            // 1x 缩回:按当前选中模型的原生倍率超分再缩回(x4-only→4x,animevideov3/Real-CUGAN→2x),
+            // 与 VideoService 的 shrink1xScale 同源,不再硬编码 2x(自定义分辨率已于 2026-09-25 移除)。
+            var (selEngine, selModel) = CurrentEngineModelForDisplay();
+            scale = AlhPro.Core.EngineScalePolicy.Shrink1xEngineScale(selEngine, selModel);
+        }
         int interpScale = AlhPro.Core.InterpScaleMap.Multiplier(CurrentScaleIndex());
         bool dedupOn = DedupCheck.IsChecked == true;
         int vdenoise = DenoiseToggle.IsChecked == true ? AlhPro.Core.DenoiseStrengthOrder.ToPipeline(DenoiseStrengthIndex()) : 0;
         bool postFx = (int)SharpenSlider.Value + (int)ClaritySlider.Value + (int)UsmSlider.Value
             + (int)DetailSlider.Value + (int)PostEdgeSlider.Value > 0;
-        return PerfMemory.Fingerprint(engine, scale, 1920, 1080, interpScale, dedupOn, vdenoise, postFx);
+        return PerfMemory.Fingerprint(engine, scale, 1920, 1080, interpScale, dedupOn, vdenoise, postFx,
+            UpscaleToggle.IsChecked == true, InterpToggle.IsChecked == true, SelectedTargetFps());
     }
 
     /// <summary>取"CPU 预估用的秒/帧(1080p 基准)":经验库同配置实测 与 保守常数 取【较大者】(只增不减)。
@@ -122,10 +129,10 @@ public sealed partial class VideoView
         catch { }
     }
 
-    /// <summary>CPU 回落【内联红字】提示的通用尾巴(2026-10-02 事故:诊断结论多指向"独显被供电/系统关掉",
+    /// <summary>CPU 回落【内联红字】提示的通用尾巴(2026-10-02 事故:诊断结论多指向"独显被系统/GPU 模式关掉",
     /// 而不是"驱动太旧"——所以这里不再写"建议更新显卡驱动",改为可立即执行的排查入口)。</summary>
-    private const string CpuFallbackHintTail = "。多半是独显被系统/供电关掉了(未插电、Eco/仅核显模式、在设备管理器里被禁用):"
-        + "先插上电源点「重新检测」,再按日志/弹窗里的处置逐条排查";
+    private const string CpuFallbackHintTail = "。多半是独显被系统/GPU 模式关掉了(Eco/仅核显模式、在设备管理器里被禁用):"
+        + "先点「重新检测」,再按日志/弹窗里的处置逐条排查";
 
     /// <summary>按当前选中视频刷新 CPU 回落提示(供 RefreshVideoOutSpec 在算完尺寸/帧率后调用)。</summary>
     private void RefreshCpuFallbackHint(double dur, double srcFps, int sw, int sh)

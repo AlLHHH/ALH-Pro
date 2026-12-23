@@ -16,6 +16,11 @@ namespace ALHPro.Views;
 
 public sealed partial class CutoutView : UserControl
 {
+    internal void RefreshProVisibility()
+    {
+        ProFeatureGate.RefreshCombo(ModelCombo);
+    }
+
     private bool _running;
     private bool _suppressEvents = true;   // 构造期(XAML 解析 + 赋默认值 + LoadSettings)抑制 SaveSettings,防止默认值覆盖用户设置;
                                            // 必须"字段初始值就是 true":InitializeComponent() 解析 XAML 时 AutoThresholdCheck 的
@@ -201,14 +206,19 @@ public sealed partial class CutoutView : UserControl
         if (FeatherSlider != null && FeatherVal != null) FeatherVal.Text = ((int)FeatherSlider.Value).ToString();
         if (EdgeSlider != null && EdgeVal != null) EdgeVal.Text = ((int)EdgeSlider.Value).ToString();
         if (MorphSlider != null && MorphVal != null) MorphVal.Text = ((int)MorphSlider.Value).ToString();
-        // 自适应阈值勾选时:手动阈值面板折叠(自动定界接管);取消勾选后展开可手动调整
+        // 自适应阈值勾选时:手动阈值始终可见但禁用并置灰(自动定界接管);取消勾选后恢复可手动调整
         bool autoThr = AutoThresholdCheck != null && AutoThresholdCheck.IsChecked == true;
         if (ManualThresholdPanel != null)
-            ManualThresholdPanel.Visibility = autoThr ? Visibility.Collapsed : Visibility.Visible;
-        if (FgSlider != null) { FgSlider.IsEnabled = !autoThr; FgSlider.Opacity = autoThr ? 0.5 : 1.0; }
-        if (BgSlider != null) { BgSlider.IsEnabled = !autoThr; BgSlider.Opacity = autoThr ? 0.5 : 1.0; }
-        if (FgVal != null) FgVal.Opacity = autoThr ? 0.35 : 0.7;
-        if (BgVal != null) BgVal.Opacity = autoThr ? 0.35 : 0.7;
+            ManualThresholdPanel.Visibility = Visibility.Visible;
+        double thrOpacity = autoThr ? 0.45 : 1.0;
+        if (FgSlider != null) { FgSlider.IsEnabled = !autoThr; FgSlider.Opacity = thrOpacity; }
+        if (BgSlider != null) { BgSlider.IsEnabled = !autoThr; BgSlider.Opacity = thrOpacity; }
+        if (ResetFgBtn != null) { ResetFgBtn.IsEnabled = !autoThr; ResetFgBtn.Opacity = thrOpacity; }
+        if (ResetBgBtn != null) { ResetBgBtn.IsEnabled = !autoThr; ResetBgBtn.Opacity = thrOpacity; }
+        if (FgLabel != null) FgLabel.Opacity = thrOpacity;
+        if (BgLabel != null) BgLabel.Opacity = thrOpacity;
+        if (FgVal != null) FgVal.Opacity = thrOpacity;
+        if (BgVal != null) BgVal.Opacity = thrOpacity;
     }
 
     // 当前计算设备(全局设置):-1 = CPU;≥0 = GPU 编号。
@@ -244,6 +254,7 @@ public sealed partial class CutoutView : UserControl
     // 各滑条单独重置
     private void ResetFgBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (AutoThresholdCheck?.IsChecked == true) return;
         var m = CutoutService.Models[Math.Clamp(ModelCombo.SelectedIndex, 0, CutoutService.Models.Length - 1)];
         FgSlider.Value = m.FgPreset;
         UpdateOptions();
@@ -252,6 +263,7 @@ public sealed partial class CutoutView : UserControl
 
     private void ResetBgBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (AutoThresholdCheck?.IsChecked == true) return;
         var m = CutoutService.Models[Math.Clamp(ModelCombo.SelectedIndex, 0, CutoutService.Models.Length - 1)];
         BgSlider.Value = m.BgPreset;
         UpdateOptions();
@@ -286,6 +298,7 @@ public sealed partial class CutoutView : UserControl
     private sealed class CutoutSettings
     {
         public bool Remember { get; set; }
+        public bool SelectedOnly { get; set; }
         public int Model { get; set; }
         public int Gpu { get; set; }
         public int Fg { get; set; }
@@ -309,10 +322,11 @@ public sealed partial class CutoutView : UserControl
         try
         {
             if (!File.Exists(SettingsFile)) return;
-            var d = System.Text.Json.JsonSerializer.Deserialize<CutoutSettings>(File.ReadAllText(SettingsFile));
+            var d = AlhPro.Core.LocalJson.Read<CutoutSettings>(SettingsFile, why => AppLogger.Warn("Cutout 设置损坏，尝试读取上次备份: " + why));
             if (d is null) return;
             RememberCheck.IsChecked = d.Remember;
             if (!d.Remember) return;
+            SelectedOnlyCheck.IsChecked = d.SelectedOnly;
             // 【2026-09-27 移除「ISNet 动漫」· 老存档三种下标都要迁,少迁一个就是"静默换模型"】
             //   旧顺序:0 birefnet-lite / 1 birefnet / 2 isnet-general-use / 3 isnet-anime / 4 u2net / 5 u2netp
             //   新顺序:0 birefnet-lite / 1 birefnet / 2 isnet-general-use / 3 u2net      / 4 u2netp
@@ -339,13 +353,15 @@ public sealed partial class CutoutView : UserControl
             if (d.PreDenoiseLevel is >= 0 and <= 2) PreDenoiseLevelCombo.SelectedIndex = d.PreDenoiseLevel;
             PreUpscaleCheck.IsChecked = d.PreUpscale;
             // 输出目录恢复(此前只存不读 → 记忆双重丢失,已修)
-            if (!string.IsNullOrWhiteSpace(d.OutDir) && Directory.Exists(d.OutDir))
+            // 移动盘离线时也显示已保存的路径，执行时再检查。
+            if (!string.IsNullOrWhiteSpace(d.OutDir))
             {
                 OutDirBox.Text = d.OutDir;
                 _customOutDir = d.OutDir;
             }
         }
         catch { /* 读取失败用默认值 */ }
+        finally { UpdateOptions(); }   // 恢复设置后立即同步手动阈值的启用/置灰态
     }
 
     private void SaveSettings()
@@ -356,6 +372,7 @@ public sealed partial class CutoutView : UserControl
             var d = new CutoutSettings
             {
                 Remember = RememberCheck.IsChecked == true,
+                SelectedOnly = SelectedOnlyCheck.IsChecked == true,
                 Model = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1),
                 Fg = (int)FgSlider.Value,
                 Bg = (int)BgSlider.Value,
@@ -369,9 +386,9 @@ public sealed partial class CutoutView : UserControl
                 OutDir = _customOutDir ?? "",
             };
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
-            File.WriteAllText(SettingsFile, System.Text.Json.JsonSerializer.Serialize(d));
+            AppSettings.WriteAtomic(SettingsFile, System.Text.Json.JsonSerializer.Serialize(d), flushToDisk: false);
         }
-        catch { /* 保存失败忽略 */ }
+        catch (Exception ex) { AppLogger.Warn("CutoutView 保存上次参数失败: " + ex.Message); }
     }
 
     private void UpdateRunState()
@@ -792,6 +809,23 @@ public sealed partial class CutoutView : UserControl
             await ShowErrorAsync($"未找到抠图模型「{cutModel.Label}」({cutModel.FileName}) — 安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 ALHPro_v1.5.0_Setup.exe 覆盖安装修复(不会丢失设置与输出文件);或换用其它已安装的模型");
             return;
         }
+        // 预处理(抠图前降噪/超分 2x)固定走 CPU,依赖可选组件 waifu2x:开启时在 _running=true 之前预检,
+        // 避免整批跑到预处理才逐张失败(waifu2x 不在 CheckEngines 必检项里,缺失时页面仍可正常抠图)。
+        if (PreDenoiseCheck.IsChecked == true || PreUpscaleCheck.IsChecked == true)
+        {
+            var waifuExe = EngineService.FindWaifu2x();
+            if (waifuExe == null)
+            {
+                await ShowErrorAsync("已开启「抠图前降噪 / 抠图前超分 2x」预处理，但未找到所需的 waifu2x 引擎(engines\\waifu2x 缺失) — 请关闭预处理，或重新运行 ALHPro_v1.5.0_Setup.exe 完整安装包修复引擎文件");
+                return;
+            }
+            var waifuModelDir = Path.Combine(Path.GetDirectoryName(waifuExe)!, "models-cunet");
+            if (!Directory.Exists(waifuModelDir))
+            {
+                await ShowErrorAsync("已开启「抠图前降噪 / 抠图前超分 2x」预处理，但缺少 waifu2x 模型 models-cunet — 请关闭预处理，或重新运行 ALHPro_v1.5.0_Setup.exe 完整安装包修复模型文件");
+                return;
+            }
+        }
         // 输出目录:多张时创建子文件夹(WebP 转码件优先用原始目录,避免落到应用私有目录)
         // 【修复 进程退出+永久长时间无响应】目录创建/路径拼接原先在 _running=true 之后、且在 try 之外:
         // 用户手填的路径含非法字符或盘满/只读时,Path.Combine/Directory.CreateDirectory 抛异常,
@@ -922,7 +956,7 @@ public sealed partial class CutoutView : UserControl
                 var baseName = !string.IsNullOrWhiteSpace(item.CustomName)
                     ? item.CustomName
                     : Path.GetFileNameWithoutExtension(item.Path) + "_抠图";
-                var outPath = UpscaleView.UniquePath(outDir, baseName + "_" + UpscaleView.ModelShort(modelKey) + ".png");
+                var outPath = Path.Combine(outDir, baseName + "_" + UpscaleView.ModelShort(modelKey) + ".png");
                 string? tmpDenoise = null, tmpUp = null, tmpExif = null;
                 try
                 {
@@ -942,7 +976,7 @@ public sealed partial class CutoutView : UserControl
                         progress.Report((0, $"预处理降噪 {item.Name}..."));
                         Log($"  预处理降噪(1x 降噪,强度{"弱中强"[preDenoiseLevel - 1]})...");
                         await EngineService.UpscaleAsync(srcPath, tmpDenoise, "waifu2x",
-                            "models-cunet", 1, preDenoiseLevel, CurrentGpuId, false, progress, ct);
+                            "models-cunet", 1, preDenoiseLevel, CutoutGpuId, false, progress, ct);
                         srcPath = tmpDenoise;
                     }
                     if (preUpscale)
@@ -951,14 +985,16 @@ public sealed partial class CutoutView : UserControl
                         progress.Report((0, $"预处理超分 {item.Name}..."));
                         Log("  预处理超分(2x)...");
                         await EngineService.UpscaleAsync(srcPath, tmpUp, "waifu2x",
-                            "models-cunet", 2, 0, CurrentGpuId, false, progress, ct);
+                            "models-cunet", 2, 0, CutoutGpuId, false, progress, ct);
                         srcPath = tmpUp;
                     }
-                    await CutoutService.CutoutAsync(srcPath, outPath, modelKey,
+                    using var pending = new PendingImageOutput(outDir);
+                    await CutoutService.CutoutAsync(srcPath, pending.TempPath, modelKey,
                         fgThreshold, bgThreshold, featherRadius, edgeStrength, CutoutGpuId,
                         morphStrength: (int)MorphSlider.Value,
                         autoThreshold: AutoThresholdCheck.IsChecked == true,
                         progress: progress, ct: ct);
+                    outPath = await pending.PublishAsync(outPath, ct);
                 }
                 catch (OperationCanceledException)
                 {
@@ -966,10 +1002,8 @@ public sealed partial class CutoutView : UserControl
                 }
                 catch (Exception ex)
                 {
-                    // 失败时清理本次已生成的不完整输出,避免"失败却有文件"的误解
-                    try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
                     AppLogger.Error($"抠图失败: {item.Name}", ex);
-                    Log($"  ✗ 失败:{ex.Message}(不完整输出已清理)");
+                    Log($"  ✗ 失败:{ex.Message}");
                     item.StatusText = "✗ 失败";
                     failCount++;
                     continue;   // 单张失败,继续下一张
@@ -1079,20 +1113,7 @@ public sealed partial class CutoutView : UserControl
     private void Log(string msg)
     {
         AppLogger.Info(msg);   // 同步写诊断日志文件
-        var line = $"[{DateTime.Now:HH:mm:ss}] {msg}";
-        // 【包起来】文本刷新 + ScrollViewer.ChangeView 是 WinRT/原生调用,布局繁忙时会抛 COMException
-        // (0x80070490)/LayoutCycleException;日志文件已落盘,界面刷不动不能让整个任务陪葬。
-        try
-        {
-            var text = TaskLogText.Text;
-            TaskLogText.Text = text == "日志:等待任务..." ? line : text + "\n" + line;
-            // 自动清理:超过 200 行,删除最旧的一半
-            var lines = TaskLogText.Text.Split('\n');
-            if (lines.Length > 200)
-                TaskLogText.Text = string.Join("\n", lines.Skip(80)) + "\n";
-            TaskLogScroll.ChangeView(null, TaskLogScroll.ScrollableHeight, null, true);
-        }
-        catch (Exception ex) { VideoView.NoteUiRefreshFailure("抠图日志追加/自动滚动", ex); }
+        TaskLogDisplay.Append(TaskLogScroll, TaskLogText, msg);
     }
 
     private void CancelBtn_Click(object sender, RoutedEventArgs e)

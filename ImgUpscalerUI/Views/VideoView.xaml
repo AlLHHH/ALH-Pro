@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <UserControl
     x:Class="ALHPro.Views.VideoView"
+    xmlns:local="using:ALHPro.Views"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -46,25 +47,22 @@
                          ("在右侧选中视频后可设置开始/结束时间"):代码根本引用不到它 ⇒ 永远不会显示。
                          裁剪的说明现在在右侧时间线区域里(拖动手柄那一段),这里不留死元素。 -->
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}" Margin="0,-3,0,-3"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
 
-                    <TextBlock Text="视频超分" Style="{StaticResource SectionTitle}"/>
-                    <CheckBox x:Name="UpscaleToggle" Content="启用超分(逐帧放大)" ToolTipService.ToolTip="逐帧 AI 放大画面"
+                    <CheckBox x:Name="UpscaleToggle" Content="启用超分" AutomationProperties.Name="启用超分"
+                              ToolTipService.ToolTip="逐帧 AI 放大画面"
                               IsChecked="True" Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <StackPanel x:Name="UpscaleOptionsPanel" Spacing="10" Visibility="Collapsed">
+                    <StackPanel x:Name="UpscaleOptionsPanel" Spacing="14" Padding="0,10,0,0" Visibility="Collapsed">
 
                     <TextBlock Text="放大倍数" Style="{StaticResource SectionTitle}"/>
-                    <RadioButtons x:Name="VideoScaleRadios" SelectedIndex="1" ToolTipService.ToolTip="输出放大倍数(3x 内部按引擎支持倍数处理)"
+                    <RadioButtons x:Name="VideoScaleRadios" MaxColumns="4" HorizontalAlignment="Left"
+                                  AutomationProperties.Name="放大倍数" SelectedIndex="1" ToolTipService.ToolTip="输出放大倍数"
                                   SelectionChanged="Combo_Changed">
-                        <!-- 【2026-09-21 用户定案:1x 档整体换成 Anime4K 修复】
-                             旧文案是「1x 超分（2x 放大后缩回）」—— 那条路我们自己早就实测判定是**错的用法**:
-                             缩回会把细节又缩掉(源 detail 1176 → 818,比原片还软),同类软件根本不提供这种组合。
-                             新做法:Anime4K 着色器(libplacebo + custom_shader_path)在**原分辨率**上做修复+锐化,不放大也不缩回。
-                             实测(用户自己的 1080p 片子,同帧):边宽 6.76 → **5.96**、纹理 detail 不丢、与源细节层相关 0.909、
-                             代价**平坦区噪声 1.74×**;与开源 Anime4K 着色器的 Anime4K 逐帧 44.4 dB = 同一处理。
-                             ⚠ 回退:本机探测不过(缺 Vulkan/libplacebo)时自动退回旧的「2x 超分后缩回」并写日志,绝不让整批失败。 -->
-                        <RadioButton x:Name="VScale1xRadio" Content="1x 修复"
-                                     ToolTipService.ToolTip="1x 修复(不放大,画面尺寸不变):用 Anime4K 着色器在原分辨率做修复+锐化。&#x0a;「动漫 · Anime4K 修复(快)」= 开源着色器在原分辨率做修复+锐化,不跑超分模型,约 15 FPS@1080p,适合有压缩损伤/偏软的素材。&#x0a;Anime4K 需要能用的 Vulkan 显卡(探测不过会自动改为「按 2x 超分后缩回原尺寸」并写日志)。"/>
+                        <!-- 【2026-12-18 Item33】1x 档全模型放开:Anime4K 走着色器原分辨率修复+锐化;
+                             其他模型按各自原生倍率(2x 或 4x)超分后高质量缩回原尺寸;2x+ 仍按所选模型放大/缩回。
+                             1x 不再锁死引擎,Real-CUGAN 模型同样可选;选 Anime4K 时着色器探测不过自动改为按官方模型超分后缩回。 -->
+                        <RadioButton x:Name="VScale1xRadio" Content="1x"
+                                     ToolTipService.ToolTip="1x 修复(不放大,画面尺寸不变):选「动漫 · Anime4K 修复(快)」时用 Anime4K 着色器在原分辨率做修复+锐化(不跑超分模型,约 15 FPS@1080p,适合有压缩损伤/偏软的素材,需要能用的 Vulkan 显卡,探测不过会自动改为「按 2x 超分后缩回原尺寸」并写日志);选其他模型时按各自原生倍率(2x 或 4x)超分后缩回原尺寸。"/>
                         <RadioButton x:Name="VScale2xRadio" Content="2x"/>
                         <RadioButton x:Name="VScale3xRadio" Content="3x"/>
                         <RadioButton x:Name="VScale4xRadio" Content="4x"/>
@@ -81,13 +79,6 @@
                                新条目只能加在这个位置,不能插到中间。 -->
                         <!-- (入口已移除,见上) -->
                     </RadioButtons>
-                    <!-- 【2026-09-27】1x 现在只有**一个**条目(动漫 · Anime4K 修复)——「现实 · 1x 修复」按用户要求下线,
-                         这句静态兜底文案也要跟着说清"两个都在做什么" —— 运行时那行是动态的(见 OneXScaleHint)。 -->
-                    <TextBlock x:Name="ScaleHint" Visibility="Collapsed" Text="2x 及以上由超分模型放大，倍率越高越慢、显存占用越大"
-                               Style="{StaticResource HintText}" TextWrapping="Wrap"/>
-
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}" Margin="0,-3,0,-3"/>
-
                     <TextBlock Text="超分引擎" Style="{StaticResource SectionTitle}" Visibility="Collapsed"/>
                     <!-- 【2026-09-25 用户裁定:视频页移除 waifu2x】原话「禁用吧 直接删掉在视频页面」
                          —— waifu2x 在视频上的观感远差于图片(TTA 写死 false / -n 挂在降噪开关后面
@@ -107,7 +98,7 @@
                     <!-- 【2026-12-06 与专业版对齐】统一单一大展开框：按「通用 / 动漫」分组展示免费模型与金色「专业版」占位项，
                          底层与隐藏的 VideoEngineRadios / VideoEsrganModelCombo / VideoRealcuganModelCombo 双向同步，100% 兼容老配置与契约测试。 -->
                     <ComboBox x:Name="UnifiedVideoModelCombo" HorizontalAlignment="Stretch" MaxDropDownHeight="600"
-                              ToolTipService.ToolTip="视频超分模型（按通用 / 动漫分组展示，悬停各项查看说明；带金色「专业版」徽章的模型仅在专业版可用）"
+                              ToolTipService.ToolTip="视频超分模型（按通用 / 动漫分组展示，悬停各项查看说明）"
                               SelectionChanged="UnifiedVideoModelCombo_SelectionChanged"
                               DropDownOpened="UnifiedVideoModelCombo_DropDownOpened"
                               DropDownClosed="UnifiedVideoModelCombo_DropDownClosed"
@@ -211,25 +202,19 @@
                         </ComboBoxItem>
                     </ComboBox>
                     </StackPanel>
-                    <!-- 超分模型下拉正下方的提示(用户要求:放在模型下拉正下方)
-                         【2026-09-13 用户要求】4x 那条不再是"红色警告":改用普通提示样式(中性灰 HintText)、文案里也不带 ⚠ 图标。
-                         它说明的是"该模型只有 4x 权重"这一事实,不是错误,没必要用告警色吓人。
-                         【2026-09-21 用户:"提示太长了 导致界面被下移"】根因不是文案长度,而是**这行在有/无之间切换**:
-                            它一出现就把下面所有控件顶下去(实测 39px)。
-                         【2026-12-08 用户:"下拉正下方有一块空白"】普通模型分支原先写空串,占位行就变成一条空白;
-                            现在普通模型也显示一句短提示。
-                         【2026-12-08 补验收】普通 / 1x / 仅 4x 权重三种文案都可能超过栏宽 ⇒ 正文 NoWrap + 字符省略,
-                            始终只占一行;悬停提示挂当前完整文案(自动换行,MaxWidth 440)。不写死高度,
-                            系统字号放大时行高随字体走,三态之间行高一致,不再推动下方控件。 -->
-                    <TextBlock x:Name="EsrganModelHint" Text="悬停可查看模型说明；金色项需专业版"
+                    <!-- 仅在当前倍率或模型需要说明时显示。 -->
+                    <TextBlock x:Name="EsrganModelHint" Visibility="Collapsed"
                                TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                Style="{StaticResource HintText}" Margin="0,2,0,0"/>
+                    <local:BlurRepairProEntry x:Name="BlurRepairRow"/>
                     </StackPanel>
-                    <TextBlock Text="视频降噪" Style="{StaticResource SectionTitle}"/>
-                    <CheckBox x:Name="DenoiseToggle" Content="启用视频降噪"
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
+                    <StackPanel x:Name="SecDenoise" Spacing="14">
+                    <StackPanel Spacing="0">
+                    <CheckBox x:Name="DenoiseToggle" Content="启用降噪" AutomationProperties.Name="启用降噪"
                               ToolTipService.ToolTip="降噪强度只有 弱 / 中 / 强 三档。建议从弱档开始，画面干净时可关闭。"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <StackPanel x:Name="DenoiseOptionsPanel" Spacing="10" Visibility="Collapsed">
+                    <StackPanel x:Name="DenoiseOptionsPanel" Spacing="14" Padding="0,10,0,0" Visibility="Collapsed">
                     <TextBlock x:Name="DenoiseKindLabel" Text="降噪算法" Style="{StaticResource SectionTitle}"/>
                     <ComboBox x:Name="DenoiseKindCombo" SelectedIndex="0" SelectionChanged="Combo_Changed"
                               ToolTipService.ToolTip="单帧噪点选 nlmeans，帧间闪烁选 hqdn3d，两者都有时用默认组合。快速运动的画面使用 hqdn3d 时可能出现拖影。">
@@ -257,12 +242,15 @@
                     </StackPanel>
 
                     </StackPanel>
-                    <CheckBox x:Name="PostAdjustToggle" Content="视频调整 (后处理)"
-                              AutomationProperties.Name="视频调整（后处理）"
-                              ToolTipService.ToolTip="展开或收起视频调整（后处理）参数：锐化、清晰、钝化蒙版、保留细节、边缘增强等"
+                    </StackPanel>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
+                    <StackPanel Spacing="0">
+                    <CheckBox x:Name="PostAdjustToggle" Content="启用增强"
+                              AutomationProperties.Name="启用增强"
+                              ToolTipService.ToolTip="展开或收起增强参数：锐化、清晰、钝化蒙版、保留细节、边缘增强等"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <StackPanel x:Name="PostOptionsPanel" Spacing="6" Visibility="Collapsed">
-                    <StackPanel Spacing="2">
+                    <StackPanel x:Name="PostOptionsPanel" Spacing="14" Padding="0,10,0,0" Visibility="Collapsed">
+                    <StackPanel Spacing="14">
                         <Grid ColumnSpacing="8" ToolTipService.ToolTip="锐化:只提细节,带阈值保护平坦区与噪点(实测 50 档只掉 0.35 dB;旧版会让边缘区掉 4.9 dB、白边和锯齿明显)">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="78"/>
@@ -354,17 +342,19 @@
                                 ToolTipService.ToolTip="把所有后处理参数清零"/>
                     </StackPanel>
                     </StackPanel>
+                    </StackPanel>
+                    </StackPanel>
 
                     <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
 
-                    <TextBlock Text="补帧 (RIFE)" Style="{StaticResource SectionTitle}"/>
-                    <CheckBox x:Name="InterpToggle" Content="启用补帧(生成中间帧)" ToolTipService.ToolTip="补帧:在原帧之间脑补出中间帧,让动作更流畅(动画/电影感)"
+                    <CheckBox x:Name="InterpToggle" Content="启用补帧" AutomationProperties.Name="启用补帧"
+                              ToolTipService.ToolTip="补帧:在原帧之间脑补出中间帧,让动作更流畅(动画/电影感)"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <StackPanel x:Name="InterpOptionsPanel" Spacing="10" Visibility="Collapsed">
+                    <StackPanel x:Name="InterpOptionsPanel" Spacing="14" Padding="0,10,0,0" Visibility="Collapsed">
 
-                    <TextBlock Text="补帧模型" Style="{StaticResource SectionTitle}"/>
                     <ComboBox x:Name="InterpModelCombo" HorizontalAlignment="Stretch" MaxDropDownHeight="420"
-                              ToolTipService.ToolTip="补帧模型：3 个免费模型 + 5 个金色「专业版」模型（点击专业版模型只会弹出说明并自动回到上次的免费模型，不改动设置）。&#x0a;悬停每一项看说明、速度与模型大小；3 个免费 RIFE 模型都支持 3x/4x/12x/16x 与指定帧率。&#x0a;以前选过 动漫专用 / 高清 / 超高清 / 经典兼容 的话，设置会自动改用 v4.13。"
+                              AutomationProperties.Name="补帧模型"
+                              ToolTipService.ToolTip="补帧模型：悬停每一项看说明、速度与模型大小；3 个免费 RIFE 模型都支持 3x/4x/12x/16x 与指定帧率。&#x0a;以前选过 动漫专用 / 高清 / 超高清 / 经典兼容 的话，设置会自动改用 v4.13。"
                               SelectedIndex="0" SelectionChanged="Combo_Changed">
                         <!-- 【2026-09-16 用户裁决:只留 13 + 一个兼容性强的】下拉从 7 项精简到 2 项;
                              【2026-09-24 用户裁决:把 v4.26 作为第 3 支加回来】现在是 3 项。
@@ -379,25 +369,25 @@
                              但**存的 2 会被解释成 v4.26**(2026-09-16 之前 2 曾是「动漫专用」)—— 已下架 8 天,且两支都是 v4 补帧模型,不会退出,
                              这里如实记一笔而不做迁移:补帧侧没有 VideoModelOrder 那样的序号迁移表。
                              老 4 项的权重仍在 alh-pro\_retired_rife\(装机包因此小约 226MB),要恢复就搬回 engines\rife\ 并把本段改回来。 -->
-                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.13（推荐）"
-                                      ToolTipService.ToolTip="通用 · RIFE v4.13（推荐）：官方 RIFE 的常用实现；官方文档的模型表最新只列到 v4.6，v4.13 比它更新。&#x0a;本工程推荐：支持任意帧数精确补齐、3x/4x/12x/16x，最稳。&#x0a;速度：1080p 约 0.06~0.09 秒/输出帧。&#x0a;模型大小：10.3 MB。">
+                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.13"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.13：官方 RIFE 的常用实现；官方文档的模型表最新只列到 v4.6，v4.13 比它更新。&#x0a;本工程推荐：支持任意帧数精确补齐、3x/4x/12x/16x，最稳。&#x0a;速度：1080p 约 0.06~0.09 秒/输出帧。&#x0a;模型大小：10.3 MB。">
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · RIFE v4.13（推荐）" VerticalAlignment="Center"/>
+                                <TextBlock Text="通用 · RIFE v4.13" VerticalAlignment="Center"/>
                             </StackPanel>
                         </ComboBoxItem>
-                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.6（备用）"
-                                      ToolTipService.ToolTip="通用 · RIFE v4.6（备用）：官方 README 模型表里的 4.6 版（上游 4.6）。&#x0a;与 v4.13 同架构、功能完全一样（3x/4x、指定帧率都支持），效果与稳定性略逊；留作 v4.13 在你机器上出问题时的备用。&#x0a;模型大小：10.1 MB。">
+                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.6"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.6：官方 README 模型表里的 4.6 版（上游 4.6）。&#x0a;与 v4.13 同架构、功能完全一样（3x/4x、指定帧率都支持），效果与稳定性略逊；留作 v4.13 在你机器上出问题时的备用。&#x0a;模型大小：10.1 MB。">
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · RIFE v4.6（备用）" VerticalAlignment="Center"/>
+                                <TextBlock Text="通用 · RIFE v4.6" VerticalAlignment="Center"/>
                             </StackPanel>
                         </ComboBoxItem>
                         <!-- 【2026-09-24 末尾追加】第 3 支。加它是因为它实测与 v4.13 同档速度,
                              且用的是同一份 rife-ncnn-vulkan-2026.exe —— 不需要新引擎、不需要新 exe。
                              ⚠ 顺序即序号,只许追加:2 = rife-v4.26。 -->
-                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.26（新）"
-                                      ToolTipService.ToolTip="通用 · RIFE v4.26（新）：RIFE 4.26 的模型权重（上游 Practical-RIFE 系列，权重与代码同为 MIT 许可）。&#x0a;本机实测（1080p，同素材）约 80~93 ms/输出帧，与 v4.13 同档（两次独立实测互有快慢，没有稳定差距）。&#x0a;功能：同 v4.13/v4.6，支持 3x/4x/12x/16x 与指定帧率。&#x0a;模型大小：10.9 MB。">
+                        <ComboBoxItem AutomationProperties.Name="通用 · RIFE v4.26"
+                                      ToolTipService.ToolTip="通用 · RIFE v4.26：RIFE 4.26 的模型权重（上游 Practical-RIFE 系列，权重与代码同为 MIT 许可）。&#x0a;本机实测（1080p，同素材）约 80~93 ms/输出帧，与 v4.13 同档（两次独立实测互有快慢，没有稳定差距）。&#x0a;功能：同 v4.13/v4.6，支持 3x/4x/12x/16x 与指定帧率。&#x0a;模型大小：10.9 MB。">
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · RIFE v4.26（新）" VerticalAlignment="Center"/>
+                                <TextBlock Text="通用 · RIFE v4.26" VerticalAlignment="Center"/>
                             </StackPanel>
                         </ComboBoxItem>
                         <!-- 【2026-12-06 · 免费版金标专业版入口】末尾追加 5 支 ALH Pro 专业版补帧模型占位项。
@@ -414,9 +404,9 @@
                                 </ToolTip>
                             </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · RIFE v4.9" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                <TextBlock Text="通用 · RIFE v4.9" VerticalAlignment="Center" Opacity="0.58"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
@@ -431,9 +421,9 @@
                                 </ToolTip>
                             </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · RIFE v4.13-lite" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                <TextBlock Text="通用 · RIFE v4.13-lite" VerticalAlignment="Center" Opacity="0.58"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
@@ -448,9 +438,9 @@
                                 </ToolTip>
                             </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="通用 · RIFE v4.26-large" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                <TextBlock Text="通用 · RIFE v4.26-large" VerticalAlignment="Center" Opacity="0.58"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
@@ -465,9 +455,9 @@
                                 </ToolTip>
                             </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="真人 · IFRNet" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                <TextBlock Text="真人 · IFRNet" VerticalAlignment="Center" Opacity="0.58"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
@@ -482,22 +472,19 @@
                                 </ToolTip>
                             </ToolTipService.ToolTip>
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <TextBlock Text="真人 · EMA-VFI" VerticalAlignment="Center" Opacity="0.78"/>
-                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                    <TextBlock Text="专业版" FontSize="11" FontWeight="SemiBold" Foreground="#FFF5C84C"/>
+                                <TextBlock Text="真人 · EMA-VFI" VerticalAlignment="Center" Opacity="0.58"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
                                 </Border>
                             </StackPanel>
                         </ComboBoxItem>
                     </ComboBox>
-                    <!-- 补帧模型的简短提示随选择更新，完整说明保留在下拉项中；金色项需专业版。 -->
+                    <!-- 补帧模型的简短提示随选择更新，完整说明保留在下拉项中。 -->
                     <TextBlock x:Name="InterpModelHint" Style="{StaticResource HintText}" TextWrapping="Wrap"
-                               Text="推荐 v4.13，支持指定帧率；金色项需专业版。"/>
+                               Text="推荐 v4.13，支持指定帧率。"/>
 
-                    <Button x:Name="FpsToggleBtn" Content="视频帧率 ▾" HorizontalAlignment="Stretch"
-                            Click="FpsToggleBtn_Click"
-                            ToolTipService.ToolTip="输入帧率设置:各视频默认帧率 / 帧率偏移 / 单独调整各视频帧率。
-默认「各视频默认帧率」=每个视频按自身原始帧率处理,无需任何设置。"/>
-                    <StackPanel x:Name="FpsPanel" Spacing="8" Margin="0,8,0,4" Visibility="Collapsed">
+                    <TextBlock Text="视频帧率" Style="{StaticResource SectionTitle}"/>
+                    <StackPanel x:Name="FpsPanel" Spacing="8" Margin="0,0,0,4">
                         <RadioButtons x:Name="FpsModeRadios" SelectedIndex="0"
                                       SelectionChanged="Combo_Changed">
                             <RadioButton Content="各视频默认帧率(原帧率)"/>
@@ -507,7 +494,7 @@
 
                         <!-- 模式 0:默认帧率(无额外控件) -->
                         <TextBlock x:Name="FpsDefaultHint"
-                                   Text="各视频按自身原始帧率处理(自动探测),无需任何设置。"
+                                   Text="每个视频使用自己的原始帧率。"
                                    Style="{StaticResource HintText}" TextWrapping="Wrap"/>
 
                         <!-- 模式 1:帧率偏移(滑条) -->
@@ -601,28 +588,72 @@
                          VideoService 的 `sourceIsVfr`(ProbeVfrAsync 的时间戳判据)。
                          VideoSettings.VfrMode/VfrExpanded 字段保留(反序列化兼容),读取忽略、写回写 0/false。 -->
 
-                    </StackPanel>
-                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
-
-                    <CheckBox x:Name="DedupCheck" Content="启用去重复帧"
-                              ToolTipService.ToolTip="可单独去重，也可在补帧前去掉连续重复的画面。"
-                              AutomationProperties.HelpText="可单独去重，也可在补帧前去重。细微动作可能被删，建议先预览。"
+                    <!-- 【默认关(2026-09-15 用户定调)】转场识别 = 可开可关:用户自己决定要不要切点保护。
+                         启动默认**不勾** = 与重置路径、AlhPro.Core.SceneDefaultPolicy.DefaultScene 三处一致;
+                         老用户文件里的值(bind 到 Scene)**一律保留** —— 升级不改变他的勾选(迁移只对齐版本号)。
+                         勾上与不勾都管**两条路径**(普通分段 / 平滑时间轴),不存在"某条路忽略开关"。 -->
+                    <CheckBox x:Name="SceneCheck" Content="启用转场识别"
+                              AutomationProperties.Name="启用转场识别"
+                              ToolTipService.ToolTip="启用补帧后可勾选。识别到镜头切换时停止跨镜头插帧，误判时可能少插一帧。取消勾选后，镜头切换处可能出现鬼影。&#10;实测同一切点的帧间差异从 19.72 提高到 82.62，开启前后均为 179 帧。&#10;转场阈值现在可调了，滑块的数值真的进判定。默认值 0.30 沿用原判据。"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <StackPanel x:Name="DedupOptionsPanel" Spacing="8" Visibility="Collapsed">
+                    <StackPanel x:Name="SceneOptionsPanel" Visibility="Collapsed" Padding="0,8,0,0">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="去重模式" VerticalAlignment="Center" FontSize="12"/>
-                        <ComboBox x:Name="DedupModelCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                  AutomationProperties.Name="去重模式" SelectedIndex="0" SelectionChanged="Combo_Changed"
-                                  ToolTipService.ToolTip="一般选智能检测。已知动画拍数时选动漫模式，需要调参时选手动模式。">
-                            <ComboBoxItem Content="智能检测" ToolTipService.ToolTip="自动识别画面每隔几帧变化一次，再按这个节奏采样。"/>
-                            <ComboBoxItem Content="动漫模式" ToolTipService.ToolTip="按动画拍数采样。例如，24 fps 的一拍二动画每秒有 12 帧不同的画面。"/>
-                            <ComboBoxItem Content="手动模式" ToolTipService.ToolTip="指定内容帧率，或选择逐帧检测算法并调整阈值。"/>
-                        </ComboBox>
+                        <TextBlock Text="转场阈值" VerticalAlignment="Center" FontSize="12"
+                                       ToolTipService.ToolTip="调低可识别更多切点，处理时间可能变长。调高只识别明显切换，可能漏掉部分转场。"/>
+                        <Slider Margin="0" x:Name="SceneSlider" Grid.Column="1"
+                                Minimum="0.15" Maximum="0.9" StepFrequency="0.05" Value="0.3"
+                                ValueChanged="Slider_Changed"
+                                    ToolTipService.ToolTip="默认 0.30。调低更敏感，调高可减少误判。"/>
+                        <TextBlock x:Name="SceneVal" Grid.Column="2" Text="0.30" MinWidth="44"
+                                   HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
+                        <Button x:Name="ResetSceneBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="scene" Click="ResetSceneBtn_Click"
+                                AutomationProperties.Name="重置 转场阈值"
+                                    ToolTipService.ToolTip="将转场阈值恢复为 0.30"/>
                     </Grid>
+                    </StackPanel>
+
+                    </StackPanel>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
+
+                    <!-- 【2026-09-22 用户裁决:「最短补帧段」整块撤销(规则 + 开关)】这里原来是
+                         「最短补帧段 60 帧(减少引擎启动)」勾选框。撤掉的理由(照实留档,免得后人再加一次):
+                         它确实能减少补帧引擎的冷启动次数,但方式是拿"鬼影防线"换速度 —— 被它合并掉的切点处
+                         会照常插帧,那恰好是真转场时就插出一帧跨切混合;而用户原来那套"引擎启动太慢"的问题,
+                         用上面的「转场阈值」滑块就能解决,且不牺牲任何保护(调大 = 少判切点 = 引擎同样少启动,
+                         保留下来的切点照样受保护)。另外按本工程实测,引擎冷启动 1~1.2 秒、补帧约 72 ms/帧,
+                         一次启动约合 20 帧的耗时,60 帧这个门槛本身也偏保守过头。
+                         规则本体(MinSegmentLen / ApplyMinSegmentLen)已从 AlhPro.Core 删除,留档在那边;
+                         【老设置/老预设里的 SceneMinSegment 字段】不再读取也不再写出(System.Text.Json 忽略未知属性,
+                         不会影响读盘);预设快照里若带着它也无害。 -->
+
+                    <CheckBox x:Name="DedupCheck" Content="启用去重复帧"
+                              AutomationProperties.Name="启用去重复帧"
+                              ToolTipService.ToolTip="可单独去重，也可在补帧前去掉连续重复的画面。"
+                              Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    <StackPanel x:Name="DedupOptionsPanel" Spacing="8" Padding="0,10,0,0" Visibility="Collapsed">
+                    <TextBlock Text="去重复帧模型" Style="{StaticResource SectionTitle}"/>
+                    <ComboBox x:Name="DedupModelCombo" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="去重复帧模型" SelectedIndex="0" SelectionChanged="Combo_Changed"
+                              ToolTipService.ToolTip="一般选智能检测。已知动画拍数时选动漫模式，需要调参时选手动模式。">
+                        <ComboBoxItem Content="智能检测" ToolTipService.ToolTip="自动识别画面每隔几帧变化一次，再按这个节奏采样。"/>
+                        <ComboBoxItem Content="动漫模式" ToolTipService.ToolTip="按动画拍数采样。例如，24 fps 的一拍二动画每秒有 12 帧不同的画面。"/>
+                        <ComboBoxItem Content="手动模式" ToolTipService.ToolTip="指定内容帧率，或选择逐帧检测算法并调整阈值。"/>
+                        <ComboBoxItem Tag="pro:dedup-more" AutomationProperties.Name="更多（专业版）"
+                                      ToolTipService.ToolTip="更多去重模式，点击了解专业版。">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="更多" VerticalAlignment="Center" Opacity="0.58"/>
+                                <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                    <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
+                                </Border>
+                            </StackPanel>
+                        </ComboBoxItem>
+                    </ComboBox>
                     <Grid x:Name="DedupSmartRow" ColumnSpacing="8" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -696,6 +727,7 @@
                             </Grid.RowDefinitions>
                             <TextBlock Text="内容帧率" VerticalAlignment="Center" FontSize="12"/>
                             <TextBox x:Name="ContentFpsBox" Grid.Column="1" HorizontalAlignment="Stretch"
+                                     TextChanged="Text_Changed"
                                      AutomationProperties.Name="内容帧率" PlaceholderText="如 12" InputScope="Number" FontSize="12"
                                      ToolTipService.ToolTip="填写每秒不同画面的数量，软件将按该帧率均匀采样。"/>
                             <Button Grid.Column="2" Content="保存" FontSize="12" Padding="10,4"
@@ -815,81 +847,16 @@
                                     AutomationProperties.Name="重置 相似度阈值"/>
                         </Grid>
                         <!-- 帧差+SSIM:微动防线(局部动作保护:口型/眨眼/手指) -->
-                        <CheckBox x:Name="ManualProtectSmallMotionCheck" Content="微动防线(防口型/眨眼误删)" Margin="0,2,0,0"
+                        <CheckBox x:Name="ManualProtectSmallMotionCheck" Checked="Options_Changed" Unchecked="Options_Changed" Content="微动防线(防口型/眨眼误删)" Margin="0,2,0,0"
                                   IsChecked="True" FontSize="12"
                                   ToolTipService.ToolTip="使用帧差和 SSIM 时，即使整幅画面变化很小，也尽量保留口型、眨眼或手指动作。"/>
                     </StackPanel>
-                    <TextBlock x:Name="DedupHint" Style="{StaticResource HintText}" TextWrapping="Wrap"
-                               Text="口型、眨眼等细微动作可能被删，建议先预览。"/>
                     </StackPanel>
 
-                    <!-- 【默认关(2026-09-15 用户定调)】转场识别 = 可开可关:用户自己决定要不要切点保护。
-                         启动默认**不勾** = 与重置路径、AlhPro.Core.SceneDefaultPolicy.DefaultScene 三处一致;
-                         老用户文件里的值(bind 到 Scene)**一律保留** —— 升级不改变他的勾选(迁移只对齐版本号)。
-                         勾上与不勾都管**两条路径**(普通分段 / 平滑时间轴),不存在"某条路忽略开关"。 -->
-                    <CheckBox x:Name="SceneCheck" Content="转场识别(转场处不插帧)"
-                              ToolTipService.ToolTip="启用补帧后可勾选。识别到镜头切换时停止跨镜头插帧，误判时可能少插一帧。取消勾选后，镜头切换处可能出现鬼影。&#10;实测同一切点的帧间差异从 19.72 提高到 82.62，开启前后均为 179 帧。&#10;转场阈值现在可调了，滑块的数值真的进判定。默认值 0.30 沿用原判据。"
-                              Checked="Options_Changed" Unchecked="Options_Changed"/>
-                    <StackPanel x:Name="SceneOptionsPanel" Visibility="Collapsed">
-                    <!-- 【2026-09-21 用户要求:滑块加回来,并且让它**真的生效**】
-                         沿革(照实写,因为它删过一次):这条滑块 2026-09-15 被删,理由是"判定用的是内置阈值
-                         (帧差 ≥25 且清晰度下降 ≥40%,帧差 ≥50 直接算切),这条滑条在当前判据下根本不影响判定,
-                         只当开关用" —— 那个判断**当时是对的**:滑块的值只喂给"采样判据拿不到数据时的 ffmpeg scene
-                         回退",内置判据压根不看它,所以它就是一条**假控件**(拉它画面不变,留着只会让人以为要调)。
-                         现在它真的接进判据了 —— 用户当晚明确要求"转场阈值滑块加回来,并且要真的生效",因为
-                         切点太碎正是"转场补帧分批引擎启动太慢"的成因之一:切点越少 ⇒ 补帧段越长 ⇒ 引擎少冷启动
-                         一次(引擎每次约 1~1.2 秒,而稳态只要 72 ms/帧)。
-                         【换算口径在 AlhPro.Core.SceneThresholdMap(唯一一处,单测钉住默认档逐字一致)】:
-                           滑块 0.15 = 判据半倍(最敏感,切点更多);
-                           滑块 0.30 = 判据 1 倍 = **今天的内置值 25 / 50 / 0.60**(默认档,不拉它就等于没改);
-                           滑块 0.90 = 判据三倍(最严格,只认强转场,切点最少)。
-                         滑块原值同时还当"回退 ffmpeg scene"的阈值用(与改动前逐字一致),两者方向一致(越大越严)。 -->
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="转场阈值" VerticalAlignment="Center" FontSize="12"
-                                       ToolTipService.ToolTip="调低可识别更多切点，处理时间可能变长。调高只识别明显切换，可能漏掉部分转场。"/>
-                        <Slider Margin="0" x:Name="SceneSlider" Grid.Column="1"
-                                Minimum="0.15" Maximum="0.9" StepFrequency="0.05" Value="0.3"
-                                ValueChanged="Slider_Changed"
-                                    ToolTipService.ToolTip="默认 0.30。调低更敏感，调高可减少误判。"/>
-                        <TextBlock x:Name="SceneVal" Grid.Column="2" Text="0.30" MinWidth="44"
-                                   HorizontalTextAlignment="Center" VerticalAlignment="Center"/>
-                        <Button x:Name="ResetSceneBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="3" Content="重置" Tag="scene" Click="ResetSceneBtn_Click"
-                                AutomationProperties.Name="重置 转场阈值"
-                                    ToolTipService.ToolTip="将转场阈值恢复为 0.30"/>
-                    </Grid>
-                    <!-- 【2026-09-22 用户裁决:「最短补帧段」整块撤掉(规则 + 开关)】这里原来是
-                         「最短补帧段 60 帧(减少引擎启动)」勾选框。撤掉的理由(照实记,免得后人再加一遍):
-                         它确实能减少补帧引擎的冷启动次数,但**方式是拿"鬼影防线"换速度** —— 被它合并掉的切点处
-                         会照常插帧,那恰好是真转场时就插出一帧跨切混合;而用户原来那个"引擎启动太慢"的问题,
-                         用上面的「转场阈值」滑块就能解决,**且不牺牲任何保护**(调大 = 少判切点 ⇒ 引擎同样少启动,
-                         保留下来的切点照样受保护)。另外按本工程实测(引擎冷启动 1~1.2 秒、补帧约 72 ms/帧)算,
-                         一次启动的钱 ≈ 20 帧的活 ⇒ 60 帧这个门槛本身也偏保守过头。
-                         规则本体(MinSegmentLen / ApplyMinSegmentLen)已从 AlhPro.Core 删除,留档在那边。
-                         【老设置/老预设里的 SceneMinSegment 字段】不再读取也不再写出(System.Text.Json 忽略未知属性,
-                         不会影响读盘);预设快照里若带着它也无害。 -->
-
-                    <!-- 【2026-09-21 用户原话:「果冻修复那个删掉」】整块已删除,这里留沿革说明(不写清楚,后来人会又加回来):
-                         原块含四件:「果冻修复」标题、「运动模糊(果冻部分)」下拉(MotionBlurCombo)、「画面去抖」
-                         勾选框(DeShakeCheck)、橙色提示(JellySlowHint,提示"CPU 逐帧滤镜会明显增加导出时间")。
-                         【为什么整块删、而不是只删界面】它是一条 CPU 逐帧滤镜链(tmix 混合帧 / ffmpeg deshake),
-                         处理端**也已同时停用**(连形参一起删):只删界面不删处理端 = "界面上没了、处理时还在偷偷加
-                         CPU 逐帧滤镜"的静默行为,那是本仓库最忌讳的一类 问题。
-                         【老设置/老预设里的 Jello / MotionBlur / DeShake 三个字段保留】按本仓库规矩"老文件字段一律
-                         保留、只停止读取":字段结构不动(反序列化兼容 + 预设快照不丢字段),读取时忽略、写回写关。 -->
-
-
-                    </StackPanel>
-                    <TextBlock x:Name="InterpHint" Style="{StaticResource HintText}"
-                               TextWrapping="Wrap"/>
-
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
                     <TextBlock Text="输出" Style="{StaticResource SectionTitle}"/>
-                    <TextBox x:Name="OutFileBox" PlaceholderText="默认与源视频同目录"
+                    <TextBox x:Name="OutFileBox" PlaceholderText="留空时以首个视频的目录为准"
+                             ToolTipService.ToolTip="批量输出会新建子文件夹。留空时使用首个待处理视频所在的目录。"
                              IsSpellCheckEnabled="False" TextChanged="OutFileBox_TextChanged"/>
                     <Button Content="选择输出位置..." Click="BrowseOut_Click"
                             HorizontalAlignment="Stretch"/>
@@ -902,20 +869,39 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="码率" VerticalAlignment="Center" FontSize="12"
-                                   ToolTipService.ToolTip="输出画质:自动=均衡;低=文件小画质一般;极高=文件大画质好;自定义=按你填的码率"/>
+                                   ToolTipService.ToolTip="输出画质：低=文件小；中=均衡；高=画质更好"/>
+                        <!-- 【2026-12-21 用户要求】彻底删除「自动 (推荐)」；低/中/高免费可选（默认=高）。
+                             极高与自定义码率保留金色「专业版」角标占位；点击由 QualityCombo_Changed 拦截、
+                             回滚到上次免费档并弹出统一引导，自定义码率输入行永不展开/永不激活。 -->
                         <ComboBox x:Name="QualityCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                  SelectionChanged="QualityCombo_Changed">
-                            <ComboBoxItem Content="自动 (推荐)"/>
-                            <ComboBoxItem Content="低 (文件小)"/>
-                            <ComboBoxItem Content="中"/>
-                            <ComboBoxItem Content="高"/>
-                            <ComboBoxItem Content="极高 (文件大)"/>
-                            <ComboBoxItem Content="自定义码率..."/>
+                                  SelectionChanged="QualityCombo_Changed"
+                                  ToolTipService.ToolTip="导出画质：低=文件小、中=均衡、高=画质更好">
+                            <ComboBoxItem Content="低 (文件小)" Tag="q:low"/>
+                            <ComboBoxItem Content="中" Tag="q:mid"/>
+                            <ComboBoxItem Content="高" Tag="q:high"/>
+                            <ComboBoxItem Tag="pro:quality-extreme" AutomationProperties.Name="极高 (文件大)（专业版）"
+                                          ToolTipService.ToolTip="极高画质为 ALH Pro 专业版专属功能，点击前往了解专业版。">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock Text="极高 (文件大)" VerticalAlignment="Center" Opacity="0.58"/>
+                                    <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                        <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
+                                    </Border>
+                                </StackPanel>
+                            </ComboBoxItem>
+                            <ComboBoxItem Tag="pro:quality-custom" AutomationProperties.Name="自定义码率...（专业版）"
+                                          ToolTipService.ToolTip="自定义码率为 ALH Pro 专业版专属功能，点击前往了解专业版。">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock Text="自定义码率..." VerticalAlignment="Center" Opacity="0.58"/>
+                                    <Border Background="#2ED4A017" BorderBrush="#BEE0B238" BorderThickness="1" CornerRadius="3" Padding="4,0" VerticalAlignment="Center">
+                                        <TextBlock Text="专业版" FontSize="9" Foreground="#FFF5C84C"/>
+                                    </Border>
+                                </StackPanel>
+                            </ComboBoxItem>
                         </ComboBox>
                         <Button x:Name="BitrateResetBtn" Style="{StaticResource CompactResetButtonStyle}" Grid.Column="2" Content="重置"
                                 Click="QualityReset_Click"
                                 AutomationProperties.Name="重置 码率"
-                                ToolTipService.ToolTip="码率恢复为自动"/>
+                                ToolTipService.ToolTip="码率恢复为高（默认）"/>
                     </Grid>
                     <Grid x:Name="BitrateRow" ColumnSpacing="8" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
@@ -926,7 +912,8 @@
                         <TextBlock Text="码率(Mbps)" VerticalAlignment="Center" FontSize="12"
                                    ToolTipService.ToolTip="自定义目标码率,如 8 = 8Mbps(1080p 常见清晰码率);越高文件越大越清晰"/>
                         <TextBox x:Name="BitrateBox" Grid.Column="1" PlaceholderText="例如 8"
-                                 IsSpellCheckEnabled="False" InputScope="Number"
+                                 IsEnabled="False" IsSpellCheckEnabled="False" InputScope="Number"
+                                 ToolTipService.ToolTip="自定义码率为 ALH Pro 专业版专属功能"
                                  TextChanged="BitrateBox_TextChanged"/>
                         <TextBlock Grid.Column="2" Text="Mbps" VerticalAlignment="Center" FontSize="12"/>
                     </Grid>
@@ -960,7 +947,7 @@
                               ToolTipService.ToolTip="勾选后导出视频不带音轨(只保留画面);几帧小片段/不需要声音时用"
                               Checked="Options_Changed" Unchecked="Options_Changed"/>
 
-                    <Border Height="1" Background="{StaticResource AppBorderBrush}" Margin="0,-3,0,-3"/>
+                    <Border Height="1" Background="{StaticResource AppDividerBrush}" Margin="0,-3,0,-3"/>
                     <CheckBox x:Name="FastModeCheck" Content="兼容模式"
                               ToolTipService.ToolTip="低配设备或没独显的电脑勾选后自动降低显存占用、防止爆显存或长时间无响应,画质与功能基本不受影响;配置好的设备可不开"
                               AutomationProperties.HelpText="低配设备或没有独立显卡时勾选:降低显存占用,减少爆显存或长时间无响应;配置较好的设备可以不开。"
@@ -1034,8 +1021,8 @@
                             <Button x:Name="EnableCompatBtn" Content="帮我开启兼容模式" FontSize="11" Padding="10,4" MinHeight="28"
                                     HorizontalAlignment="Center" Click="EnableCompatBtn_Click"/>
                         </StackPanel>
-                        <CheckBox x:Name="SelectedOnlyCheck" Content="只处理选中的项目"
-                                  ToolTipService.ToolTip="勾选后只处理右侧列表里选中的项;不勾选则处理全部"/>
+                        <CheckBox x:Name="SelectedOnlyCheck" Checked="Remember_Changed" Unchecked="Remember_Changed" Content="只处理选中的项目"
+                                  ToolTipService.ToolTip="只处理选中的未完成视频，取消勾选则处理全部未完成视频。"/>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -1068,22 +1055,15 @@
                     <TextBlock x:Name="CpuFallbackHint" FontSize="11" FontWeight="SemiBold"
                                Foreground="#E5484D" TextWrapping="Wrap" Visibility="Collapsed"/>
 
-                    <Border x:Name="VideoLogPanel" Visibility="Collapsed" Background="{StaticResource AppBgBrush}"
+                    <Border x:Name="VideoLogPanel" Background="{StaticResource AppBgBrush}"
                             BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="1"
                             CornerRadius="6" Padding="8,6">
-                        <!-- 【滚动条必须常驻:这是"布局循环"的根因,别改回 Auto(2026-09-12)】
-                             原来写的是 VerticalScrollBarVisibility="Auto" + 里面 TextBlock TextWrapping="Wrap"
-                             + 外面是 StackPanel(高度由内容决定)+ MaxHeight=220。这一组合会成环:
-                               日志长过 220 → 滚动条出现 → 内容宽度变窄 → 自动折行 → 高度变化 →
-                               又不需要滚动条了 → 宽度变回来 → 再折行 …… 来回横跳 = WinUI 判"布局循环"
-                               (LayoutCycleException)。实测:50 系笔记本开【去重】时日志行暴增、正好越过这个临界点,
-                               于是界面被冻死(后台任务其实还在跑,只能重启软件)。这就是"开了去重就长时间无响应"的真正原因。
-                             常驻滚动条 = 内容宽度恒定 → 折行结果恒定 → 高度不会再变 → 环路断掉。
-                             代价:日志区一直留着一条滚动条槽(观感,可接受);换来的是界面绝不因日志变长而死。 -->
-                        <ScrollViewer x:Name="VideoLogScroll" MaxHeight="220"
+                        <!-- 固定高度和滚动条宽度，避免长日志自动折行时反复触发布局。 -->
+                        <ScrollViewer x:Name="VideoLogScroll" Height="116"
                                       VerticalScrollBarVisibility="Visible"
                                       HorizontalScrollBarVisibility="Disabled">
-                            <TextBlock x:Name="VideoLogText" FontSize="10" Opacity="0.7"
+                            <TextBlock x:Name="VideoLogText" FontSize="11" Foreground="{StaticResource AppSubTextBrush}"
+                                       IsTextSelectionEnabled="True" AutomationProperties.Name="任务日志"
                                        TextWrapping="Wrap" Text="日志:等待任务..."/>
                         </ScrollViewer>
                     </Border>
@@ -1243,6 +1223,19 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
+                    <!-- 与空列表共用可伸展的内容区，导入进度行单独占位。 -->
+                    <StackPanel x:Name="VideoDropHint" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12"
+                                IsHitTestVisible="False">
+                        <FontIcon Glyph="&#xE714;" FontSize="48" Opacity="0.3"
+                                  HorizontalAlignment="Center"/>
+                        <TextBlock Text="拖入项目" HorizontalAlignment="Center"
+                                   FontSize="15" Opacity="0.6"/>
+                        <TextBlock Text="MP4 / MKV / MOV / WebM / AVI" HorizontalAlignment="Center"
+                                   Style="{StaticResource HintText}"/>
+                        <TextBlock x:Name="CompStatus" HorizontalAlignment="Center"
+                                   FontSize="11" Opacity="0.5" TextWrapping="Wrap"
+                                   TextAlignment="Center" Margin="0,10,0,0"/>
+                    </StackPanel>
                     <!-- 框选橡皮筋(Canvas 内定位) -->
                     <Canvas IsHitTestVisible="False" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                         <Rectangle x:Name="RbRectV" Visibility="Collapsed"
@@ -1251,20 +1244,7 @@
                     </Canvas>
                 </Grid>
 
-                <StackPanel x:Name="VideoDropHint" Grid.Row="2" VerticalAlignment="Center" Spacing="12"
-                            IsHitTestVisible="False">
-                    <FontIcon Glyph="&#xE714;" FontSize="48" Opacity="0.3"
-                              HorizontalAlignment="Center"/>
-                    <TextBlock Text="拖入项目" HorizontalAlignment="Center"
-                               FontSize="15" Opacity="0.6"/>
-                    <TextBlock Text="MP4 / MKV / MOV / WebM / AVI" HorizontalAlignment="Center"
-                               Style="{StaticResource HintText}"/>
-                    <TextBlock x:Name="CompStatus" HorizontalAlignment="Center"
-                               FontSize="11" Opacity="0.5" TextWrapping="Wrap"
-                               TextAlignment="Center" Margin="0,10,0,0"/>
-                </StackPanel>
-
-                                <!-- 预览/裁剪覆盖层（重构版：顶栏单行胶囊 + 沉浸监视器画布 + 悬浮逐帧播控 + 2 层紧凑控制舱） -->
+                <!-- 预览/裁剪覆盖层（重构版：顶栏单行胶囊 + 沉浸监视器画布 + 悬浮逐帧播控 + 2 层紧凑控制舱） -->
                 <Grid x:Name="VideoPreviewOverlay" Grid.Row="0" Grid.RowSpan="4" Visibility="Collapsed" Margin="-14,-12,-14,-12" Background="#FF0D0F14"
                       KeyboardAcceleratorPlacementMode="Hidden"
                       PreviewKeyDown="VideoPreviewOverlay_PreviewKeyDown">
@@ -1478,9 +1458,9 @@
                                     <ProgressRing x:Name="PendingRing" IsActive="False" Visibility="Collapsed"
                                                   Width="28" Height="28" HorizontalAlignment="Center"
                                                   Foreground="{StaticResource AppAccentBrush}"/>
-                                    <TextBlock x:Name="PendingTitleText" Text="尚未生成对比预览" FontSize="14" FontWeight="SemiBold"
+                                    <TextBlock x:Name="PendingTitleText" Text="尚未生成对比预览" TextWrapping="Wrap" TextAlignment="Center" FontSize="14" FontWeight="SemiBold"
                                                Foreground="#FFF2F5FA" HorizontalAlignment="Center"/>
-                                    <TextBlock x:Name="PendingSubText" Text="按左侧当前参数处理所选片段，生成后即可逐帧同步对比画质与流畅度"
+                                    <TextBlock x:Name="PendingSubText" Text="生成选段后，按 ← → 逐帧对比"
                                                FontSize="11" Foreground="#FF9BA6B8" TextWrapping="Wrap"
                                                TextAlignment="Center"/>
                                     <StackPanel x:Name="PendingProgressPanel" Spacing="7" Visibility="Collapsed" Margin="0,4,0,0">
@@ -1499,7 +1479,7 @@
                                         <ProgressBar x:Name="PendingProgressBar" Minimum="0" Maximum="100" Value="0"
                                                      Height="5" CornerRadius="2.5"/>
                                     </StackPanel>
-                                    <Button x:Name="PendingQuickRunBtn" Content="生成预览"
+                                    <Button x:Name="PendingQuickRunBtn" Content="生成对比预览"
                                             Style="{StaticResource AccentButtonStyle}"
                                             Padding="18,7" CornerRadius="6" FontSize="12"
                                             HorizontalAlignment="Center" Margin="0,4,0,0"

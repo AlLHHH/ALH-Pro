@@ -36,6 +36,15 @@ public static class Upscale1x
     /// <summary>这个 Tag 是不是"1x 修复"条目。</summary>
     public static bool Is1xEntry(string? tag) => tag is not null && Array.IndexOf(All, tag) >= 0;
 
+    /// <summary>该 Tag 在 1x 档是否可选(与专业版同口径:Anime4K 修复条目 + 所有真实模型都支持
+    /// "按模型原生倍率超分后缩回原尺寸")。</summary>
+    public static bool IsSelectableAt1x(string? tag) => Is1xEntry(tag) || CanShrinkBackAt1x(tag);
+
+    /// <summary>这个 Tag 是不是可走"原生倍率超分后缩回 1x"的真实模型:
+    /// 非空且不是历史占位 Tag <see cref="RealTag"/>(它不是真模型)。</summary>
+    public static bool CanShrinkBackAt1x(string? tag)
+        => !string.IsNullOrWhiteSpace(tag) && !string.Equals(tag, RealTag, StringComparison.Ordinal);
+
     /// <summary>该 Tag 在 1x 档要不要跑 Anime4K 着色器(历史那条走 2x 超分再缩回)。</summary>
     public static bool UsesAnime4kShader(string? tag) => tag == Anime4k.ModelTag;
 }

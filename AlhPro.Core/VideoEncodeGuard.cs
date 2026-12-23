@@ -418,7 +418,7 @@ public static class VideoEncodeGuard
     public static string AudioOffsetArgs(double videoStartSeconds)
     {
         if (!double.IsFinite(videoStartSeconds) || Math.Abs(videoStartSeconds) < 0.001) return "";
-        return " -itsoffset -" + videoStartSeconds.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture) + " ";
+        return " -itsoffset " + (-videoStartSeconds).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture) + " ";
     }
 
     /// <summary>换编码器的**候选链**(按顺序;只含本机**实测可用**的硬编,且不含 <paramref name="current"/>)。

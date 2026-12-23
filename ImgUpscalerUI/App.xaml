@@ -135,6 +135,18 @@
                 <Setter Property="HorizontalContentAlignment" Value="Center"/>
                 <Setter Property="VerticalContentAlignment" Value="Center"/>
             </Style>
+
+            <!-- 左栏底部 5 个纯文字入口统一按钮样式：淡填充 + 1px 细边(与专业版底部入口/广告卡同风格)。 -->
+            <Style x:Key="SidebarEntryButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="Padding" Value="0,7"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Margin" Value="0,1,0,0"/>
+                <Setter Property="CornerRadius" Value="5"/>
+                <Setter Property="Background" Value="{StaticResource AppHoverBrush}"/>
+                <Setter Property="BorderBrush" Value="#22FFFFFF"/>
+                <Setter Property="BorderThickness" Value="1"/>
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

@@ -604,7 +604,7 @@ public static class EsrganOnnxService
                 return string.IsNullOrEmpty(_dmlUnavailableReason)
                     ? "在目标显卡上创建 DirectML 会话失败(错误码与卡名已写入日志)"
                     : "在目标显卡上创建 DirectML 会话失败 —— 常见原因是显存不足、显卡驱动异常、"
-                      + "独显被禁用/被供电或节能策略关掉;详细的错误码与卡名已写入日志(把日志发给作者即可定位)";
+                      + "独显被禁用/被 GPU 模式或节能策略关掉;详细的错误码与卡名已写入日志(把日志发给作者即可定位)";
             }
             catch { return "在目标显卡上创建 DirectML 会话失败(详见日志)"; }
         }
@@ -870,8 +870,7 @@ public static class EsrganOnnxService
     }
 
     /// <summary>DirectML 不可用时给用户的【可执行处置】文案(日志 / 弹窗 / 内联提示共用)。
-    /// 若发现"注册表里看得见、但两套枚举里都没有"的显卡,直接给出该卡的状态 + 逐条处置
-    /// (真机 2026-10-02:用户当时没插电源,笔记本自动切成了仅核显 —— 所以第①条就是插上电源重测);
+    /// 若发现"注册表里看得见、但两套枚举里都没有"的显卡,直接给出该卡的状态 + 逐条处置;
     /// 否则给通用排查顺序。不再写"建议更新显卡驱动(50 系需较新驱动)"这种把用户带偏的结论。
     /// 【includeCardName】默认 false:给界面看的文案【不点具体型号】,提示要能覆盖所有显卡;
     /// 只有写日志/诊断包时才传 true,那里需要精确卡名来定位。</summary>
@@ -890,7 +889,7 @@ public static class EsrganOnnxService
         }
         catch { }
         return "没检测到「注册表可见却枚举不到」的显卡,按下面顺序排查:"
-            + "①给笔记本【插上电源】、并把 GPU 模式切回「混合输出 / 独显优先」,然后点软件里的「重新检测」;"
+            + "①把 GPU 模式切回「混合输出 / 独显优先」,然后点软件里的「重新检测」;"
             + "②设备管理器 → 显示适配器,确认显卡没被禁用、没有黄色感叹号(问题代码 43 就重装/更新驱动后重启);"
             + "③设置里把「计算设备」换成另一张能看到的卡;"
             + "④重启电脑后再试。";
@@ -1022,7 +1021,7 @@ public static class EsrganOnnxService
         if (wantGpu && dmDevice < 0)
             throw new InvalidOperationException(
                 $"ONNX 超分:无法把 GPU 编号 {gpuId} 映射到可用的 DirectML 设备(不降级到慢速 CPU)——"
-                + "请在设置里重新选择显卡(或改选 CPU)后重试;独显被系统/供电关掉(未插电、Eco 模式、被禁用)时也会出现这条。");
+                + "请在设置里重新选择显卡(或改选 CPU)后重试;独显被系统/GPU 模式关掉(Eco 模式、仅核显模式、被禁用)时也会出现这条。");
         // 预创建独立会话池(每个并行 worker 一个;绕开共享缓存锁,支持并发 Run)
         // 计时起点:用于"会话已就绪(启动 X.Xs)"这一行进度(每批都会重建会话 = 每批一笔固定开销)。
         var poolStartAt = DateTime.UtcNow;
@@ -1037,11 +1036,11 @@ public static class EsrganOnnxService
             try
             {
                 // 【第 4 项①】CPU 会话必须显式限制线程数(见 ApplyConservativeCpuThreads)。
-                // 注意:下面的 opts 在 DML append 失败时会【降级成 CPU 会话】,所以线程数必须在
-                // append 结果确定之后、new InferenceSession 之前补上 —— 否则"本想跑 GPU、实际落 CPU"
-                // 的那条路径会退回"ONNX 默认吃满全部物理核"(正是 CPU 100% / 界面卡的成因)。
+                // 显式 CPU 路线(wantGpu=false)的线程数必须在 append 结果确定之后、new InferenceSession 之前
+                // 补上 —— 否则会退回"ONNX 默认吃满全部物理核"(正是 CPU 100% / 界面卡的成因)。
                 var opts = new SessionOptions();
                 bool onDml = false;
+                bool gpuSessionFailed = false;
                 if (wantGpu)
                 {
                     try { opts.AppendExecutionProvider_DML(dmDevice); onDml = true; }
@@ -1052,15 +1051,23 @@ public static class EsrganOnnxService
                         if (AlhPro.Core.GpuFault.IsPersistentDeviceError(dmlEx)) throw;
                         // 【不要轻易掉 CPU】DirectML 建会话失败:明确记录"卡在 GPU 哪一步",而不是静默落 CPU。
                         // 这样"4060 显示 GPU 却跑几小时"的诊断包能一眼看到是 DirectML 挂在这(驱动过旧 / DML 设备不可用)。
-                        // 走到这里说明本机没有可用的 GPU ONNX 运行时,CPU 是唯一计算设备 —— 这是允许用 CPU 的场景。
                         // 【第 1 项】原因升级为完整诊断(设备号/HRESULT 十六进制/异常类型/Message 首行/InnerException
                         // 类型与 HRESULT + 定性结论):只留 "原因:xxx" 时,诊断包里分不清是显存不足 0x8007000E、
                         // 设备摘除 0x887A0005/6,还是 provider 注册失败 —— 三者处置完全不同。
-                        AppLogger.Warn($"⚠ ONNX DirectML 会话创建失败(本会话将退回 CPU) — {DescribeDmlFailure("UpscaleDirAsync 预建会话池.AppendExecutionProvider_DML", dmDevice, dmlEx)}"
-                            + " ——本机无可用 GPU ONNX,本会话将退回 CPU(第 3 项:已按实测速度给出预估并在界面醒目提示;若持续出现请更新显卡驱动后重试)");
+                        AppLogger.Warn($"⚠ ONNX DirectML 会话创建失败(本路不创建 CPU 会话兜底) — {DescribeDmlFailure("UpscaleDirAsync 预建会话池.AppendExecutionProvider_DML", dmDevice, dmlEx)}"
+                            + " —— GPU 路线下绝不静默整批落 CPU:本路计为失败,下面只保留真实 DirectML 会话;若没有则本批回退源帧缩放(若持续出现请更新显卡驱动后重试)");
+                        gpuSessionFailed = true;
                     }
                 }
-                // 【第 4 项①】到此还没有 DML(本就要 CPU,或 append 刚刚失败)→ 显式限制 ONNX CPU 线程数。
+                if (gpuSessionFailed)
+                {
+                    // 【A3】GPU 路线建不出 DirectML 会话时不建 CPU 会话冒充 GPU;记失败,由下面回退块决定保留哪路/失败。
+                    try { opts.Dispose(); } catch { }
+                    sessions[s] = null;
+                    poolFailed++;
+                    continue;
+                }
+                // 【第 4 项①】到此还没有 DML(就是调用方明确要 CPU)→ 显式限制 ONNX CPU 线程数。
                 // GPU 会话(onDml=true)不设:算子跑在设备上,不该被本进程线程数约束(不动正常路径)。
                 if (!onDml) ApplyConservativeCpuThreads(opts);
                 sessions[s] = new Microsoft.ML.OnnxRuntime.InferenceSession(modelPath, opts);
@@ -1089,24 +1096,53 @@ public static class EsrganOnnxService
         }
         if (poolFailed > 0 || (wantGpu && Array.Exists(sessionDml, x => x < 0)))
         {
-            // 【C-3】会话池降级,必须显式且留痕:只保留一个可用会话(其余 Dispose,绝不泄漏)。
-            // ① 任一路建会话失败(原先 `catch { sessions[s]=null; }` 静默吞掉):失败的 worker 会回落到共享缓存
-            //    路径,整批帧里就有一路"静默走别的路径",而日志一行线索都没有;
-            // ② 想要 GPU 却只建出 CPU 会话:3 路并行 CPU 推理只是把 CPU 抢成 3 份(每路一个线程池),总时间不变、
-            //    内存三倍,而且"设置写 GPU、实际跑 CPU"必须是一眼能看到的告警(绝不静默共存)。
-            int keep = Array.FindIndex(sessions, x => x != null);
+            // 【C-3/A3】会话池降级,必须显式且留痕:只保留一个可用会话(其余 Dispose,绝不泄漏)。
+            // 【A3】想要 GPU 时必须优先保留【真实 DirectML 会话】(sessionDml>=0)并释放 CPU/失败会话;
+            // 绝不能 Array.FindIndex(sessions) 抓到第 0 路 CPU 而把后面可用的 GPU 会话释放掉。
+            int oldConcurrency = concurrency;
+            bool hadAnySession = false;
+            for (int s = 0; s < sessions.Length; s++) hadAnySession |= sessions[s] != null;
+            int keep = -1;
+            if (wantGpu)
+                keep = Array.FindIndex(sessionDml, d => d >= 0);   // 只保留真实 DirectML 会话(sessionDml>=0)
+            else
+            {
+                for (int s = 0; s < sessions.Length; s++)
+                    if (sessions[s] != null) { keep = s; break; }
+            }
+            int released = 0;
             for (int s = 0; s < sessions.Length; s++)
-                if (s != keep) { try { sessions[s]?.Dispose(); } catch { } }
+            {
+                if (s == keep) continue;
+                released++;
+                try { sessions[s]?.Dispose(); } catch { }
+            }
             if (keep < 0)
+            {
+                // 【A3】没有任何真实 DML 会话时绝不保留 CPU 会话冒充 GPU 整批跑 CPU:
+                // 明确失败(本批回退源帧缩放/上层报错),与「不落 CPU」策略一致。
+                if (wantGpu)
+                {
+                    string msg = hadAnySession
+                        ? $"ONNX 超分:想要 GPU(DirectML 设备 {dmDevice})但会话池没有建出任何真实 DirectML 会话(只有 CPU 会话)——"
+                          + "按「不落 CPU」策略不整批跑 CPU,该批帧将回退源帧缩放。请更新显卡驱动/重启软件后重试。"
+                        : $"ONNX 超分:想要 GPU(DirectML 设备 {dmDevice})但本批 {oldConcurrency} 路推理会话全部创建失败(不降级到慢速 CPU)——"
+                          + "该批帧将回退源帧缩放。请重启软件后重试;若反复出现,建议关闭其他占用显存的程序并更新显卡驱动。";
+                    AppLogger.Warn("⚠ " + msg);
+                    throw new InvalidOperationException(msg);
+                }
                 throw new InvalidOperationException(
-                    $"ONNX 超分:本批 {concurrency} 路推理会话全部创建失败(不降级到慢速 CPU)——该批帧将回退源帧缩放。"
+                    $"ONNX 超分:本批 {oldConcurrency} 路推理会话全部创建失败(不降级到慢速 CPU)——该批帧将回退源帧缩放。"
                     + "请重启软件后重试;若反复出现,建议关闭其他占用显存的程序并更新显卡驱动。");
-            AppLogger.Warn(poolFailed > 0
-                ? $"⚠ ONNX 超分会话池创建不完整({concurrency - poolFailed}/{concurrency} 成功)——本批并行度由 {concurrency} 降为 1,速度会变慢(原因见上一条日志)"
-                : $"⚠ ONNX 超分:想要 GPU 却至少有一路只建出 CPU 会话(DirectML 设备 {dmDevice} 不可用)——本批并行度由 {concurrency} 降为 1,并整批在 CPU 上运行(不占 GPU 键,设备级熔断不受影响;详见上一条日志)");
-            sessions = new[] { sessions[keep] };
-            sessionDml = new[] { sessionDml[keep] };
+            }
+            int keptDml = sessionDml[keep];
+            var keptSession = sessions[keep];
+            sessions = new[] { keptSession };
+            sessionDml = new[] { keptDml };
             concurrency = 1;
+            AppLogger.Warn(wantGpu
+                ? $"⚠ ONNX 超分:会话池不完整(目标 DirectML 设备 #{dmDevice},原 {oldConcurrency} 路)——已保留真实 DirectML 会话(设备 #{keptDml})并释放其余 {released} 路失败/CPU 会话;本批并行度降为 1,速度会变慢(原因见上一条日志)"
+                : $"⚠ ONNX 超分会话池创建不完整({oldConcurrency - poolFailed}/{oldConcurrency} 成功)——本批并行度由 {oldConcurrency} 降为 1,速度会变慢(原因见上一条日志)");
         }
         // 【让"批间停顿"可见】本批的推理会话已建好 = 稳定引擎"已就绪"(会话创建 + 首帧前的准备是秒级固定开销)。
         // 视频链路每批都要走一遍这里,不说明的话用户只看到进度条在批与批之间不动,像长时间无响应。
@@ -1635,7 +1671,7 @@ public static class EsrganOnnxService
             if (dmDevice < 0)
                 throw new InvalidOperationException(
                     $"ONNX 超分:无法把 GPU 编号 {gpuId} 映射到可用的 DirectML 设备(不降级到慢速 CPU)——"
-                    + "请在设置里重新选择显卡(或改选 CPU)后重试;独显被系统/供电关掉(未插电、Eco 模式、被禁用)时也会出现这条。");
+                    + "请在设置里重新选择显卡(或改选 CPU)后重试;独显被系统/GPU 模式关掉(Eco 模式、仅核显模式、被禁用)时也会出现这条。");
         }
         else dmDevice = -1;
 

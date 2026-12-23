@@ -9,6 +9,7 @@ public static class AppSettings
 {
     /// <summary>处理完成后自动删除项目(等 3 秒再删,留时间看完成信息)。</summary>
     public static bool AutoRemoveDone { get; set; }
+    public static bool HideProFeatures { get; set; }
 
     /// <summary>全局计算设备(gpuId 语义):-1=CPU(软件计算),≥0=GPU 编号。三个功能页共用,设置弹窗统一修改。
     /// ⚠ 编号**不是稳定身份**:实测同一台笔记本两次启动之间引擎枚举顺序会变(诊断包:同一张 NVIDIA
@@ -52,6 +53,9 @@ public static class AppSettings
 
     /// <summary>是否已完成过启动自检(点了「确定」才置真;用于消除 RunOnce 竞态,保证首次/更新必弹自检)。</summary>
     public static bool SelfCheckDone { get; set; }
+
+    /// <summary>用户已确认过的自检展示版本（默认空=尚未确认；只记录用户确认动作，不代表设备探测通过）。</summary>
+    public static string SelfCheckDisplayVersion { get; set; } = "";
 
     /// <summary>已"前往填写"过问卷的版本(该版本永不再弹)。</summary>
     public static string SurveyShownVersion { get; set; } = "";
@@ -97,6 +101,7 @@ public static class AppSettings
                 try { GpuIndex = GpuInfo.GetRecommendedEngineId(); } catch { }
                 try { GpuName = GpuInfo.GetEngineDeviceName(GpuIndex) ?? ""; } catch { }
                 AllowCpuVideoEncode = false;
+                SelfCheckDisplayVersion = "";
                 AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(false);
                 return;
             }
@@ -108,11 +113,13 @@ public static class AppSettings
             var d = TryParse(FilePath, out var mainBad) ?? TryParse(FilePath + ".bak", out _);
             if (d is null)
             {
+                SelfCheckDisplayVersion = "";
                 if (mainBad) AppLogger.Warn("设置文件读不出来(主文件与 .bak 都不行),本次用默认值:" + FilePath);
                 return;
             }
             if (mainBad) AppLogger.Warn("设置主文件解析失败,已回退到 .bak:" + FilePath);
             AutoRemoveDone = d.AutoRemoveDone;
+            HideProFeatures = d.HideProFeatures;
             GpuIndex = d.GpuIndex;
             GpuName = d.GpuName ?? "";
             PreviewDiag = d.PreviewDiag ?? "";
@@ -123,6 +130,7 @@ public static class AppSettings
             VulkanGpuOk = d.VulkanGpuOk;
             GpuEverConfirmed = d.GpuEverConfirmed;
             SelfCheckDone = d.SelfCheckDone;
+            SelfCheckDisplayVersion = d.SelfCheckDisplayVersion ?? "";
             VulkanReport = d.VulkanReport ?? "";
             SelfCheckReport = d.SelfCheckReport ?? "";
             SponsorPromptTime = d.SponsorPromptTime == default ? DateTime.MinValue : d.SponsorPromptTime;
@@ -142,6 +150,7 @@ public static class AppSettings
         {
             // 【2026-12-01 自检】原来是空 catch:字段赋值里任何一处抛异常都会静默用默认值。
             AllowCpuVideoEncode = false;
+            SelfCheckDisplayVersion = "";
             AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(false);
             AppLogger.Warn("读取设置失败(本次用默认值):" + ex.Message);
         }
@@ -179,6 +188,7 @@ public static class AppSettings
                 string json = System.Text.Json.JsonSerializer.Serialize(new Data
                 {
                         AutoRemoveDone = AutoRemoveDone,
+                        HideProFeatures = HideProFeatures,
                         GpuIndex = GpuIndex,
                         GpuName = GpuName,
                         PreviewDiag = PreviewDiag,
@@ -186,6 +196,7 @@ public static class AppSettings
                         VulkanGpuOk = VulkanGpuOk,
                         GpuEverConfirmed = GpuEverConfirmed,
                         SelfCheckDone = SelfCheckDone,
+                        SelfCheckDisplayVersion = SelfCheckDisplayVersion ?? "",
                         VulkanReport = VulkanReport,
                         SelfCheckReport = SelfCheckReport,
                         SponsorPromptTime = SponsorPromptTime,
@@ -212,34 +223,31 @@ public static class AppSettings
     /// <summary>【2026-11-27 审查发现】原来直接 <c>File.WriteAllText</c> 覆盖设置文件:
     /// 启动计数每次开机都写一次,写的那几毫秒被强杀/断电就会留下截断的 JSON ⇒ 下次 Load 走默认值,
     /// 显卡编号、临时目录、自检结论、问卷状态全丢。现在先写临时文件再原子替换,并留一份 .bak 兜底。</summary>
-    private static void WriteAtomic(string path, string text)
+    internal static void WriteAtomic(string path, string text, bool flushToDisk = true)
     {
-        string tmp = path + ".tmp";
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         string bak = path + ".bak";
-        // 【2026-12-01 自检】原来 File.WriteAllText 写完就 Replace:数据还在系统缓存里,
-        // 断电时可能"文件存在、内容是空的" —— 这里落盘(fsync)之后再替换。
-        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            fs.Write(bytes, 0, bytes.Length);
-            fs.Flush(flushToDisk: true);
-        }
         try
         {
+            // 滑杆连续变动时允许使用系统写缓存，仍只用完整文件替换旧设置。
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(System.Text.Encoding.UTF8.GetBytes(text));
+                if (flushToDisk) fs.Flush(flushToDisk: true);
+            }
             if (File.Exists(path)) File.Replace(tmp, path, bak, ignoreMetadataErrors: true);
             else File.Move(tmp, path);
         }
-        catch
+        finally
         {
-            // 原子替换失败(权限/杀软占用):退回直接写,至少不丢这次的值。
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            File.WriteAllText(path, text);
         }
     }
 
     private sealed class Data
     {
         public bool AutoRemoveDone { get; set; }
+        public bool HideProFeatures { get; set; }
         public int GpuIndex { get; set; } = 0;
         public string GpuName { get; set; } = "";
         public string PreviewDiag { get; set; } = "";
@@ -247,6 +255,7 @@ public static class AppSettings
         public bool? VulkanGpuOk { get; set; }
         public bool GpuEverConfirmed { get; set; }
         public bool SelfCheckDone { get; set; }
+        public string SelfCheckDisplayVersion { get; set; } = "";
         public string VulkanReport { get; set; } = "";
         public string SelfCheckReport { get; set; } = "";
         public DateTime SponsorPromptTime { get; set; } = DateTime.MinValue;

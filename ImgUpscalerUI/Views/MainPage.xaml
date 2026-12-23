@@ -115,34 +115,27 @@
 
                 <!-- 底部署名 + 常用入口 + 关于
                      【2026-09-23 用户明确要求:这一排不要图标】"我说的图标不是下面那里 删掉 是只有上面功能区"
-                     ⇒ 这 5 个入口恢复成纯文字按钮(与加图标之前逐字一致)。
+                     ⇒ 底部入口使用纯文字按钮。
                      为什么不给它们图标:这一排是"跳转/设置类"入口,不是"功能",加图标会跟上面 4 个功能项
                      抢注意力、也让"哪几个才是这个软件能干的事"变模糊 —— 这是用户的取舍,别再自作主张加回来。 -->
                 <StackPanel Grid.Row="2" Padding="12,12" Spacing="6">
                     <TextBlock Text="AlL.H" FontSize="15" FontWeight="SemiBold" Margin="4,0,0,2"
                                Foreground="#9DA8B9"/>
-                    <Button Content="赞助作者" Click="CoffeeCard_Click" HorizontalAlignment="Stretch"
-                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
-                            Background="Transparent" BorderThickness="0"
+                    <Button Content="赞助作者" Click="CoffeeCard_Click" Style="{StaticResource SidebarEntryButtonStyle}"
                             ToolTipService.ToolTip="自愿赞助,支持作者持续更新;不影响软件任何功能"/>
                     <!-- 【2026-11-15 用户要求】「ALH Pro 社区」(爱发电)改成官方 Q 群入口:点开显示群二维码 + 群号;
                          「使用教程」整个板块下线(入口、教程页、教程文件、安装脚本里的引用一起删)。 -->
-                    <Button Content="官方Q群" Click="Community_Click" HorizontalAlignment="Stretch"
-                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
-                            Background="Transparent" BorderThickness="0"
+                    <Button Content="官方Q群" Click="Community_Click" Style="{StaticResource SidebarEntryButtonStyle}"
                             ToolTipService.ToolTip="官方Q群 767832870:使用问题 / 功能建议 / 处理效果交流(点击显示二维码)"/>
                     <!-- 与左上角那块同一个目的地(都走 MainPage.xaml.cs 的 OpenWebsite → WebsiteUrl) -->
-                    <Button Content="官方网站" Click="Website_Click" HorizontalAlignment="Stretch"
-                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
-                            Background="Transparent" BorderThickness="0"
+                    <Button Content="官方网站" Click="Website_Click" Style="{StaticResource SidebarEntryButtonStyle}"
                             ToolTipService.ToolTip="ALH Pro 官方网站:下载最新版 / 更新公告 / 常见问题(alhpro.cn)"/>
-                    <Button Content="设置" Click="Settings_Click" HorizontalAlignment="Stretch"
-                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
-                            Background="Transparent" BorderThickness="0"
+                    <Button Content="设置" Click="Settings_Click" Style="{StaticResource SidebarEntryButtonStyle}"
                             ToolTipService.ToolTip="设置:默认页面、计算设备、安全渲染、诊断日志等"/>
-                    <Button Content="关于" Click="About_Click" HorizontalAlignment="Stretch"
-                            Padding="0,7" FontSize="12" Margin="0,1,0,0" CornerRadius="5"
-                            Background="Transparent" BorderThickness="0"
+                    <Button Content="导出诊断包" x:Name="SidebarDiagnosticButton" Click="ExportDiagnostic_Click"
+                            Style="{StaticResource SidebarEntryButtonStyle}"
+                            ToolTipService.ToolTip="将设备信息、日志和设置保存为本地 ZIP 文件，不会自动上传。"/>
+                    <Button Content="关于" Click="About_Click" Style="{StaticResource SidebarEntryButtonStyle}"
                             ToolTipService.ToolTip="版本信息、更新日志、用户协议、隐私政策与开源致谢"/>
 
                     <!-- ============ 左栏底部「广告」动态区(作者 GitHub 投放,5 张卡本地 30s 轮播;可点/滑动切上下一张) ============ -->
@@ -312,34 +305,39 @@
             </Border>
         </Grid>
 
-        <!-- 启动自检遮罩:首次启动 / 版本更新后才显示;自检完成前遮挡主界面,避免用户在未完成设备适配时误操作 -->
+        <!-- 启动自检遮罩:首次启动 / 版本更新后才显示;自检完成前遮挡主界面,避免用户在未完成设备适配时误操作。
+             外层滚动兜底:小窗口/大字号时卡片可上下滚动,「确定」按钮始终可达(不依赖窗口高度)。 -->
         <Grid x:Name="SelfCheckOverlay" Grid.ColumnSpan="2"
               Background="#B0050608" Visibility="Collapsed" IsHitTestVisible="True">
-            <Border Background="{StaticResource AppPanelBrush}" BorderBrush="{StaticResource AppBorderBrush}"
-                    BorderThickness="1" CornerRadius="8" Padding="32,26" MaxWidth="540" MaxHeight="560"
-                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                <StackPanel Spacing="12" Width="470">
-                    <TextBlock x:Name="SelfCheckTitle" Text="本机设备自检" FontSize="20" FontWeight="SemiBold"
-                               Foreground="#EDF1F7" HorizontalAlignment="Center"/>
-                    <TextBlock x:Name="SelfCheckHint" FontSize="12" Opacity="0.7"
-                               TextWrapping="Wrap" HorizontalAlignment="Center"
-                               Text="正在检测本机计算环境,请稍候。"/>
-                    <StackPanel x:Name="SelfCheckItems" Spacing="9" Margin="0,8,0,0">
-                        <!-- 每一行:自检项名称 + 状态(代码动态填充) -->
+            <ScrollViewer x:Name="SelfCheckOverlayScroll"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Padding="12,16">
+                <Border Background="{StaticResource AppPanelBrush}" BorderBrush="{StaticResource AppBorderBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="32,26" MaxWidth="540"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel Spacing="12" MaxWidth="470">
+                        <TextBlock x:Name="SelfCheckTitle" Text="本机设备自检" FontSize="20" FontWeight="SemiBold"
+                                   Foreground="#EDF1F7" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="SelfCheckHint" FontSize="12" Opacity="0.7"
+                                   TextWrapping="Wrap" HorizontalAlignment="Center"
+                                   Text="正在检测本机计算环境,请稍候。"/>
+                        <StackPanel x:Name="SelfCheckItems" Spacing="9" Margin="0,8,0,0">
+                            <!-- 每一行:自检项名称 + 状态(代码动态填充) -->
+                        </StackPanel>
+                        <ProgressRing x:Name="SelfCheckProgress" IsActive="False" Width="46" Height="46"
+                                      HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        <!-- 报告区:固定高度(超出可滚动),「确定」按钮始终贴在它下边、位置稳定 -->
+                        <ScrollViewer x:Name="SelfCheckScroll" Height="340" Visibility="Collapsed"
+                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="SelfCheckReport" Spacing="3"/>
+                        </ScrollViewer>
+                        <Button x:Name="SelfCheckOkBtn" Content="确定" Style="{StaticResource AccentButtonStyle}"
+                                HorizontalAlignment="Center" MinWidth="120" Margin="0,10,0,0"
+                                Visibility="Collapsed" Click="SelfCheckOk_Click"
+                                ToolTipService.ToolTip="关闭自检报告并进入主界面"/>
                     </StackPanel>
-                    <ProgressRing x:Name="SelfCheckProgress" IsActive="False" Width="46" Height="46"
-                                  HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                    <!-- 报告区:固定高度(超出可滚动),「确定」按钮始终贴在它下边、位置稳定 -->
-                    <ScrollViewer x:Name="SelfCheckScroll" Height="340" Visibility="Collapsed"
-                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="SelfCheckReport" Spacing="3"/>
-                    </ScrollViewer>
-                    <Button x:Name="SelfCheckOkBtn" Content="确定" Style="{StaticResource AccentButtonStyle}"
-                            HorizontalAlignment="Center" MinWidth="120" Margin="0,10,0,0"
-                            Visibility="Collapsed" Click="SelfCheckOk_Click"
-                            ToolTipService.ToolTip="关闭自检报告并进入主界面"/>
-                </StackPanel>
-            </Border>
+                </Border>
+            </ScrollViewer>
         </Grid>
 
         <!-- 赞助作者 赞助提示遮罩 -->

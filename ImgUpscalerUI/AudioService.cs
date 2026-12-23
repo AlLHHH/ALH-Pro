@@ -233,6 +233,8 @@ public static class AudioService
         psi.RedirectStandardOutput = true;
         psi.RedirectStandardError = true;
         psi.StandardOutputEncoding = Encoding.UTF8;
+        bool outputExisted = false;
+        try { outputExisted = File.Exists(output); } catch { }
         // 进度:ffmpeg -progress 输出 out_time_ms
         using var p = Process.Start(psi);
         if (p == null) throw new InvalidOperationException("无法启动 ffmpeg");
@@ -267,6 +269,12 @@ public static class AudioService
                 throw new InvalidOperationException($"ffmpeg 处理失败(exit {p.ExitCode}):\n{errTail}");
             }
             progress?.Report((100, "完成"));
+        }
+        catch
+        {
+            // 失败/取消:不留半成品(App 层已改为先写临时文件再原子改名,这里兜底直接调用方)
+            try { if (!outputExisted && File.Exists(output)) File.Delete(output); } catch { }
+            throw;
         }
         finally
         {
@@ -482,21 +490,37 @@ public static class AudioService
     }
 
     /// <summary>任意音频 → 44.1kHz 立体声 16-bit WAV(Demucs 模型输入要求)。</summary>
-    public static async Task ConvertToWav44kAsync(string input, string outputWav)
+    public static async Task ConvertToWav44kAsync(string input, string outputWav, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var psi = NewFfmpegPsi(FfmpegPath, $"-y -i \"{input}\" -ar 44100 -ac 2 -c:a pcm_s16le \"{outputWav}\"");
         psi.RedirectStandardError = true;
         using var p = Process.Start(psi);
         if (p == null) throw new InvalidOperationException("无法启动 ffmpeg");
-        var err = p.StandardError.ReadToEndAsync();
-        await p.WaitForExitAsync();
-        if (p.ExitCode != 0 || !File.Exists(outputWav) || new FileInfo(outputWav).Length < 100)
-            throw new InvalidOperationException("转换为 44.1kHz WAV 失败");
+        App.ActiveProcesses.Register(p);
+        bool ok = false;
+        try
+        {
+            var errTask = p.StandardError.ReadToEndAsync();
+            await WaitOrKillAsync(p, ct).ConfigureAwait(false);
+            await errTask.ConfigureAwait(false);
+            if (p.ExitCode != 0 || !File.Exists(outputWav) || new FileInfo(outputWav).Length < 100)
+                throw new InvalidOperationException("转换为 44.1kHz WAV 失败");
+            ok = true;
+        }
+        finally
+        {
+            App.ActiveProcesses.Unregister(p.Id);
+            if (!ok)
+            {
+                try { if (File.Exists(outputWav)) File.Delete(outputWav); } catch { }
+            }
+        }
     }
 
     /// <summary>任意音频 → 保持原采样率的 16-bit 单声道 WAV(升采样率输入用:不能先转 44.1k,否则丢失源高频信息)。</summary>
     /// <summary>任意音频 → 同采样率 立体声 16-bit WAV(升采样率输入:LavaSR 逐声道处理,保持声道数)。</summary>
-    public static async Task ConvertToWavSameRateAsync(string input, string outputWav)
+    public static async Task ConvertToWavSameRateAsync(string input, string outputWav, CancellationToken ct = default)
     {
         // 【2026-11-19】原来只有一条命令,失败就抛"转换 WAV 失败(保持采样率)",把 ffmpeg 的报错原文吞了 ——
         // 用户那边同一个动作连报两次错,日志里却看不出任何原因。现在:
@@ -511,31 +535,52 @@ public static class AudioService
             $"-y -i \"{input}\" -vn -map 0:a:0? -c:a pcm_s16le \"{outputWav}\"",
         };
 
+        ct.ThrowIfCancellationRequested();
         string lastErr = "";
-        for (int i = 0; i < attempts.Length; i++)
+        bool ok = false;
+        try
         {
-            try { if (File.Exists(outputWav)) File.Delete(outputWav); } catch { }
-
-            var psi = NewFfmpegPsi(FfmpegPath, attempts[i]);
-            psi.RedirectStandardError = true;
-            using var p = Process.Start(psi);
-            if (p == null) throw new InvalidOperationException("无法启动 ffmpeg");
-
-            var errTask = p.StandardError.ReadToEndAsync();
-            await p.WaitForExitAsync();
-            string errText = await errTask;
-
-            if (p.ExitCode == 0 && File.Exists(outputWav) && new FileInfo(outputWav).Length >= 100)
+            for (int i = 0; i < attempts.Length; i++)
             {
-                if (i > 0) AppLogger.Info($"音频页:第 {i + 1} 条转换命令才成功(前 {i} 条失败)");
-                return;
+                ct.ThrowIfCancellationRequested();
+                try { if (File.Exists(outputWav)) File.Delete(outputWav); } catch { }
+
+                var psi = NewFfmpegPsi(FfmpegPath, attempts[i]);
+                psi.RedirectStandardError = true;
+                using var p = Process.Start(psi);
+                if (p == null) throw new InvalidOperationException("无法启动 ffmpeg");
+                App.ActiveProcesses.Register(p);
+                try
+                {
+                    var errTask = p.StandardError.ReadToEndAsync();
+                    await WaitOrKillAsync(p, ct).ConfigureAwait(false);
+                    string errText = await errTask.ConfigureAwait(false);
+
+                    if (p.ExitCode == 0 && File.Exists(outputWav) && new FileInfo(outputWav).Length >= 100)
+                    {
+                        if (i > 0) AppLogger.Info($"音频页:第 {i + 1} 条转换命令才成功(前 {i} 条失败)");
+                        ok = true;
+                        return;
+                    }
+
+                    lastErr = FirstLines(errText, 3);
+                    AppLogger.Warn($"音频页:WAV 转换第 {i + 1} 条命令失败(exit {p.ExitCode}):{lastErr}");
+                }
+                finally
+                {
+                    App.ActiveProcesses.Unregister(p.Id);
+                }
             }
 
-            lastErr = FirstLines(errText, 3);
-            AppLogger.Warn($"音频页:WAV 转换第 {i + 1} 条命令失败(exit {p.ExitCode}):{lastErr}");
+            throw new InvalidOperationException($"转换 WAV 失败(保持采样率):{lastErr}");
         }
-
-        throw new InvalidOperationException($"转换 WAV 失败(保持采样率):{lastErr}");
+        finally
+        {
+            if (!ok)
+            {
+                try { if (File.Exists(outputWav)) File.Delete(outputWav); } catch { }
+            }
+        }
     }
 
     /// <summary>取 ffmpeg 输出的前几行(有用信息都在 stderr,行首还有一堆空格)。</summary>
@@ -551,8 +596,9 @@ public static class AudioService
     }
 
     /// <summary>44.1kHz WAV → 目标格式(0=MP3 320k 1=WAV 2=FLAC)。</summary>
-    public static async Task ConvertWavToAsync(string inputWav, string output, int outFmt)
+    public static async Task ConvertWavToAsync(string inputWav, string output, int outFmt, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var codec = outFmt switch
         {
             0 => "-c:a libmp3lame -b:a 320k",
@@ -563,9 +609,24 @@ public static class AudioService
         psi.RedirectStandardError = true;
         using var p = Process.Start(psi);
         if (p == null) throw new InvalidOperationException("无法启动 ffmpeg");
-        var err = p.StandardError.ReadToEndAsync();
-        await p.WaitForExitAsync();
-        if (p.ExitCode != 0 || !File.Exists(output) || new FileInfo(output).Length < 100)
-            throw new InvalidOperationException("转换输出格式失败");
+        App.ActiveProcesses.Register(p);
+        bool ok = false;
+        try
+        {
+            var errTask = p.StandardError.ReadToEndAsync();
+            await WaitOrKillAsync(p, ct).ConfigureAwait(false);
+            await errTask.ConfigureAwait(false);
+            if (p.ExitCode != 0 || !File.Exists(output) || new FileInfo(output).Length < 100)
+                throw new InvalidOperationException("转换输出格式失败");
+            ok = true;
+        }
+        finally
+        {
+            App.ActiveProcesses.Unregister(p.Id);
+            if (!ok)
+            {
+                try { if (File.Exists(output)) File.Delete(output); } catch { }
+            }
+        }
     }
 }

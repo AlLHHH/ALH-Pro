@@ -33,7 +33,7 @@ public class PreviewEstimateTests
         Assert.True(Count(code, @"VideoService\.EstimateProcessSeconds\(") >= 2,
             "预览的预计用时必须复用 VideoService.EstimateProcessSeconds(与「开始处理」/诊断卡片同一个入口)");
         // 参数口径必须是同一批快照局部量(逐字相同的那一段实参),否则"预计"和"实际跑"就是两套口径
-        Assert.True(Count(code, @"up, upscaleShrink1x \? 2\.0 : scale, engine, interp, interpScale, dedupOn,") >= 2,
+        Assert.True(Count(code, @"up, upscaleShrink1x \? shrink1xScale : scale, engine, interp, interpScale, dedupOn,") >= 2,
             "预览估算必须与「开始处理」用同一批参数快照(同一段实参)");
 
         // ② 按**区间长度**折算:pv.Length(不是 item.Duration / 整片)

@@ -19,6 +19,20 @@ public static partial class VideoService
     private static bool _hwProbed;
     private static readonly object _hwLock = new();
 
+    /// <summary>只读硬件编码探测状态(DeviceEncoderState 的整数码,0=Unknown),供设置页设备检查直接读取。
+    /// 【为什么不能只看 _hwProbed / WorkingHwEncoders】_hwProbed 在探测【开始】时就置 true,且取消/异常路径下
+    /// 可能仍保持 true;WorkingHwEncoders 未探测时也是空的 —— 只看它们会把"正在检测/未探完/探测异常"谎报成
+    /// "确认没有可用硬件编码"。所有写入都在 _hwLock 内完成,读取用 Volatile 保证原子可见且绝不阻塞。</summary>
+    private static int _hwProbeStateCode = (int)AlhPro.Core.DeviceEncoderState.Unknown;
+
+    private static void SetHwProbeStateLocked(AlhPro.Core.DeviceEncoderState state)
+        => Volatile.Write(ref _hwProbeStateCode, (int)state);
+
+    /// <summary>本会话硬编探测里是否出现过看门狗判定的"探测超时/挂死"(1=有)。
+    /// 探测命令超时被 TryProbeEncoderAsync 当作该档失败吞掉;若最后一档可用编码器都没找到但出现过超时,
+    /// 结论不可靠(不能报"确认无可用硬件编码"),只能报 Failed。</summary>
+    private static int _hwProbeStalled;
+
     /// <summary>本会话硬件编码探测里【每一档失败的第一行原因】(最多 12 条)。
     /// 【为什么要留】旧写法是 `catch { }` 把每一档的原因全吞掉 ⇒ 真机日志里只剩一句"全部不可用",
     /// 既看不出是驱动太旧、参数被拒、还是输出不合格 —— 1660 / 1050 Ti 那类报障整整三周无法定性,就是这条。
@@ -42,6 +56,13 @@ public static partial class VideoService
         if (Environment.GetEnvironmentVariable("ALH_FORCE_NO_HW_ENCODER") == "1") return false;
         lock (_hwLock) return WorkingHwEncoders.Count > 0;
     }
+
+    /// <summary>只读返回本会话硬件编码探测状态(线程安全、非阻塞、无副作用;绝不触发新探测,不改编码选路/
+    /// 闩锁/缓存/用户开关)。口径:未探测=Unknown;探测中=Checking;已有实测可用编码器=Available;
+    /// 确认完整探测且无可用编码器=Unavailable;探测异常/取消/超时等无可靠结论=Failed 或 Unknown。
+    /// 【注意】不能由 _hwProbed 或 WorkingHwEncoders 是否为空直接推导(见 _hwProbeStateCode 说明)。</summary>
+    internal static AlhPro.Core.DeviceEncoderState GetHardwareEncoderState()
+        => (AlhPro.Core.DeviceEncoderState)Volatile.Read(ref _hwProbeStateCode);
 
     /// <summary>NVDEC(JPG 序列硬解)探测结果。**三态**:只有 <see cref="Usable"/> 才会启用硬解,
     /// 其余一律走软解(保守行为不变);分出 <see cref="ProbeTimeout"/> 只是为了【诊断能分清】
@@ -120,16 +141,6 @@ public static partial class VideoService
     /// 用途:诊断"这条片子慢在滤镜还是编码"—— 2026-09-13 之前报的数里混着解码,会误导优化方向。</summary>
     public static double LastPostFilterCostPerFrame { get; private set; }
 
-    /// <summary>【2026-10-17】最近一次处理里**成片是否已经搬到位**(搬完并过了 <c>ValidateVideoFileAsync</c> 的
-    /// 解码校验 ⇒ 这就是一份能播的成片)。它只用来回答一个问题:"失败时能不能把输出文件删掉"。
-    /// 现场:合帧 try 里 `RetryFileMove(outTmp, outputVideo)` 之后还有收尾的活(编码实测日志、滤镜成本抽样、
-    /// 统计台账),这些活万一抛异常,会一路冒泡到界面;界面的失败收尾一律 `File.Delete(outPath)` ——
-    /// 于是"成片刚移好、紧接着收尾出错"就会把**已经做好的成片删掉**,用户白跑一整趟(概率低,但代价极大)。
-    /// 现在:①后面这段收尾异常在 <c>ProcessVideoAsync</c> 内就被拦下(只写日志,不影响成片与"完成"判定);
-    /// ②界面侧删输出前先看这个标记 —— 为 true 就绝不删(见 `VideoView.DropFailedOutput`)。
-    /// 每次处理开始先清零(见方法开头的静态字段清零块)。</summary>
-    public static bool LastOutputCompleted { get; private set; }
-
     /// <summary>最近一次合帧里【JPG 序列解码】的每帧成本(秒/帧,抽样实测;NVDEC 硬解还是软件解码见日志)。</summary>
     public static double LastJpegDecodeCostPerFrame { get; private set; }
 
@@ -149,7 +160,7 @@ public static partial class VideoService
     {
         if (string.IsNullOrEmpty(chain)) return (-1, -1);
         string hw = hwJpegDecode ? "-c:v mjpeg_cuvid " : "";
-        string fpsArg = fps.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+        string fpsArg = AlhPro.Core.FfprobeFps.RateArgument(fps);
         // 【2026-09-23 Anime4K 收口】抽样链里如果挂着 Anime4K(libplacebo),它同样要指定 Vulkan 设备 ——
         // 否则"抽样的滤镜路径 ≠ 真实合帧的滤镜路径"(最轻则抽样失败、最重则在核显上抽出一堆假耗时)。
         // 设备参数是全局选项 ⇒ 必须放在第一个 `-i` 之前,不能塞进 -vf。
@@ -238,34 +249,10 @@ public static partial class VideoService
         }
     }
 
-    /// <summary>运行时实测各硬件编码器到底能不能用(不靠显卡名猜):每个都编一段极小画面,能出有效文件才算可用。
-    /// 首次调用初始化,之后缓存复用;并发探测只跑一次。</summary>
-    private static async Task EnsureHwProbeAsync(string ffmpeg, CancellationToken ct = default)
+    // RGB 内存管道不需要 JPG 序列解码。只有文件路线才执行这一组基准测试。
+    private static async Task ProbeJpegSequenceIfNeededAsync(string ffmpeg, CancellationToken ct)
     {
-        lock (_hwLock) { if (_hwProbed) return; _hwProbed = true; }
-        _hwProbeFailures.Clear();
-        // 依优先级探测;能真编出一帧【有效】文件才算可用(驱动过老/无对应硬件会失败被跳过)。
-        // H.264 与 H.265(hevc)各探一遍,方便用户选编码格式时直接给出可用的。
-        foreach (var enc in new[] { "h264_nvenc", "h264_amf", "h264_qsv", "hevc_nvenc", "hevc_amf", "hevc_qsv" })
-        {
-            if (ct.IsCancellationRequested)
-            {
-                // 【闩锁必须放开(2026-09-12 自检发现)】原来不论探没探完都把 _hwProbed 永久置 true:
-                // 用户在中途点了停止(或任务被取消)时,循环立刻 return,WorkingHwEncoders 还是空的,
-                // 而闩锁已经封死 —— **本会话之后所有任务都会静默走 CPU 软编**(用户只看到"变慢/没有可用硬编",
-                // 日志里也没有任何线索,必须重启软件才恢复)。
-                // 取消 = "没探完",不算数:把闩锁放开,下一个任务重新探一次。
-                lock (_hwLock) { _hwProbed = false; }
-                return;
-            }
-            // 【关键】探测参数 = 真实编码参数(EncoderArgs 里的 -preset/-pix_fmt/-cq 全带上)。
-            // 原先只给 `-c:v {enc}`,探的是"这台机器有没有这个编码器",而真实命令要问的是
-            // "这套参数在这台机器上能不能编" —— 两者不等价,差集就得靠整片重跑试出来。
-            // "逐级放宽"的候选组合与失败留痕都在 TryProbeEncoderAsync 里(与探测误判补救共用同一段)。
-            await TryProbeEncoderAsync(enc, ffmpeg, 5,
-                (args, tmp) => $"-y -hide_banner -f lavfi -i \"testsrc=size=1280x720:rate=30:duration=0.4\" {args} \"{tmp}\"",
-                "", _hwProbeFailures, ct);
-        }
+        if (_hwJpegDecode != HwJpegDecode.NotProbed) return;
         // ===== NVDEC(JPG 序列硬件解码)探测 =====
         // 只在【已有可用 nvenc】时才探:软编时瓶颈是编码器本身,硬解救不了(见 HwJpegDecode 的实测)。
         // 【2026-09-12 加固,三个改动都是踩过的坑】
@@ -324,7 +311,7 @@ public static partial class VideoService
                             await RunAsync(decFfmpeg,
                                 $"-y -c:v mjpeg_cuvid -f image2 -framerate 30 -start_number 1 -i \"{probeJpgPattern}\" " +
                                 $"-frames:v 8 {EncoderArgs(nvEnc)} \"{probeOut}\"", null, decCts.Token);
-                            decodedOk = await ValidateVideoFileAsync(probeOut, 8);
+                            decodedOk = await ValidateVideoFileAsync(probeOut, 8, decCts.Token);
                         }
                         catch (Exception ex) when (!ct.IsCancellationRequested)
                         {
@@ -381,34 +368,112 @@ public static partial class VideoService
         }
         catch { /* 探测过程本身异常 = 结论未知:保持 NotProbed(与"保守走软解"一致),合帧照旧走软件解码 */ }
         // 诊断:记录本机可用/不可用的硬件编码器(排查"为什么没走 GPU 编码"一眼可见)
+        // 【I · 2026-09-13】NVDEC(JPG 序列硬解)探测结论也按【三态】写一行 —— 这样诊断包里一眼能分清
+        // "没探(本机无可用 NVENC)"、"确定不支持"、"探测超时(结论未知)"与"可用",不必再靠读异常文案猜。
+        AppLogger.Info("JPG 序列硬解码(NVDEC)探测结论:" + _hwJpegDecode switch
+        {
+            HwJpegDecode.Usable => "可用(合帧将用 -c:v mjpeg_cuvid)",
+            HwJpegDecode.Unsupported => "确定不可用(命令提示错误或输出不合格)→ 合帧走软件解码",
+            HwJpegDecode.ProbeTimeout => "探测超时(6 秒未完成,【结论未知,不等于不支持】)→ 合帧走软件解码",
+            _ => "未探测(本机没有可用 NVENC,或探测被取消)→ 合帧走软件解码",
+        });
+    }
+
+    /// <summary>运行时实测各硬件编码器到底能不能用(不靠显卡名猜):每个都编一段极小画面,能出有效文件才算可用。
+    /// 首次调用初始化,之后缓存复用;并发探测只跑一次。</summary>
+    private static async Task EnsureHwProbeAsync(string ffmpeg, CancellationToken ct = default)
+    {
         lock (_hwLock)
         {
+            if (_hwProbed) return;
+            _hwProbed = true;
+            // 已证实可用编码器(如恢复预检先命中)时保持 Available,否则如实标"正在探测"。
+            if (WorkingHwEncoders.Count == 0) SetHwProbeStateLocked(AlhPro.Core.DeviceEncoderState.Checking);
+            Volatile.Write(ref _hwProbeStalled, 0);
+        }
+        _hwProbeFailures.Clear();
+        // 【观测】最后一档探测期间被取消时,既有循环会直接收尾且 _hwProbed 保持 true(闩锁语义不改);
+        // 用此标记记住"编码器遍历没走完 ⇒ 结论不可靠",收尾时绝不误报 Unavailable。
+        bool encoderPassCompleted = true;
+        // 依优先级探测;能真编出一帧【有效】文件才算可用(驱动过老/无对应硬件会失败被跳过)。
+        // H.264 与 H.265(hevc)各探一遍,方便用户选编码格式时直接给出可用的。
+        foreach (var enc in new[] { "h264_nvenc", "h264_amf", "h264_qsv", "hevc_nvenc", "hevc_amf", "hevc_qsv" })
+        {
+            if (ct.IsCancellationRequested)
+            {
+                // 【闩锁必须放开(2026-09-12 自检发现)】原来不论探没探完都把 _hwProbed 永久置 true:
+                // 用户在中途点了停止(或任务被取消)时,循环立刻 return,WorkingHwEncoders 还是空的,
+                // 而闩锁已经封死 —— **本会话之后所有任务都会静默走 CPU 软编**(用户只看到"变慢/没有可用硬编",
+                // 日志里也没有任何线索,必须重启软件才恢复)。
+                // 取消 = "没探完",不算数:把闩锁放开,下一个任务重新探一次。
+                lock (_hwLock)
+                {
+                    _hwProbed = false;
+                    SetHwProbeStateLocked(WorkingHwEncoders.Count > 0
+                        ? AlhPro.Core.DeviceEncoderState.Available
+                        : AlhPro.Core.DeviceEncoderState.Unknown);
+                }
+                return;
+            }
+            // 【关键】探测参数 = 真实编码参数(EncoderArgs 里的 -preset/-pix_fmt/-cq 全带上)。
+            // 原先只给 `-c:v {enc}`,探的是"这台机器有没有这个编码器",而真实命令要问的是
+            // "这套参数在这台机器上能不能编" —— 两者不等价,差集就得靠整片重跑试出来。
+            // "逐级放宽"的候选组合与失败留痕都在 TryProbeEncoderAsync 里(与探测误判补救共用同一段)。
+            try
+            {
+                await TryProbeEncoderAsync(enc, ffmpeg, 5,
+                    (args, tmp) => $"-y -hide_banner -f lavfi -i \"testsrc=size=1280x720:rate=30:duration=0.4\" {args} \"{tmp}\"",
+                    "", _hwProbeFailures, ct);
+            }
+            catch
+            {
+                // 探测异常逃出 = 无可靠结论(不吞异常,不改闩锁;只如实记状态)。
+                lock (_hwLock)
+                {
+                    SetHwProbeStateLocked(WorkingHwEncoders.Count > 0
+                        ? AlhPro.Core.DeviceEncoderState.Available
+                        : AlhPro.Core.DeviceEncoderState.Failed);
+                }
+                throw;
+            }
+            if (ct.IsCancellationRequested) encoderPassCompleted = false;
+        }
+        lock (_hwLock)
+        {
+            if (WorkingHwEncoders.Count > 0)
+                SetHwProbeStateLocked(AlhPro.Core.DeviceEncoderState.Available);
+            else if (!encoderPassCompleted || Volatile.Read(ref _hwProbeStalled) != 0)
+                SetHwProbeStateLocked(AlhPro.Core.DeviceEncoderState.Failed);
+            else
+                SetHwProbeStateLocked(AlhPro.Core.DeviceEncoderState.Unavailable);
+            // 【A11】最后一档探测期间被取消:编码器遍历没走完、又没有任何可用编码器时,结论不可靠:
+            // 必须复位 _hwProbed 闩锁并把状态退回 Unknown —— 否则本会话之后永久跳过探测并卡在 Failed;
+            // 若已有可用编码器则保留 Available(上面的分支已置位,这里只在无可用编码器时复位)。
+            bool incompleteCancelledPass = !encoderPassCompleted && WorkingHwEncoders.Count == 0;
+            if (incompleteCancelledPass)
+            {
+                _hwProbed = false;
+                SetHwProbeStateLocked(AlhPro.Core.DeviceEncoderState.Unknown);
+            }
             bool allowCpuFallback = AlhPro.Core.CpuFallbackPolicy.AllowsCpuFallback();
             AppLogger.Info("硬件编码器探测:" + (WorkingHwEncoders.Count > 0
                 ? "可用 [" + string.Join(", ", WorkingHwEncoders) + "]"
-                : allowCpuFallback
-                    ? "全部不可用 —— 用户已开启「允许 CPU 软编」，开跑前会先用本次任务真实尺寸+帧率再实测一次，仍不行则回退 libx264/libx265"
-                    : "全部不可用 —— 按「视频不落 CPU」策略视频任务开不了;开跑前会用**本次任务的真实尺寸+帧率**"
-                      + "再实测一次(见「探测未认可…」那行),仍不行才提示错误"));
+                : incompleteCancelledPass
+                    ? "探测被取消/未完成 —— 结论未知(状态已复位为 Unknown,下次任务会重新探测;不视为没有可用硬编)"
+                    : allowCpuFallback
+                        ? "全部不可用 —— 用户已开启「允许 CPU 软编」，开跑前会先用本次任务真实尺寸+帧率再实测一次，仍不行则回退 libx264/libx265"
+                        : "全部不可用 —— 按「视频不落 CPU」策略视频任务开不了;开跑前会用**本次任务的真实尺寸+帧率**"
+                          + "再实测一次(见「探测未认可…」那行),仍不行才提示错误"));
             // 【每一档为什么失败必须留痕】旧写法 catch { } 全吞 ⇒ 日志只剩上面这一句,
             // 1660/1050 Ti 那种"探测说没有、真实参数却能编"的机器无从定性(实证见 RecoverHwEncoderByPreflightAsync)。
             if (WorkingHwEncoders.Count == 0 && _hwProbeFailures.Count > 0)
                 AppLogger.Info("硬件编码探测失败原因(每档关键原因):" + string.Join(" | ", _hwProbeFailures));
-            // 【I · 2026-09-13】NVDEC(JPG 序列硬解)探测结论也按【三态】写一行 —— 这样诊断包里一眼能分清
-            // "没探(本机无可用 NVENC)"、"确定不支持"、"探测超时(结论未知)"与"可用",不必再靠读异常文案猜。
-            AppLogger.Info("JPG 序列硬解码(NVDEC)探测结论:" + _hwJpegDecode switch
-            {
-                HwJpegDecode.Usable => "可用(合帧将用 -c:v mjpeg_cuvid)",
-                HwJpegDecode.Unsupported => "确定不可用(命令提示错误或输出不合格)→ 合帧走软件解码",
-                HwJpegDecode.ProbeTimeout => "探测超时(6 秒未完成,【结论未知,不等于不支持】)→ 合帧走软件解码",
-                _ => "未探测(本机没有可用 NVENC,或探测被取消)→ 合帧走软件解码",
-            });
             // 【备用 ffmpeg 缺失要说清】内置主 ffmpeg 需要 NVIDIA 驱动 ≥610 才能开 NVENC;
             // 驱动较旧(实测 572.83)的机器是靠 engines\ffmpeg8\ffmpeg.exe 这个备用包兜住的。
             // 而 engines\ 是 gitignore、deploy.ps1 也不同步 —— 漏拷一次,硬编就静默消失,用户只会觉得"变慢了"。
             // 【2026-10-16 文案更正】这里原来写"本机将使用 CPU 软编(明显更慢)" —— 那是 09-23「视频不落 CPU」
             // 之前的口径,现在的真实行为是"视频任务提示错误",照旧文案写会让用户以为还能用。
-            if (WorkingHwEncoders.Count == 0 && BackupFfmpegPath == null)
+            if (WorkingHwEncoders.Count == 0 && !incompleteCancelledPass && BackupFfmpegPath == null)
             {
                 AppLogger.Warn("⚠ 硬件编码不可用,且未找到备用 ffmpeg(engines\\ffmpeg8\\ffmpeg.exe)。"
                     + "若显卡支持硬编:补齐该备用 ffmpeg,或把 NVIDIA 驱动更新到 610 以上(内置 ffmpeg 的 NVENC 需要 610+)。"
@@ -442,7 +507,8 @@ public static partial class VideoService
     /// 1660 / 1050 Ti 那类报障因此三周都定性不了。现在每档留第一行,由调用方在一个可用硬编都没有时写进日志。</summary>
     private static async Task<bool> TryProbeEncoderAsync(string enc, string ffmpeg, int minFrames,
         Func<string, string, string> buildCommand, string logSuffix,
-        System.Collections.Generic.List<string> failures, CancellationToken ct)
+        System.Collections.Generic.List<string> failures, CancellationToken ct,
+        Action? onWatchdogTimeout = null)
     {
         var realArgs = EncoderArgs(enc);
         bool nvenc = enc.Contains("nvenc", StringComparison.OrdinalIgnoreCase);
@@ -491,12 +557,14 @@ public static partial class VideoService
                 // nvenc 也拒绝过过小分辨率(64x64 报 incorrect parameters)。
                 await RunAsync(ff, buildCommand(args, tmp), null, ct);
                 // 不只看"文件非 0 字节":QSV 那类会写出非空但解不开的文件,必须真校验一遍
-                if (await ValidateVideoFileAsync(tmp, minFrames))
+                if (await ValidateVideoFileAsync(tmp, minFrames, ct))
                 {
                     lock (_hwLock)
                     {
                         if (!WorkingHwEncoders.Contains(enc)) WorkingHwEncoders.Add(enc);
                         HwRecipes[enc] = new HwEncoderRecipe(ff, noPreset);
+                        // 任一编码器实测编出有效文件 = 已有确证可用的硬件编码器(探测/本轮恢复预检共用)。
+                        SetHwProbeStateLocked(AlhPro.Core.DeviceEncoderState.Available);
                     }
                     if (noPreset || !string.Equals(ff, ffmpeg, StringComparison.OrdinalIgnoreCase))
                     {
@@ -517,6 +585,8 @@ public static partial class VideoService
             catch (Exception ex)
             {
                 if (ct.IsCancellationRequested) return false;
+                if (ex is EngineStallException) Volatile.Write(ref _hwProbeStalled, 1);
+                if (ex is EngineStallException) onWatchdogTimeout?.Invoke();
                 lastWhy = OneLineHead(ex.Message);
                 attemptReasons.Add($"{tag}:{lastWhy}");
             }
@@ -550,38 +620,101 @@ public static partial class VideoService
     internal static async Task<string?> RecoverHwEncoderByPreflightAsync(string ffmpeg, int gpuId, int width, int height,
         double nominalFps, int codecPref, CancellationToken ct)
     {
-        // 候选顺序与 PickVideoEncoder 同源:厂商匹配的硬编优先,再看其余(hevc 优先时把 hevc 那档提到前面)。
-        var name = gpuId >= 0 ? GpuInfo.GetEngineDeviceName(gpuId) : "";
-        string vH264 = "", vHevc = "";
-        if (AlhPro.Core.GpuName.IsNvidia(name)) { vH264 = "h264_nvenc"; vHevc = "hevc_nvenc"; }
-        else if (name.Contains("AMD", StringComparison.OrdinalIgnoreCase) || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
-        { vH264 = "h264_amf"; vHevc = "hevc_amf"; }
-        else if (name.Contains("Intel", StringComparison.OrdinalIgnoreCase)) { vH264 = "h264_qsv"; vHevc = "hevc_qsv"; }
-        var order = new System.Collections.Generic.List<string>();
-        void Add(string e) { if (e.Length > 0 && !order.Contains(e)) order.Add(e); }
-        if (codecPref == 2) { Add(vHevc); Add(vH264); }
-        else { Add(vH264); Add(vHevc); }
-        foreach (var e in new[] { "h264_nvenc", "h264_amf", "h264_qsv", "hevc_nvenc", "hevc_amf", "hevc_qsv" }) Add(e);
+        var result = await RecoverHwEncoderByPreflightResultAsync(ffmpeg, gpuId, width, height,
+            nominalFps, codecPref, ct);
+        return result.Encoder;
+    }
 
-        var failures = new System.Collections.Generic.List<string>();
-        foreach (var enc in order)
+    /// <summary>恢复预检的结构化版本：除编码器名外还区分“完整跑完确认无可用编码器”与“超时/失败原因未定”，
+    /// 供开跑前闸门按情况给出不同短提示（超时不再被当作已实测硬件不支持）。</summary>
+    internal static async Task<AlhPro.Core.HwEncoderRecoveryResult> RecoverHwEncoderByPreflightResultAsync(string ffmpeg, int gpuId,
+        int width, int height, double nominalFps, int codecPref, CancellationToken ct)
+    {
+        // 本轮恢复预检是否出现过看门狗判定超时（局部标记：不影响/不依赖上次探测的全局标记，每次调用复位）。
+        bool recoveryStalled = false;
+        bool recovered = false;
+        string? recoveredEncoder = null;
+        bool recoveryCompleted = false;
+        bool detectionFailed = false;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            double fps = nominalFps > 0 ? nominalFps : 30;
-            int w = width > 0 ? width : 2, h = height > 0 ? height : 2;
-            bool ok = await TryProbeEncoderAsync(enc, ffmpeg, 1,
-                (args, tmp) => AlhPro.Core.VideoEncodeGuard.BuildPreflightCommand(w, h, fps, args, tmp),
-                $" · 本次任务真实参数 {w}×{h} @ {fps:0.###} fps", failures, ct);
-            if (ok)
+            // 候选顺序与 PickVideoEncoder 同源:厂商匹配的硬编优先,再看其余(hevc 优先时把 hevc 那档提到前面)。
+            var name = gpuId >= 0 ? GpuInfo.GetEngineDeviceName(gpuId) : "";
+            string vH264 = "", vHevc = "";
+            if (AlhPro.Core.GpuName.IsNvidia(name)) { vH264 = "h264_nvenc"; vHevc = "hevc_nvenc"; }
+            else if (name.Contains("AMD", StringComparison.OrdinalIgnoreCase) || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
+            { vH264 = "h264_amf"; vHevc = "hevc_amf"; }
+            else if (name.Contains("Intel", StringComparison.OrdinalIgnoreCase)) { vH264 = "h264_qsv"; vHevc = "hevc_qsv"; }
+            var order = new System.Collections.Generic.List<string>();
+            void Add(string e) { if (e.Length > 0 && !order.Contains(e)) order.Add(e); }
+            if (codecPref == 2) { Add(vHevc); Add(vH264); }
+            else { Add(vH264); Add(vHevc); }
+            foreach (var e in new[] { "h264_nvenc", "h264_amf", "h264_qsv", "hevc_nvenc", "hevc_amf", "hevc_qsv" }) Add(e);
+
+            var failures = new System.Collections.Generic.List<string>();
+            foreach (var enc in order)
             {
-                AppLogger.Warn($"⚠ 探测说本机没有可用硬编,但按本次任务真实参数实测 **{enc} 能编 {w}×{h} @ {fps:0.###} fps**"
-                    + $" ⇒ 继续用硬编(探测写死 1280×720@30,与真实任务不等价;上面的「全部不可用」不代表编不了)");
-                return enc;
+                ct.ThrowIfCancellationRequested();
+                double fps = nominalFps > 0 ? nominalFps : 30;
+                int w = width > 0 ? width : 2, h = height > 0 ? height : 2;
+                bool ok = await TryProbeEncoderAsync(enc, ffmpeg, 1,
+                    (args, tmp) => AlhPro.Core.VideoEncodeGuard.BuildPreflightCommand(w, h, fps, args, tmp),
+                    $" · 本次任务真实参数 {w}×{h} @ {fps:0.###} fps", failures, ct,
+                    onWatchdogTimeout: () => recoveryStalled = true);
+                if (ok)
+                {
+                    recovered = true;
+                    recoveredEncoder = enc;
+                    AppLogger.Warn($"⚠ 探测说本机没有可用硬编,但按本次任务真实参数实测 **{enc} 能编 {w}×{h} @ {fps:0.###} fps**"
+                        + $" ⇒ 继续用硬编(探测写死 1280×720@30,与真实任务不等价;上面的「全部不可用」不代表编不了)");
+                    return AlhPro.Core.HwEncoderRecoveryResult.Found(enc);
+                }
+            }
+            recoveryCompleted = !ct.IsCancellationRequested;
+            var outcome = AlhPro.Core.HardwareEncoderStateRules.ResolveRecoveryOutcome(
+                foundEncoder: false, sawWatchdogTimeout: recoveryStalled, completedAllCandidates: recoveryCompleted);
+            if (outcome == AlhPro.Core.HwEncoderRecoveryOutcome.Inconclusive)
+            {
+                // 超时/未跑完候选时不能写“逐个实测也都编不出来”；口径与三态一致。
+                if (!ct.IsCancellationRequested) detectionFailed = true;
+                AppLogger.Warn("⚠ 硬件编码恢复预检超时或未完成,原因未定,不能判定为没有可用硬编:"
+                    + string.Join(" | ", failures));
+            }
+            else
+            {
+                AppLogger.Warn("⚠ 探测说没有可用硬编,按本次任务真实参数逐个实测也都编不出来:"
+                    + string.Join(" | ", failures));
+            }
+            return new AlhPro.Core.HwEncoderRecoveryResult(null, outcome);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // 预检过程自身异常（非用户取消）= 检测失败、原因未定，不冒充“确实没有可用编码器”。
+            if (recovered && recoveredEncoder != null)
+                return AlhPro.Core.HwEncoderRecoveryResult.Found(recoveredEncoder);
+            detectionFailed = true;
+            try { AppLogger.Warn("⚠ 硬件编码恢复预检异常,原因未定:" + OneLineHead(ex.Message)); } catch { }
+            return AlhPro.Core.HwEncoderRecoveryResult.Inconclusive;
+        }
+        finally
+        {
+            // 只在锁内做一次短状态提交；无成功时：看门狗超时或 Inconclusive 检测失败 → Failed；
+            // 若别的并发预检/探测已成功（WorkingHwEncoders 非空）→ 一律 Available，旧失败不能覆盖新成功。
+            // 取消（无超时）detectionFailed 为 false → 保持原状态，处理不变。
+            if (!recovered)
+            {
+                lock (_hwLock)
+                {
+                    var current = GetHardwareEncoderState();
+                    var next = AlhPro.Core.HardwareEncoderStateRules.AfterRecoveryAttempt(current, WorkingHwEncoders.Count > 0, recoveryStalled, detectionFailed);
+                    if (next != current) SetHwProbeStateLocked(next);
+                }
             }
         }
-        AppLogger.Warn("⚠ 探测说没有可用硬编,按本次任务真实参数逐个实测也都编不出来:"
-            + string.Join(" | ", failures));
-        return null;
     }
 
     /// <summary>本会话"实测可用硬编"的快照(只读;候选链要用它,不能在编码过程中边改边读)。
@@ -709,7 +842,7 @@ public static partial class VideoService
         {
             AppLogger.Info($"编码预检命令({encoder}):\"{Path.GetFileName(exe)}\" {cmd}");
             await RunAsync(exe, cmd, null, ct, "编码预检", 0).ConfigureAwait(false);
-            if (!await ValidateVideoFileAsync(tmp, 1).ConfigureAwait(false))
+            if (!await ValidateVideoFileAsync(tmp, 1, ct).ConfigureAwait(false))
                 return (false, $"命令退出 0 但 1 帧输出文件无效(0 字节/解不开):{Path.GetFileName(tmp)}",
                     AlhPro.Core.VideoEncodeGuard.EncodeFailureKind.Transient);
             return (true, "", AlhPro.Core.VideoEncodeGuard.EncodeFailureKind.Transient);
@@ -816,7 +949,7 @@ public static partial class VideoService
     }
 
     /// <summary>探测视频音频编码名(小写;无音频/失败返回空)。</summary>
-    public static async Task<string> ProbeAudioCodec(string video)
+    public static async Task<string> ProbeAudioCodec(string video, CancellationToken ct = default)
     {
         var ffmpegDir = FfmpegPath != null ? Path.GetDirectoryName(FfmpegPath) : null;
         var ffprobe = ffmpegDir != null ? Path.Combine(ffmpegDir, "ffprobe.exe") : null;
@@ -831,11 +964,10 @@ public static partial class VideoService
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
             };
-            using var p = Process.Start(psi);
-            if (p == null) return "";
-            var line = await p.StandardOutput.ReadToEndAsync();
+            var line = (await VideoService.RunProbeAsync(psi, 10000, ct)).Output;
             return line.Trim().ToLowerInvariant();
         }
+        catch (OperationCanceledException) { throw; }
         catch { return ""; }
     }
 

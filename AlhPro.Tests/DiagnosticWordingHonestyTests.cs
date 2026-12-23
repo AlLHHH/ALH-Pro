@@ -202,7 +202,7 @@ public class DiagnosticWordingHonestyTests
             "public static bool CheckCutoutModel(out string missing)"));
         Assert.DoesNotContain("rembg", engines);
         Assert.DoesNotContain("FindCutoutModel", engines);
-        Assert.Contains("if (FindWaifu2x() is null) list.Add(\"waifu2x 引擎\");", engines);
+        Assert.DoesNotContain("waifu2x", engines, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("if (VideoService.RifePath is null) list.Add(\"RIFE 补帧引擎\");", engines);
         Assert.Contains("if (FindRealCugan() is null) list.Add(\"Real-CUGAN 引擎\");", engines);
         Assert.Contains("missing = string.Join(\"、\", list);", engines);      // 给用户看的名字,不再输出内部键

@@ -262,6 +262,28 @@ public static class VideoPipeline
         }
     }
 
+    /// <summary>直通时保留每个有效的源帧起点，只把剩余时长留给末帧。重排过的时间轴按比例校准。</summary>
+    public static void FitFrameDurations(List<double> durations, double seconds, bool preserveStarts)
+    {
+        if (durations.Count == 0 || !double.IsFinite(seconds) || seconds <= 0) return;
+        double sum = 0;
+        foreach (double d in durations)
+        {
+            if (!double.IsFinite(d) || d <= 0) return;
+            sum += d;
+        }
+        if (!double.IsFinite(sum)) return;
+        double last = seconds - (sum - durations[^1]);
+        if (preserveStarts && last >= 1e-6)
+        {
+            durations[^1] = last;
+            return;
+        }
+        if (Math.Abs(sum - seconds) <= 0.0005) return;
+        double scale = seconds / sum;
+        for (int i = 0; i < durations.Count; i++) durations[i] *= scale;
+    }
+
     /// <summary>由时长表生成 ffmpeg VFR setpts 表达式(合并相邻相同时长段;段数&gt;400 返回 null=回退 CFR)。
     /// 时长表里出现非有限值(NaN/±Inf)或非正值时一律返回 null=回退 CFR:这不是"精度差一点"，
     /// 而是会让本函数的合并循环永不推进(见下方守卫注释)。</summary>
@@ -290,11 +312,14 @@ public static class VideoPipeline
                 // 保险:即便将来有人改宽上面的守卫(或把容差换成相对判据),也必须保证 i 单调前进 ——
                 // 否则这里又变回"每轮加一段、i 不动"的死循环。
                 if (i == s) i++;
-                segs.Add((s, i, acc, d));
+                // 微秒时钟下 24fps 交替出现 41666/41667。按段首间隔外推会积累误差。
+                double span = 0;
+                for (int j = s; j < i; j++) span += durs[j];
+                segs.Add((s, i, acc, span / (i - s)));
                 // 段数上限放进循环内:原先放在循环之后,一旦合并循环退化,这个判断永远到不了,
                 // 等于没有上限。放在这里保证它一定可达,且超限时立即返回、不再继续建表。
                 if (segs.Count > 400) return null;   // 超长:回退 CFR(避免 setpts 命令超命令行长度)
-                acc += d * (i - s);
+                acc += span;
             }
             if (segs.Count == 0) return null;
             var inv = CultureInfo.InvariantCulture;
@@ -309,7 +334,7 @@ public static class VideoPipeline
                 // (前面各段仍带 lt 上界),所以末段去掉上界不会与它们重叠。
                 bool last = k == segs.Count - 1;
                 string range = last ? $"gte(N\\,{s})" : $"lt(N\\,{e})*gte(N\\,{s})";
-                terms.Add($"({range}*({p0.ToString("0.######", inv)}+(N-{s})*{d.ToString("0.######", inv)}))");
+                terms.Add($"({range}*({p0.ToString("0.######", inv)}+(N-{s})*{d.ToString("0.############", inv)}))");
             }
 
             // 【2026-10-20 致命修复】各段必须用**平衡树**相加,不能用扁平的 "... + ... + ..."
@@ -383,6 +408,30 @@ public static class VideoPipeline
     {
         if (sourceFrames <= 0) return 0;
         return (long)(sourceFrames - 1) * Math.Max(1, mult) + 1;
+    }
+
+    /// <summary>
+    /// RIFE v2 系模型(anime/HD/UHD/v2.3,不支持 `-n`、目录模式默认 2x)单趟实际产出帧数:
+    /// 随包 usage 的默认 `-n` = `N*2`,引擎确实写出 **2*N** 帧(末帧是重复的冻结尾帧),不是 2*N-1。
+    /// 目录模式要求至少 2 帧输入(N&lt;2 实测进程 0xC0000005 崩溃且 0 产出)→ 返回 0;
+    /// 多趟级联(4x=2x×2x、8x=…)时每趟都把上一趟实际写出的全部 2N 帧作为下一趟输入 ⇒ 2^pass × N 帧。
+    /// 【真机实测 · 2026-12-20 · 独立临时目录】引擎 rife-ncnn-vulkan.exe 与 rife-ncnn-vulkan-2026.exe
+    /// 加载本地已有 rife-v2.3 权重、无 `-n` 目录模式:2/3/4/6 帧输入 → 4/6/8/12 帧输出,
+    /// 编号 frame_000001..frame_000002N 连续,最后两帧字节完全相同;输出 2N 帧 @2×源帧率的容器时长与源 N 帧一致。
+    /// </summary>
+    public static int RifeV2PassOutputFrames(int inLen)
+    {
+        if (inLen < 2) return 0;
+        return 2 * inLen;
+    }
+
+    /// <summary>相邻帧补帧输出 (N-1)×倍率+1 帧。与整段时长差的最后一拍由末画面持有。</summary>
+    public static bool CanPadLastPicture(int missing, double inputFps, double outputFps)
+    {
+        if (missing < 1 || !(inputFps > 0) || !(outputFps > 0)
+            || !double.IsFinite(inputFps) || !double.IsFinite(outputFps)) return false;
+        // 保留旧的三帧封装容差。高倍率只补齐一张原画的余量，较大缺口交给时长保护。
+        return missing <= 3 || missing <= Math.Ceiling(outputFps / inputFps - 1e-9) - 1;
     }
 
     /// <summary>补帧之后"本该有多少帧"。指定帧率时用按真实时长算出的 <paramref name="targetFramesOverride"/>,

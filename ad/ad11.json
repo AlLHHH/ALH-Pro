@@ -1,0 +1,8 @@
+{
+  "_note": "专业版总览卡(纯文字无图)。字段同 ad1: title=标题, text=正文, link=点击跳转, linkText=按钮文字, sponsor=赞助商名(有则显示黄色角标)。⚠ 编号必须连续:客户端从 ad1 拉到第一个不存在的编号就停。",
+  "title": "ALH Pro Max 专业版",
+  "text": "更多超分补帧模型、TensorRT-RTX 加速、保留透明底与中英双语。",
+  "link": "https://alhpro.cn/pro.html",
+  "linkText": "看专业版",
+  "sponsor": "专业版"
+}

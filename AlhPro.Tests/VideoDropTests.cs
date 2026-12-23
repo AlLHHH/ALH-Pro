@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Xml.Linq;
 using Xunit;
 
 namespace AlhPro.Tests
@@ -44,6 +45,27 @@ namespace AlhPro.Tests
             var cs = ReadFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs");
             Assert.Contains("ShowDropHint", cs);
             Assert.Contains("拖入被拒:", cs);
+        }
+
+        [Fact]
+        public void Empty_hint_centers_in_the_stretching_list_and_never_occupies_the_import_row()
+        {
+            var doc = XDocument.Parse(ReadFile("ImgUpscalerUI", "Views", "VideoView.xaml"));
+            XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+            XElement Named(string name) => doc.Descendants().Single(el => (string?)el.Attribute(x + "Name") == name);
+            var hint = Named("VideoDropHint");
+            var host = Named("VideoGridHost");
+            Assert.Same(host, Named("VideoList").Parent);
+            Assert.Same(host, hint.Parent);
+            Assert.Null(hint.Attribute("Grid.Row"));
+            Assert.Equal("Center", (string?)hint.Attribute("VerticalAlignment"));
+            Assert.Equal("Center", (string?)hint.Attribute("HorizontalAlignment"));
+            Assert.Equal("False", (string?)hint.Attribute("IsHitTestVisible"));
+            Assert.Equal("True", (string?)host.Attribute("AllowDrop"));
+            var rows = host.Parent!.Elements().Single(e => e.Name.LocalName == "Grid.RowDefinitions").Elements().ToArray();
+            Assert.Equal("*", (string?)rows[(int)host.Attribute("Grid.Row")!].Attribute("Height"));
+            Assert.NotEqual((string?)Named("ImportBox").Attribute("Grid.Row"), (string?)host.Attribute("Grid.Row"));
+            Assert.Same(hint, Named("CompStatus").Parent);
         }
 
         private static string ReadFile(params string[] parts)

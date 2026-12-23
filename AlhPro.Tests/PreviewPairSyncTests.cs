@@ -13,7 +13,7 @@ namespace AlhPro.Tests;
 ///   ① 对齐原片短片（BuildAlignedOrigPreviewClipAsync / _effOrigClipPath）让原片与成片同轴同帧；
 ///   ② 常驻同步双流瞬切（_instantPairActive / PreviewPlayer + EffectPlayer）；
 ///   ③ 两者同时用 BothViewports 原生双视口（BothPlayerL/R）；
-///   ④ 播放中由主从时钟滞回 PLL（ApplyDriftRate ±3%）追平，不做周期 seek；
+///   ④ 双路保持设定速度，不做周期 seek；
 ///   ⑤ 单 Owner 热回绕：段尾同拍回卷 + 起跑线等待 + 500ms 静默窗防闪黑；
 ///   ⑥ 定位合并器按播放器分槽（SeekCoalescer）。
 /// </summary>
@@ -27,9 +27,9 @@ public class PreviewPairSyncTests
         var code = StripComments(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
 
         Assert.Contains("private static async Task<string?> BuildAlignedOrigPreviewClipAsync(", code);
-        Assert.Contains("_effOrigClipPath = await BuildAlignedOrigPreviewClipAsync(", code);
+        Assert.Contains("producedOrig = await BuildAlignedOrigPreviewClipAsync(", code);
         Assert.Contains("private bool HasAlignedOrigClip =>", code);
-        Assert.Contains("private double EffectiveOrigStart => HasAlignedOrigClip ? 0.0 : _effStart;", code);
+        Assert.Contains("private double EffectiveOrigStart => HasAlignedOrigClip ? 0.0 : PlaybackStart;", code);
         Assert.Contains("private string EffectiveOrigSourcePath => HasAlignedOrigClip ? _effOrigClipPath! : (_previewItem?.Path ?? \"\");", code);
 
         // 有成片时 原片(0)/效果(1)/左右(3) 共用常驻同步双流，0ms 瞬切、不重新装片。
@@ -42,8 +42,8 @@ public class PreviewPairSyncTests
         Assert.Contains("keepB = EffectPlayer;", code);
         Assert.Contains("常驻同步双流", ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
         // 退出清理时删掉对齐原片短片，不泄漏临时文件。
-        Assert.Contains("string? origClipOnClose = _effOrigClipPath;", code);
-        Assert.Contains("File.Delete(origClipOnClose)", code);
+        Assert.Contains("string? effOrigClipPath = _effOrigClipPath;", code);
+        Assert.Contains("TryDeleteTempFile(effOrigClipPath)", code);
     }
 
     // ---------- ② BothViewports 原生双视口 ----------
@@ -70,31 +70,31 @@ public class PreviewPairSyncTests
         Assert.Contains("StartBothSync", ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
     }
 
-    // ---------- ③ 主从时钟 PLL：只调倍率不 seek ----------
+    // ---------- ③ 双路使用同一倍率，单独采样偏差 ----------
 
     [Fact]
-    public void Master_slave_clock_pll_uses_three_percent_drift_rate_without_seeking()
+    public void Both_players_keep_the_user_rate_when_sampling_drift()
     {
         var code = StripComments(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
-        int at = code.IndexOf("private void ApplyDriftRate(", StringComparison.Ordinal);
-        Assert.True(at > 0, "找不到 ApplyDriftRate");
+        int at = code.IndexOf("private void ObservePairClock(", StringComparison.Ordinal);
+        Assert.True(at > 0, "找不到 ObservePairClock");
         int end = code.IndexOf("\n\tprivate ", at + 10, StringComparison.Ordinal);
-        Assert.True(end > at, "找不到 ApplyDriftRate 方法结体");
+        Assert.True(end > at, "找不到 ObservePairClock 方法结体");
         var body = code.Substring(at, end - at);
 
         Assert.Contains("double want = left.Position.TotalSeconds - EffectiveOrigStart;", body);
         Assert.Contains("double signed = actual - want;", body);
-        Assert.Contains("-0.03", body);
-        Assert.Contains("0.03", body);
+        Assert.Contains("clock.Observe(signed, Environment.TickCount64);", body);
+        Assert.DoesNotContain("baseRate *", body);
         Assert.Contains("SetPlayerRate(left, baseRate);", body);
-        Assert.Contains("SetPlayerRate(right, baseRate * (1.0 + boost));", body);
-        // PLL 绝不写 Position（那会 flush 解码器 100~300ms 造成卡顿/闪黑）。
+        Assert.Contains("SetPlayerRate(right, baseRate);", body);
+        // 偏差采样不写 Position（那会 flush 解码器 100~300ms 造成卡顿/闪黑）。
         Assert.DoesNotContain(".Position =", body);
-        Assert.Contains("滞回平滑 PLL", ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
+        Assert.Contains("_bothClock.NeedsRealignment", code);
 
         // 双视口与对比看门狗都真的调用它。
-        Assert.Contains("ApplyDriftRate(playbackSession, playbackSession2, (_cmpRate > 0.0) ? _cmpRate : 1.0);", code);
-        Assert.Contains("ApplyDriftRate(mediaPlaybackSession2, mediaPlaybackSession, baseRate, isCmp: true);", code);
+        Assert.Contains("ObservePairClock(playbackSession, playbackSession2, (_cmpRate > 0.0) ? _cmpRate : 1.0);", code);
+        Assert.Contains("ObservePairClock(mediaPlaybackSession2, mediaPlaybackSession, baseRate, isCmp: true);", code);
         Assert.Contains("private void SyncBothRateOnly(MediaPlayer? left, MediaPlayer? right)", code);
     }
 
@@ -116,12 +116,80 @@ public class PreviewPairSyncTests
         Assert.Contains("bool inCmpWrapQuiet = (nowTick - _cmpLastWrapAt) < 500;", code);
         Assert.Contains("bool inBothWrapQuiet = (nowBoth - _bothLastWrapAt) < 500;", code);
         Assert.Contains("[双视口] 段尾同拍回绕", code);
-        // 起跑线等待：回绕后原片/顶栏在段首暂停，等主时钟出帧 >=0.02s 或 350ms 超时。
+        // 对齐片一起恢复，后备原片需等待主时钟离开旧片尾。
+        Assert.Contains("bool pairedStart = HasAlignedOrigClip && !rNativeWrapped;", code);
+        Assert.Contains("if (pairedStart) mediaPlayer2.Pause();", code);
         Assert.Contains("leftWaitStartAt = nowBoth;", code);
-        Assert.Contains("rRel >= 0.02 || (nowBoth - leftWaitStartAt) >= 350", code);
+        Assert.Contains("PreviewPairClock.CanResumeOriginal(rRel, num3, nowBoth - leftWaitStartAt)", code);
         Assert.Contains("bottomWaitStartAt = nowSplit;", code);
         Assert.Contains("num2 >= 0.02 || (nowSplit - bottomWaitStartAt) >= 350", code);
         Assert.Contains("nowSplit - _splitLastWrapAt >= 500", code);
+    }
+
+    [Fact]
+    public void Applying_user_speed_only_writes_a_changed_rate_and_targets_the_visible_pair()
+    {
+        var code = StripComments(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
+        int at = code.IndexOf("private void ApplyCmpRateToAll(", StringComparison.Ordinal);
+        int end = code.IndexOf("private void ApplyMuteState(", at, StringComparison.Ordinal);
+        var body = code[at..end];
+        Assert.Contains("else if (_compareMode || _instantPairActive)", body);
+        foreach (var element in new[] { "PreviewPlayer", "EffectPlayer", "BothPlayerL", "BothPlayerR" })
+            Assert.Contains("ApplyCmpRate(" + element + "?.MediaPlayer);", body);
+        Assert.Contains("if (Math.Abs(num - _cmpRate) < 0.001)", code);
+        Assert.DoesNotContain("if (!force && Math.Abs(num - _cmpRate)", code);
+    }
+
+    [Fact]
+    public void Replacing_a_source_in_an_instant_view_keeps_the_shared_players_and_watchdog()
+    {
+        var code = StripComments(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
+        Assert.Contains("bool sharedPair = _compareMode || _instantPairActive;", code);
+        Assert.Contains("(sharedPair ? PreviewPlayer : _srcPlayer)?.MediaPlayer", code);
+        Assert.Contains("sharedPair ? (_barOnOriginal ? PreviewPlayer : EffectPlayer)?.MediaPlayer", code);
+        Assert.DoesNotContain("SetCompareSync(_compareMode);", code);
+        Assert.Contains("SetCompareSync(_compareMode || _instantPairActive);", code);
+        Assert.Contains("ResetPairPositionHistory();", code);
+    }
+
+    [Fact]
+    public void Old_sessions_are_detached_and_dual_playback_callbacks_cannot_rewind_either_player()
+    {
+        var code = StripComments(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
+        Assert.Contains("old.PositionChanged -= ComparePositionChanged;", code);
+        Assert.Contains("old.PlaybackStateChanged -= CompareStateChanged;", code);
+        int start = code.IndexOf("private void ComparePositionChanged(", StringComparison.Ordinal);
+        int single = code.IndexOf("if (!_cmpSingle) return;", start, StringComparison.Ordinal);
+        int state = code.IndexOf("private void CompareStateChanged(", single, StringComparison.Ordinal);
+        int end = code.IndexOf("private bool PowerShellHintDue()", state, StringComparison.Ordinal);
+        foreach (var body in new[] { code[start..single], code[state..end] })
+        {
+            Assert.Contains("!ReferenceEquals(s, _observedCompareSession)", body);
+            Assert.Contains("UserSeeking", body);
+            Assert.DoesNotContain(".Position =", body);
+            Assert.DoesNotContain(".PlaybackRate =", body);
+            Assert.DoesNotContain(".Play();", body);
+            Assert.DoesNotContain(".Pause();", body);
+        }
+        Assert.Contains("(_maskSplitActive ? clipPos : (EffectiveOrigStart + clipPos))", code);
+        Assert.Contains("_cmpLastEffRel = _cmpLastSrcRel = _bothLastLRel = _bothLastRRel = -1;", code);
+    }
+
+    [Fact]
+    public void Delayed_seek_checks_the_source_view_revision_and_paused_state_before_writing()
+    {
+        var code = StripComments(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
+        int at = code.IndexOf("private async Task VerifySeekOnceAsync(", StringComparison.Ordinal);
+        Assert.True(at > 0);
+        int end = code.IndexOf("\n\tprivate ", at + 10, StringComparison.Ordinal);
+        var body = code[at..end];
+        Assert.Contains("generation != _previewLoadGen || view != _viewGen || _cmpSeekDrag", body);
+        Assert.Contains("!_seeks.CanVerify(mp, revision)", body);
+        Assert.Contains("!ReferenceEquals(source, mp.Source)", body);
+        Assert.Contains("session.PlaybackState == MediaPlaybackState.Paused", body);
+        Assert.Contains("if (UserSeeking) return;", code);
+        Assert.Contains("if (!_compareMode || _bothMode || UserSeeking)", code);
+        Assert.DoesNotContain("s.Position = TimeSpan.FromSeconds(Math.Clamp(wantPos", code);
     }
 
     // ---------- ⑤ 定位合并：按播放器分槽 ----------
@@ -173,7 +241,6 @@ public class PreviewPairSyncTests
                      "RecacheMediaRefs(\"成片条装片后\");",
                      "RecacheMediaRefs(\"常驻瞬切双流装原片后\");",
                      "RecacheMediaRefs(\"没结果时的对比视图装原片后\");",
-                     "RecacheMediaRefs(\"遮罩装片后(上层刚拿到 Source)\");",
                      "RecacheMediaRefs(\"两文件并排装上原片后\");",
                      "RecacheMediaRefs(\"裁剪页装原片后\");",
                  })

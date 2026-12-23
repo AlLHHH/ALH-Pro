@@ -32,7 +32,7 @@ public class TempCleanupAndInterpProgressTests
         Assert.Contains("public static bool AnyProcessing => System.Threading.Volatile.Read(ref _processingCount) > 0;", svc);
     }
 
-    /// <summary>② 视频管线:建工作目录之后进闸门、`finally` 里出闸门(出闸门必须在删工作目录之后,
+    /// <summary>② 视频管线在内存处理、创建工作目录之前进闸门，`finally` 里出闸门(出闸门必须在删工作目录之后,
     /// 否则删目录那一刻闸门已经放开,关窗清理会插进来抢删同一棵树)。</summary>
     [Fact]
     public void Video_pipeline_enters_and_exits_the_gate_around_the_work_dir()
@@ -43,8 +43,13 @@ public class TempCleanupAndInterpProgressTests
         int enter = svc.IndexOf("EngineService.EnterProcessing();", StringComparison.Ordinal);
         int exit = svc.IndexOf("EngineService.ExitProcessing();", StringComparison.Ordinal);
         Assert.True(mk > 0, "找不到工作目录创建点(Directory.CreateDirectory(framesFinal))");
-        Assert.True(enter > mk, "进闸门必须在工作目录建好之后");
-        Assert.True(exit > enter, "找不到出闸门(EngineService.ExitProcessing)");
+        int memory = svc.IndexOf("TryMemoryVideoAsync(job, ct)", StringComparison.Ordinal);
+        int guard = svc.IndexOf("EvalTempSpaceGate(true)", StringComparison.Ordinal);
+        int firstDir = svc.IndexOf("Directory.CreateDirectory(framesIn);", StringComparison.Ordinal);
+        Assert.True(enter > 0 && enter < memory, "内存和文件路线都必须受处理闸门保护");
+        Assert.True(memory < guard && guard < firstDir && firstDir < mk,
+            "内存处理应先于临时盘检查，文件回退仍须先查空间再建工作目录");
+        Assert.True(exit > mk, "找不到出闸门(EngineService.ExitProcessing)");
 
         // 成对且各只有一次(多一处少一处都会让闸门计数永久偏移)
         Assert.Equal(1, Regex_Count(svc, "EngineService\\.EnterProcessing\\(\\);"));

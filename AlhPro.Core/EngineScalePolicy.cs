@@ -90,6 +90,16 @@ public static class EngineScalePolicy
         public bool NeedsShrinkBack => Math.Abs(ShrinkRatio - 1.0) > 1e-6;
     }
 
+    /// <summary>1x 档"超分后缩回"实际应下发给引擎的原生倍率:
+    /// 原生 1x 模型返回 1;4x-only 模型(x4plus 系 / general-x4v3 / wdn-x4v3)返回 4;
+    /// animevideov3 / Real-CUGAN models-se 返回 2;认不出时兜底 2(绝不返回 0)。</summary>
+    public static double Shrink1xEngineScale(string engine, string model)
+    {
+        if (ModelHasNative1x(engine, model)) return 1.0;
+        var decision = Decide(engine, model, 1.0);
+        return decision.EngineScale > 1 ? decision.EngineScale : 2.0;
+    }
+
     /// <summary>按引擎/模型/目标倍数给出"实际下发给引擎的倍数"。
     /// 【waifu2x】沿用原口径:取不小于目标的最大 2 的幂(`CeilPowerOfTwo`),它的 1x 特例(不降噪复制 /
     /// 降噪改 2x)依赖 `noise`,由调用方处理 —— 本函数不改变其行为。

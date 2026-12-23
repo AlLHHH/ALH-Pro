@@ -1,6 +1,7 @@
 using System;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ALHPro;
@@ -28,6 +29,10 @@ public static class TipFetcher
     /// <summary>最近一次缓存到的提示数组(线程安全);启动即有默认本地兜底,网络拉取成功后再替换。</summary>
     public static volatile TipInfo[] Latest = DefaultTips();
 
+    /// <summary>真实发布过的完整提示条数(内置 1 条默认占位不算):单健康源 404 只能无损补全,
+    /// 少于该基线的中途截断必须拒绝,避免旧 15 条被残轮 2 条覆盖;确证缩减提交后随之下调。</summary>
+    private static int _realPublishedTipCount;
+
     /// <summary>默认本地兜底提示(启动立即显示,避免首次进软件无提示;网络拉取成功后覆盖)。</summary>
     private static TipInfo[] DefaultTips() => new[]
     {
@@ -40,27 +45,66 @@ public static class TipFetcher
 
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(5) };
 
-    /// <summary>提示拉取失败是否已提示过一次(避免重复刷屏)。</summary>
-    private static bool _tipWarnedOnce;
+    /// <summary>【回归修复】整轮提示拉取的总时限:足够覆盖"API+首个死镜像各超时 7 秒后,
+    /// 健康备用源 1 秒/条拉完 15 条(≈29 秒)"的慢网完整更新,同时仍是有界的一轮;
+    /// 到点即收尾,本轮不完整不提交,下次轮询再试。</summary>
+    internal static readonly TimeSpan RoundFetchTimeout = TimeSpan.FromSeconds(60);
 
-    /// <summary>启动时一次性拉取(失败静默,保留旧缓存)。</summary>
+    /// <summary>轮询互斥:上一轮 RefreshAsync 在途时,重叠轮询直接跳过(不并发重复拉取/重排提示)。</summary>
+    private static readonly AlhPro.Core.FeedRefreshGate _refreshGate = new();
+
+    /// <summary>启动时一次性拉取(失败/半截轮静默,保留旧缓存或默认提示)。</summary>
     public static async Task RefreshAsync()
     {
-        var tips = await FetchAllAsync().ConfigureAwait(false);
-        if (tips is { Length: > 0 }) Latest = tips;
+        if (!_refreshGate.TryEnter()) return;
+        try
+        {
+            var (tips, complete) = await FetchAllDetailedAsync().ConfigureAwait(false);
+            // 【回归修复】只有完整一轮(正常枚举到缺失编号/上限、没有超时取消或非 404 失败)才替换 Latest;
+            // 半截的超时/断网轮次绝不能把已显示/已缓存的提示列表缩水成前面几条。
+            if (AlhPro.Core.FeedRoundRules.ShouldCommitTipRound(complete, tips.Length))
+            {
+                Latest = tips;
+                _realPublishedTipCount = tips.Length;
+            }
+        }
+        finally
+        {
+            _refreshGate.Exit();
+        }
     }
 
     /// <summary>拉取并解析全部提示文件(自适应:从 hint1 开始,遇到不存在的文件即停,最多 20 个);
     /// 返回有效的提示数组(跳过损坏/空),全失败返回 empty(非 null),由调用方隐藏。</summary>
     public static async Task<TipInfo[]> FetchAllAsync()
+        => (await FetchAllDetailedAsync().ConfigureAwait(false)).Tips;
+
+    /// <summary>拉取全部提示并返回这一轮是否完整(正常遇到确证缺失编号或到 20 个上限,且没有超时/取消/未知失败)。
+    /// 完整性判据见 <see cref="AlhPro.Core.FeedRoundRules"/>:半截轮不更新 Latest。
+    /// 实际网络编排/健康源优先/单请求超时/轮次预算由 Core <see cref="AlhPro.Core.FeedNumberedFetcher"/> 执行。</summary>
+    public static async Task<(TipInfo[] Tips, bool Complete)> FetchAllDetailedAsync()
     {
         var result = new System.Collections.Generic.List<TipInfo>();
-        const int MaxFiles = 20;   // 安全上限,杜绝异常端点导致无限循环
-        for (int i = 1; i <= MaxFiles; i++)
+        bool timedOutOrCancelled = false;
+        bool sawNon404Failure = false;
+        using var roundCts = new CancellationTokenSource(RoundFetchTimeout);
+        var roundToken = roundCts.Token;
+        var round = await AdFetcher.SharedNumberedFetcher.FetchTipsAsync(
+            maxFiles: 20,
+            roundTimeout: RoundFetchTimeout,
+            mirrorUrlsFor: i => TipMirrorUrls($"{TipFilePrefix}{i}.json"),
+            apiFetchFor: (i, ct) => FetchHintApiOutcomeAsync($"{TipFilePrefix}{i}.json", ct),
+            mirrorFetch: FetchTipMirrorTextAsync,
+            cancellationToken: roundToken,
+            realPublishedBaseline: _realPublishedTipCount,
+            isPublishable: IsPublishableTipBody).ConfigureAwait(false);
+
+        if (round.TimedOutOrCancelled) timedOutOrCancelled = true;
+        if (round.SawUnknownFailure) sawNon404Failure = true;
+        foreach (var entry in round.Items)
         {
-            var file = $"{TipFilePrefix}{i}.json";
-            var json = await FetchFileRawAsync(file).ConfigureAwait(false);
-            if (json is null) break;   // 404:该编号文件不存在 → 停止(后续编号也不会有)
+            var json = entry.Outcome.Body;
+            if (json is null) break;   // 确证缺失边界:该编号文件不存在 → 正常停止
             if (string.IsNullOrWhiteSpace(json)) continue;
             var tip = ParseTip(json);
             // 【2026-11-14】只给旧版本看的提示:装到该版本(或更新)之后就不再出现。
@@ -73,54 +117,80 @@ public static class TipFetcher
             }
             if (tip is not null) result.Add(tip);
         }
+        bool complete = AlhPro.Core.FeedRoundRules.IsTipRoundComplete(timedOutOrCancelled, sawNon404Failure);
+        if (timedOutOrCancelled || roundToken.IsCancellationRequested)
+            AppLogger.Info($"[提示] 本轮拉取达到 {RoundFetchTimeout.TotalSeconds:0} 秒总时限/被取消,本轮不完整,保留原提示列表,下次轮询再试");
         if (result.Count == 0) AppLogger.Info("[提示] 全部提示文件拉取失败/为空(静默隐藏)");
-        return result.ToArray();
+        return (result.ToArray(), complete);
     }
 
     /// <summary>拉取单个提示文件原文。【2026-09-17】与广告同一套取数策略:
     /// ① 先走 GitHub API Contents(本机唯一被网关放行的通道)→ ② jsDelivr → ③ gh-proxy → ④ ghproxy → ⑤ raw。
-    /// 文件确实不存在(404)→ 返回 null(供调用方停止自适应拉取);其它失败返回空串(继续尝试下一端点)。</summary>
-    private static async Task<string?> FetchFileRawAsync(string file)
+    /// 文件确实不存在→ 仅 API 确证 404 或镜像一致确证才返回 null(供调用方停止自适应拉取);
+    /// 未知失败返回空串(不完整轮不可当真)。
+    /// 【审查 B6】每轮都受整轮取消令牌约束(到总时限即停);API 通道与广告共用冷却/小时预算
+    /// (AdFetcher.FetchViaApiConditionalAsync 内部检查),首个 API 失败后同轮其余文件自动跳过 API。</summary>
+    private static async Task<string?> FetchFileRawAsync(string file, CancellationToken cancellationToken)
     {
-        var viaApi = await AdFetcher.FetchViaApiAsync("hint", file).ConfigureAwait(false);
-        if (viaApi is null) return null;            // API 说没有 → 该编号不存在
-        if (viaApi.Length > 0) return viaApi;       // API 成功 → 直接用
-        string[] urls =
-        {
-            $"https://cdn.jsdelivr.net/gh/AlLHHH/ALH-Pro@main/hint/{file}",
-            $"https://gh-proxy.com/https://raw.githubusercontent.com/AlLHHH/ALH-Pro/main/hint/{file}",
-            $"https://ghproxy.net/https://raw.githubusercontent.com/AlLHHH/ALH-Pro/main/hint/{file}",
-            $"https://raw.githubusercontent.com/AlLHHH/ALH-Pro/main/hint/{file}",
-        };
-        bool sawNotFound = false;
-        foreach (var url in urls)
-        {
-            try
-            {
-                // 【2026-09-17 修】原来每次请求前都 DefaultRequestHeaders.UserAgent.ParseAdd(...)
-                // → 请求头里堆几十个 UserAgent 把请求搞坏;User-Agent 已在共享客户端里设过一次。
-                // 客户端也改成复用 AdFetcher 那个(已配 TLS 1.2 / 只连 IPv4 / 7 秒超时)。
-                var json = await AdFetcher.Http.GetStringAsync(url).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(json)) return json;
-            }
-            catch (HttpRequestException hre)
-            {
-                // 404 = 文件不存在:记下,若所有端点都 404 才返回 null(代表"该编号不存在,停止拉取")
-                if (hre.StatusCode == System.Net.HttpStatusCode.NotFound) { sawNotFound = true; continue; }
-            }
-            catch
-            {
-                // 【日志友好化】提示拉取失败不刷屏、不说人看不懂的技术英文;只友好提示一次。
-                if (!_tipWarnedOnce)
-                {
-                    _tipWarnedOnce = true;
-                    // 【2026-09-17 用户要求】静默:提示拉不到就用内置默认,不写日志、不打扰
-                }
-            }
-        }
-        return sawNotFound ? null : string.Empty;   // 全端点 404 → null;否则空串(非404失败,继续尝试但不中断)
+        var outcome = await FetchTipFileAsync(file, new AlhPro.Core.FeedRoundState(), cancellationToken).ConfigureAwait(false);
+        if (outcome.Kind == AlhPro.Core.FeedFileOutcomeKind.ConfirmedMissing) return null;
+        if (outcome.Kind == AlhPro.Core.FeedFileOutcomeKind.Content) return outcome.Body ?? string.Empty;
+        return string.Empty;
     }
 
+    /// <summary>生产 HTTP 文本适配器(放在约定契约切片内:真实调用仍然经过 AdFetcher.Http.GetStringAsync,
+    /// 单请求超时/分类/取消由 Core FeedHttpTextFetcher 统一实现,行为测试可用同一适配器注入可控 HTTP)。</summary>
+    private static readonly AlhPro.Core.FeedHttpTextFetcher _tipMirrorHttp =
+        new((url, cancellationToken) => AdFetcher.Http.GetStringAsync(url, cancellationToken));
+
+    private static async Task<AlhPro.Core.FeedFileOutcome> FetchTipFileAsync(
+        string file, AlhPro.Core.FeedRoundState state, CancellationToken cancellationToken)
+    {
+        return await AdFetcher.SharedFeedFileFetcher.FetchAsync(
+            TipMirrorUrls(file),
+            allowMirrors: true,
+            state,
+            ct => FetchHintApiOutcomeAsync(file, ct),
+            FetchTipMirrorTextAsync,
+            deadlineExpired: null,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string[] TipMirrorUrls(string file)
+        => AlhPro.Core.FeedMirrorCatalog.ForHintFile(file);
+
+    /// <summary>这条提示最终是否真的可发布(可解析且当前版本未被 onlyForOlderThan 门槛过滤);
+    /// 发布基线按过滤后的真实展示条数算,避免把版本门槛过滤误判成缩减/增长。</summary>
+    private static bool IsPublishableTipBody(string json)
+    {
+        var tip = ParseTip(json);
+        return tip is not null
+            && AlhPro.Core.UpdateTag.AppliesTo(tip.OnlyForOlderThan, UpdateChecker.CurrentVersion);
+    }
+
+    private static async Task<AlhPro.Core.FeedApiOutcome> FetchHintApiOutcomeAsync(string file, CancellationToken cancellationToken)
+    {
+        var viaApi = await AdFetcher.FetchViaApiConditionalAsync("hint", file, cancellationToken).ConfigureAwait(false);
+        if (viaApi.Status == AdFetcher.ApiFetchStatus.NotFound) return AlhPro.Core.FeedApiOutcome.NotFound;
+        if (viaApi.HasContent)
+            return viaApi.Status == AdFetcher.ApiFetchStatus.NotModified
+                ? AlhPro.Core.FeedApiOutcome.NotModified(viaApi.Body)
+                : AlhPro.Core.FeedApiOutcome.Content(viaApi.Body);
+        return viaApi.Status == AdFetcher.ApiFetchStatus.Skipped
+            ? AlhPro.Core.FeedApiOutcome.Skipped
+            : AlhPro.Core.FeedApiOutcome.Failed;
+    }
+
+    /// <summary>提示镜像 raw 文本拉取:复用 Core 生产 HTTP 适配器(单请求有界超时 + 明确分类
+    /// 404/超时/5xx/网络失败/取消);成功时记住健康 host 供下一轮优先。任何"不确定"都不会被上层当成缺失。</summary>
+    private static async Task<AlhPro.Core.FeedHttpReply> FetchTipMirrorTextAsync(
+        string url, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var reply = await _tipMirrorHttp.FetchAsync(url, timeout, cancellationToken).ConfigureAwait(false);
+        if (reply.Kind == AlhPro.Core.FeedHttpReplyKind.Success && !string.IsNullOrWhiteSpace(reply.Body))
+            AdFetcher.RememberChannelUrl(url);
+        return reply;
+    }
     /// <summary>解析单个提示文件;字段缺失/异常返回 null。</summary>
     public static TipInfo? ParseTip(string json)
     {

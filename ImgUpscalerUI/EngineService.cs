@@ -459,11 +459,11 @@ public static partial class EngineService
                     RedirectStandardError = true,
                     WorkingDirectory = Path.GetDirectoryName(ff) ?? ".",
                 };
-                using var pr = System.Diagnostics.Process.Start(psi);
+                using var pr = App.ActiveProcesses.Start(psi);
                 if (pr != null)
                 {
                     var errTask = pr.StandardError.ReadToEndAsync();   // 这条列表走 stderr
-                    pr.StandardOutput.ReadToEnd();
+                    var stdout = pr.StandardOutput.ReadToEndAsync();
                     if (!pr.WaitForExit(20000))
                     {
                         try { pr.Kill(entireProcessTree: true); } catch { }
@@ -512,10 +512,10 @@ public static partial class EngineService
                 RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(ff) ?? ".",
             };
-            using var pr = System.Diagnostics.Process.Start(psi);
+            using var pr = App.ActiveProcesses.Start(psi);
             if (pr == null) return false;
             var errTask = pr.StandardError.ReadToEndAsync();
-            pr.StandardOutput.ReadToEnd();
+            var stdout = pr.StandardOutput.ReadToEndAsync();
             // 【2026-09-22 放宽 20→60 秒】用户 5060 机器诊断包里这条结论是"无响应(超时被强杀)":
             // 该机是 5060 Laptop + Intel 核显双显卡,首次 Vulkan 设备初始化 + 着色器编译可能远超 20 秒
             // (同类先例见本文件探测小节:小图探测曾因"4060 首次加载 Vulkan >5s"从 5 秒放宽到 15 秒)。
@@ -888,6 +888,9 @@ public static partial class EngineService
         return $"rife:{id}:{AlhPro.Core.NcnnVerdictKey.SizeBucket(area)}:{model}";
     }
 
+    internal static bool CachedRifeRejected(string exe, string model, int gpuId, int width, int height)
+        => TryGetNcnnVerdict(RifeProbeKey(exe, model, width, height), gpuId) == false;
+
     /// <summary>【本机实测优先】某引擎的 ncnn-Vulkan 在本机该 GPU 上是否算"风险"(=该走 ONNX)。
     /// ①有实测结论(EnsureNcnnProbeAsync / EnsureRifeNcnnProbeAsync 写入)→ 一律以实测为准:
     ///    实测可用 → false(走 ncnn),实测不可用 → true(走 ONNX);
@@ -1247,7 +1250,7 @@ public static partial class EngineService
             // → 最终落到 DirectML #1 = 软件适配器。注册表编号不是引擎编号,表为空就是"未知":只许传表自身的数量。
             var (id, remapped) = AlhPro.Core.DeviceRouting.ResolveEngineDevice(
                 settingsIndex, list, list.Count);
-            if (remapped)
+            if (remapped && settingsIndex != id)
                 AppLogger.Info($"[设备] 设置里的计算设备 #{settingsIndex} 不是可用设备/或撞号到核显 → 已改用 #{id}"
                     + $"({SafeDeviceName(id)});判定见 AlhPro.Core.DeviceRouting(有单测)");
             return id;
@@ -1594,7 +1597,7 @@ public static partial class EngineService
                 if (ok)
                 {
                     AppLogger.Warn($"⚠ 独显均不可用,已降级使用核显: GPU {d.Id}({d.Name})——处理会明显变慢,建议更新显卡驱动(需支持 Vulkan)后重试。"
-                        + "若独显是刚「消失」的,先插上电源、把 GPU 模式切回「混合输出/独显优先」,再点软件里的「重新检测」");
+                        + "若独显是刚「消失」的,把 GPU 模式切回「混合输出/独显优先」,再点软件里的「重新检测」");
                     return d.Id;
                 }
             }
@@ -1811,26 +1814,26 @@ public static partial class EngineService
         }
     }
 
-    /// <summary>动漫模式可选模型(waifu2x 系,全部 MIT 许可)。显示名=类别·模型名(体量 MB · 快/中/慢);取值用 Model=模型名。
+    /// <summary>动漫模式可选模型(waifu2x 系,全部 MIT 许可)。显示名=类别·模型名(速度档 快/中/慢);取值用 Model=模型名。
     /// 【为什么就这几个】联网逐个核过许可:效果更强的社区模型要么前端是 AGPL(Upscayl / SPAN-ncnn / Universal-NCNN-Upscaler)、
     /// 要么权重是非商用(NMKD 等),要么官方只发 .pth(ncnn 权重官方没有,如 realesr-general-x4v3)——都不能随安装包分发。
     /// 详见 ENGINE_REALESRGAN_REBUILD.md 的"可用模型盘点"一节。</summary>
     public static readonly (string Label, string Engine, string Model)[] AnimeModels =
     {
-        ("通用 · models-cunet（24MB · 中）", "waifu2x", "models-cunet"),
-        ("动漫 · models-upconv_7_anime_style_art_rgb（5MB · 快）", "waifu2x", "models-upconv_7_anime_style_art_rgb"),
-        ("实拍/照片 · models-upconv_7_photo（5MB · 快）", "waifu2x", "models-upconv_7_photo"),
+        ("通用 · models-cunet（中）", "waifu2x", "models-cunet"),
+        ("动漫 · models-upconv_7_anime_style_art_rgb（快）", "waifu2x", "models-upconv_7_anime_style_art_rgb"),
+        ("实拍/照片 · models-upconv_7_photo（快）", "waifu2x", "models-upconv_7_photo"),
     };
 
     // 注意:预处理降噪用 cunet(models-cunet 自带 1x 降噪模型 noise_model.bin);
     // upconv_7_photo/upconv_7_anime 只有 2x 降噪模型(noiseN_scale2.0x),-s 1 降噪会失败。
 
-    /// <summary>Real-ESRGAN 可选模型(照片模式)。显示名=类别·模型名(体量 MB · 快/中/慢);取值用 Name=模型名。</summary>
+    /// <summary>Real-ESRGAN 可选模型(照片模式)。显示名=类别·模型名(速度档 快/慢/极慢);取值用 Name=模型名。</summary>
     public static readonly (string Label, string Name)[] PhotoModels =
     {
-        ("动漫 · realesr-animevideov3（4MB · 快）", "realesr-animevideov3"),
-        ("动漫 · realesrgan-x4plus-anime（9MB · 中）", "realesrgan-x4plus-anime"),
-        ("通用 · realesrgan-x4plus（41MB · 慢）", "realesrgan-x4plus"),
+        ("动漫 · animevideov3（快）", "realesr-animevideov3"),
+        ("动漫 · x4plus-anime（慢）", "realesrgan-x4plus-anime"),
+        ("通用 · x4plus（极慢）", "realesrgan-x4plus"),
         // 【必须追加在末尾】自转的 ncnn 版轻量通用模型。官方只发 .pth/onnx,没有 ncnn 权重;
         // 用 ncnn 老版 onnx2ncnn + ncnnoptimize 转出:实测 960x540→4K 1.7 秒、PSNR 33.13dB(与 x4plus 同档),4.85MB。
         // 转换踩的坑:① 引擎必须开 Clip 层 ② 图内 3 处引用 input、输入层定义却叫 data,全局统一后 ncnnoptimize 才能加载
@@ -1838,10 +1841,10 @@ public static partial class EngineService
         // 【位置约定】列表存的是序号(index),新模型一律追加末尾,否则老用户已保存的选择会集体错位。
         // (视频页那份下拉 2026-09-12 按用户要求单独调过顺序并带序号迁移;图片页这份不动,避免动到图片预设里的序号。)
         // 【标签(2026-09-12 用户要求)】耗时档写「中」、不再写"轻量通用"(与视频页保持一致口径)。
-        ("通用 · realesr-general-x4v3（5MB · 中）", "realesr-general-x4v3"),
+        ("通用 · general-x4v3（快）", "realesr-general-x4v3"),
         // 【2026-11-01 用户】视频页有的这支图片页也要有(视频模型多、图片少一支 wdn):同样只追加在末尾,
         // 老预设的序号不动。
-        ("通用 · realesr-general-wdn-x4v3（5MB · 中）", "realesr-general-wdn-x4v3"),
+        ("通用 · wdn-x4v3（快）", "realesr-general-wdn-x4v3"),
     };
 
     /// <summary>分块尺寸:大图按 tile 分块超分再拼接(防显存爆)。
@@ -1955,11 +1958,12 @@ public static partial class EngineService
     /// 「**超分 / 补帧引擎: 缺失**」,而同一页逐条写着 waifu2x / realesrgan / rife **已安装** —— 自相矛盾,
     /// 用户读起来就是"引擎没装好"。抠图模型缺了只影响"图片抠图",与超分/补帧无关 ⇒ 从这里分出去单列。
     /// 【命名口径】missing 里的条目一律写**给用户看的中文名**(它会直接进状态栏与自检报告),
-    /// 不再输出 waifu2x/realesrgan 这种内部键。</summary>
+    /// 不再输出 waifu2x/realesrgan 这种内部键。
+    /// 【waifu2x 可选】waifu2x 只用于可选预处理降噪，已不再承载图片/视频超分路线；缺它不算“引擎缺失”，
+    /// 不点亮状态栏/自检报告的红字。</summary>
     public static bool CheckEngines(out string missing)
     {
         var list = new System.Collections.Generic.List<string>();
-        if (FindWaifu2x() is null) list.Add("waifu2x 引擎");
         if (FindRealESRGAN() is null) list.Add("Real-ESRGAN 引擎");
         if (VideoService.FfmpegPath is null) list.Add("ffmpeg");
         if (VideoService.RifePath is null) list.Add("RIFE 补帧引擎");
@@ -2089,11 +2093,10 @@ public static partial class EngineService
             RedirectStandardError = true,
             WorkingDirectory = Path.GetDirectoryName(exe) ?? ".",
         };
-        using var p = Process.Start(psi) ?? throw new InvalidOperationException("无法启动引擎: " + exe);
+        using var p = App.ActiveProcesses.Start(psi) ?? throw new InvalidOperationException("无法启动引擎: " + exe);
         var startTime = DateTime.Now;   // 引擎耗时统计
         bool sawAnyOutput = false;   // 启动超时看门狗:是否已出现任何输出(引擎启动即产出 → 排除"启动即挂死")
         SafeRender.ApplyProcessPriority(p);   // 处理时降优先级,防整机卡
-        App.ActiveProcesses.Register(p);   // 纳入"暂停=冻结"管理(冻结遍历整个注册表,含并发多路)
         // 诊断:记录引擎使用的设备编号(-g;日志一眼看出是在用 GPU 还是 CPU)
         var gMatch = System.Text.RegularExpressions.Regex.Match(args, @"-g\s+(-?\d+)");
         // 启动/完成日志节流:同阶段 10 秒内只记首次(补回层批等多次启停时日志不再滚动刷屏)
@@ -2288,7 +2291,6 @@ public static partial class EngineService
         watchdog.Dispose();
         watchCts.Cancel();
         try { await watchTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
-        App.ActiveProcesses.Unregister(p.Id);
         // 进程没退出时不许读 ExitCode(会抛 InvalidOperationException,把"长时间无响应"伪装成别的错),
         // 也不许走"回退重跑"(它可能还在往同一个输出目录写文件,重跑会与它交叉写出错结果)。
         if (!p.HasExited || !drained)
@@ -2496,7 +2498,7 @@ public static partial class EngineService
                 // 现在:要不要再试一次、试几次、退避多久,全由 ProbeRetryPolicy 按【档位】决定;
                 // 档位由调用方传进来的 fullFrame 选(见 ProbeEngineGpuAsync),这里只管"做一次 + 报形态"。
                 if (File.Exists(outPng)) { try { File.Delete(outPng); } catch { } }
-                using var p = Process.Start(psi);
+                using var p = App.ActiveProcesses.Start(psi);
                 if (p == null)
                 {
                     AppLogger.Warn($"[探测] 引擎 {engine} GPU(-g {gpuId})启动失败(进程为空)");
@@ -2715,7 +2717,7 @@ public static partial class EngineService
                 for (int attempt = 1; attempt <= 2; attempt++)
                 {
                     try { if (File.Exists(o)) File.Delete(o); } catch { }
-                    using var p = Process.Start(psi);
+                    using var p = App.ActiveProcesses.Start(psi);
                     if (p == null) { onFailure?.Invoke(AlhPro.Core.ProbeFailureKind.StartupFailed, "进程为空"); return false; }
                     using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     waitCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
@@ -4122,7 +4124,10 @@ public static partial class EngineService
                         },
                         (f, _) =>
                         {
-                            ResizeImage(f, f, ratio);
+                            if (globalTotalFrames > 0 && (f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)))
+                                ResizeVideoJpeg(f, ratio);
+                            else ResizeImage(f, f, ratio);
                             Interlocked.Increment(ref shrinkDone);
                             ReportShrink(force: false);
                             return ValueTask.CompletedTask;
@@ -5600,6 +5605,27 @@ public static partial class EngineService
             try { File.Delete(tmp); } catch { /* 清理失败忽略 */ }
             try { File.Delete(tmpJpg); } catch { /* 清理失败忽略 */ }
         }
+    }
+
+    // 文件兼容路线只对工作目录内的中间帧使用。编码完整后再覆盖，不在并发工作线程上启动 WinRT。
+    private static void ResizeVideoJpeg(string path, double factor)
+    {
+        using var data = new MemoryStream();
+        using (var src = new System.Drawing.Bitmap(path))
+        {
+            int w = Math.Max(1, (int)Math.Round(src.Width * factor));
+            int h = Math.Max(1, (int)Math.Round(src.Height * factor));
+            using var dst = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            using (var g = System.Drawing.Graphics.FromImage(dst))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(src, 0, 0, w, h);
+            }
+            SaveJpegViaGdi(dst, data, 0.92f);
+        }
+        using var output = File.Create(path);
+        data.WriteTo(output);
     }
 
     /// <summary>把图片按 factor 高保真缩放后写回原路径(保持 PNG 格式)。

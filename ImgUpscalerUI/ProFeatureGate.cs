@@ -32,6 +32,33 @@ internal static class ProFeatureGate
 	public static bool IsProItem(object? item)
 		=> item is FrameworkElement fe && IsProTag(fe.Tag);
 
+	internal static Visibility EntryVisibility => AppSettings.HideProFeatures ? Visibility.Collapsed : Visibility.Visible;
+
+	internal static void ApplyProItemVisibility(ComboBoxItem item)
+	{
+		item.Visibility = EntryVisibility;
+		item.IsEnabled = !AppSettings.HideProFeatures;
+	}
+
+	// 保留索引和当前选择，禁用隐藏项以阻止键盘选中。倒序检查分组，收起只含专业版的标题。
+	internal static void RefreshCombo(ComboBox combo)
+	{
+		bool hasFreeItem = false;
+		for (int i = combo.Items.Count - 1; i >= 0; i--)
+		{
+			if (combo.Items[i] is not ComboBoxItem item) continue;
+			if (IsProItem(item))
+				ApplyProItemVisibility(item);
+			else if (item.Tag is string tag && tag.StartsWith("hdr:", StringComparison.Ordinal))
+			{
+				item.Visibility = hasFreeItem ? Visibility.Visible : EntryVisibility;
+				hasFreeItem = false;
+			}
+			else
+				hasFreeItem = true;
+		}
+	}
+
 	public static string ExtractProDisplayName(object? item, string fallback = "专业版专属模型")
 	{
 		if (item is FrameworkElement fe)
@@ -57,14 +84,13 @@ internal static class ProFeatureGate
 			Background = new SolidColorBrush(GoldBgColor),
 			BorderBrush = new SolidColorBrush(GoldBorderColor),
 			BorderThickness = new Thickness(1),
-			CornerRadius = new CornerRadius(4),
-			Padding = new Thickness(6, 1, 6, 1),
+			CornerRadius = new CornerRadius(3),
+			Padding = new Thickness(4, 0, 4, 0),
 			VerticalAlignment = VerticalAlignment.Center,
 			Child = new TextBlock
 			{
 				Text = text,
-				FontSize = 11,
-				FontWeight = FontWeights.SemiBold,
+				FontSize = 9,
 				Foreground = new SolidColorBrush(GoldTextColor)
 			}
 		};
@@ -94,14 +120,14 @@ internal static class ProFeatureGate
 		StackPanel panel = new StackPanel
 		{
 			Orientation = Orientation.Horizontal,
-			Spacing = 8,
+			Spacing = 6,
 			VerticalAlignment = VerticalAlignment.Center
 		};
 		panel.Children.Add(new TextBlock
 		{
 			Text = label,
 			VerticalAlignment = VerticalAlignment.Center,
-			Opacity = 0.78
+			Opacity = 0.58
 		});
 		panel.Children.Add(CreateGoldBadge());
 

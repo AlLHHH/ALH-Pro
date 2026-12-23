@@ -64,6 +64,7 @@ public sealed class SeekCoalescer
 
     private sealed class Slot
     {
+        public long Revision;
         public bool InFlight;
         public long InFlightAt;
         public double ReqTarget;
@@ -78,6 +79,7 @@ public sealed class SeekCoalescer
 
     private readonly Dictionary<object, Slot> _slots = new();
     private readonly object _gate = new();
+    private long _revision;
     private readonly long _minIntervalMs;
     private readonly long _inFlightTimeoutMs;
 
@@ -141,10 +143,23 @@ public sealed class SeekCoalescer
     public bool InFlight(object key, long nowMs)
     {
         if (key == null) return false;
-        lock (_gate) return InFlightLocked(SlotOf(key), nowMs);
+        lock (_gate) return _slots.TryGetValue(key, out var slot) && InFlightLocked(slot, nowMs);
     }
 
     /// <summary>取走某条播放器寄存的目标(没有就返回 null)。</summary>
+    // Clear 后即便复用同一个播放器，旧的排队请求和延迟校验也不能认领新请求。
+    public long CurrentRevision(object key)
+    {
+        lock (_gate) return _slots.TryGetValue(key, out var slot) ? slot.Revision : 0;
+    }
+
+    public bool CanVerify(object key, long revision)
+    {
+        lock (_gate)
+            return revision != 0 && _slots.TryGetValue(key, out var slot)
+                && slot.Revision == revision && !slot.HasWant;
+    }
+
     public Want? TakeWant(object key)
     {
         if (key == null) return null;
@@ -207,6 +222,7 @@ public sealed class SeekCoalescer
 
     private void BeginLocked(Slot s, double seconds, bool verify, long nowMs, double beforePos)
     {
+        s.Revision = ++_revision;
         s.InFlight = true;
         s.InFlightAt = nowMs;
         s.LastAppliedAt = nowMs;

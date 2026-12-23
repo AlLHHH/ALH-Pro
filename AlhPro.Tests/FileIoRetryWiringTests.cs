@@ -115,7 +115,13 @@ public class FileIoRetryWiringTests
     [Fact]
     public void Final_output_move_goes_through_the_retry_helper()
     {
-        Assert.Contains("RetryFileMove(outTmp, outputVideo);", CodeOnly(Source()));
+        Assert.Contains("OutputCommitRules.PublishUnique(outTmp, outputVideo, ct, AppLogger.Info)", CodeOnly(Source()));
+        string core = CodeOnly(ReadRepoFile("AlhPro.Core", "OutputCommitRules.cs"));
+        int start = core.IndexOf("public static string PublishUnique(", StringComparison.Ordinal);
+        int end = core.IndexOf("public static void SavePreviewCopy(", StringComparison.Ordinal);
+        Assert.True(start > 0 && end > start);
+        Assert.Contains("return RunWithRetry(", core[start..end]);
+        Assert.Contains("File.Move(source, candidate, overwrite: false);", core[start..end]);
     }
 
     /// <summary>★ 白名单之外,不许再有裸 `File.Copy/File.Move`(裸调用 = 一次瞬时占用就能让长任务失败)。</summary>

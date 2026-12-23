@@ -37,10 +37,11 @@ public static class ContentFpsConfidence
         int TotalGaps,
         bool Continuous);
 
-    /// <summary>按变化事件的间隔序列打分。
+    /// <summary>按变化事件的间隔序列打分。</summary>
     /// <param name="gaps">相邻变化事件的间隔(帧数),无需排序;离群间隔(转场/长静止)会被中位数口径自动降权。</param>
     /// <param name="inFps">输入帧率(用于把间隔换算成内容帧率)。</param>
-    public static Score Compute(IReadOnlyList<double> gaps, double inFps)
+    /// <param name="changeOnLastFrame">源片最后一帧恰好换画面，末拍可能被截短。</param>
+    public static Score Compute(IReadOnlyList<double> gaps, double inFps, bool changeOnLastFrame = false)
     {
         int total = gaps?.Count ?? 0;
         // 间隔样本不足:无法判断节奏 → 与「几乎连续运动」同路径(调用方不会走到这里:事件数 <4 已提前返回)
@@ -48,6 +49,11 @@ public static class ContentFpsConfidence
             return new Score(inFps, 1, 0.25, 0, 0, 1.0, 0, 0, total, true);
 
         var sorted = new List<double>(gaps!);
+        // 只剔除稳定整拍之后、恰好落在尾帧上的一次短间隔。尾画面另行保留。
+        // 例如 22 个三帧间隔 + 尾部两帧，若按 2.957 采样，半程起会提前一帧。
+        if (changeOnLastFrame && total >= 4 && sorted[^1] > 0 && sorted[^1] < sorted[0]
+            && sorted.Take(total - 1).All(g => g == sorted[0]))
+            sorted.RemoveAt(total - 1);
         sorted.Sort();
         double med = Median(sorted);
         // 离群裁剪:以中位数为锚 [0.5m, 2m](转场/长静止镜头造成的超长间隔不参与统计)

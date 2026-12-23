@@ -45,8 +45,14 @@ public static class VulkanCheck
     /// 测完是什么就报什么;这里只在**自动**探测(启动/后台补测)失败时当保险用。</summary>
     public static bool GpuEverConfirmed => AppSettings.GpuEverConfirmed;
 
-    /// <summary>友好报告(给用户看:当前设备 + 会有什么问题 + 建议)。</summary>
-    public static string Report { get; private set; } = "";
+    /// <summary>友好报告(给用户看:当前设备 + 会有什么问题 + 建议)。
+    /// 手动复查在途时返回空串：旧报告不能冒充本次最新结果；探测收尾后（含本次失败报告）恢复可见。</summary>
+    private static volatile string _report = "";
+    public static string Report
+    {
+        get => IsRechecking ? "" : _report;
+        private set => _report = value ?? "";
+    }
 
     /// <summary>引擎实际枚举到的 Vulkan 设备(编号+名称)——与注册表顺序可能不同,是"真实序号"。
     /// MainPage 启动自检用它自动纠正计算设备编号。</summary>
@@ -73,6 +79,21 @@ public static class VulkanCheck
     /// 以前没有锁,两个线程会互踩 <see cref="Devices"/> 的 Clear()/AddRange(),
     /// 出现"一张卡都枚举不到"的空窗口 —— 正是 2026-10-02 让 DML 探测拿空表去猜编号的土壤。</summary>
     private static readonly object _runLock = new();
+
+    /// <summary>手动复查单飞协调器：多次并发调用共用同一在途 Task，完成通知与失败收尾都在此统一兜底。</summary>
+    private static readonly AlhPro.Core.DeviceRecheckCoordinator _recheckCoordinator = new();
+
+    /// <summary>每次手动复查收尾（含失败）后递增，供等待中的自动探测判断"已经有一份更新结果"。</summary>
+    private static long _manualCompletionVersion;
+
+    /// <summary>每次探测核心（RunOnceCore）结束（含失败）后递增，避免 ReProbe 等待期间重复再跑一轮。</summary>
+    private static long _probeCompletionVersion;
+
+    /// <summary>最近一次探测是否属于"过程失败"（缺引擎/探测异常），而不是"引擎枚举后确证无 GPU"。</summary>
+    private static volatile bool _lastProbeFailed;
+
+    /// <summary>最近一次过程失败的异常，供可等待调用者拿到真实报错原因（报告文本里也保留同一证据）。</summary>
+    private static Exception? _lastProbeFailure;
 
     /// <summary>最近一次"补枚举"尝试的 TickCount64,10 秒内不重复拉起引擎(无 GPU 机器不至于每次都跑一遍)。</summary>
     private static long _lastEnsureTicks;
@@ -101,7 +122,23 @@ public static class VulkanCheck
         {
             System.Threading.Interlocked.Exchange(ref _lastEnsureTicks, now);
             try { AppLogger.Info("Vulkan 自检:设备表为空(缓存命中或尚未枚举),现场补一次引擎设备枚举"); } catch { }
-            System.Threading.Tasks.Task.Run(() => { try { Done = false; ProbeConcluded = false; RunOnce(); } catch { } });
+            long seenProbe = System.Threading.Interlocked.Read(ref _probeCompletionVersion);
+            long seenManual = System.Threading.Interlocked.Read(ref _manualCompletionVersion);
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    lock (_runLock)
+                    {
+                        // 手动复查进行中/将要开始，或等待期间已完成了一轮探测：不插队清结论位，直接复用更新结果。
+                        if (Devices.Count > 0 || IsRechecking) return;
+                        if (System.Threading.Interlocked.Read(ref _probeCompletionVersion) != seenProbe
+                            || System.Threading.Interlocked.Read(ref _manualCompletionVersion) != seenManual) return;
+                        try { Done = false; ProbeConcluded = false; RunOnce(); } catch { }
+                    }
+                }
+                catch { }
+            });
         }
 
         var sw = Stopwatch.StartNew();
@@ -120,6 +157,13 @@ public static class VulkanCheck
     /// <summary>后台执行自检(启动时调用一次;结果写入 AppSettings 缓存)。</summary>
     public static void RunOnce()
     {
+        // 手动复查在途时等它结束并复用结果，避免与它的清缓存/Devices 复位并发。
+        // 已持有 _runLock 的补枚举/轻量重试内层调用不能等自己，直接按既有流程执行。
+        if (!System.Threading.Monitor.IsEntered(_runLock) && IsRechecking)
+        {
+            _recheckCoordinator.WaitIfRunning();
+            return;
+        }
         lock (_runLock)
         {
             if (Done) return;
@@ -135,8 +179,29 @@ public static class VulkanCheck
     {
         _engineRan = true;
         ProbeConcluded = false;
+        _lastProbeFailed = false;
+        _lastProbeFailure = null;
         try { RunOnceCoreInner(); }
+        catch (Exception ex)
+        {
+            // 最外层兜底：即便 BuildReport/记录路径本身抛异常，也要留下本次失败报告（不能保留旧成功报告）。
+            GpuAvailable = false;
+            _lastProbeFailed = true;
+            _lastProbeFailure = ex;
+            try
+            {
+                Report = BuildReport(false, new System.Collections.Generic.List<(int, string)>(), "检测过程出错: " + ex.Message);
+            }
+            catch
+            {
+                _report = "设备自检报告\n结论:❌ 检测异常:无法确定本机能否正常运行,请更新显卡驱动后重新检测,或到窗口右下角导出诊断包反馈。\n"
+                    + "计算设备:检测过程出现异常(" + ex.Message + ")\n"
+                    + "可用性:GPU 加速暂不可用,建议使用 CPU(软件计算)稳妥处理\n"
+                    + "建议:使用 CPU(软件计算)处理,最稳妥";
+            }
+        }
         finally { ProbeConcluded = true; }
+        System.Threading.Interlocked.Increment(ref _probeCompletionVersion);
     }
 
     /// <summary>真正的探测过程(退出路径见 <see cref="RunOnceCore"/>)。</summary>
@@ -148,6 +213,8 @@ public static class VulkanCheck
             if (exe == null)
             {
                 GpuAvailable = false;
+                _lastProbeFailed = true;
+                _lastProbeFailure = new InvalidOperationException("未找到 waifu2x 引擎,无法检测 GPU 加速支持");
                 Report = BuildReport(false, new System.Collections.Generic.List<(int, string)>(), "未找到 waifu2x 引擎,无法检测 GPU 加速支持");
                 Cache();
                 return;
@@ -220,6 +287,8 @@ public static class VulkanCheck
         catch (Exception ex)
         {
             GpuAvailable = false;
+            _lastProbeFailed = true;
+            _lastProbeFailure = ex;
             Report = BuildReport(false, new System.Collections.Generic.List<(int, string)>(), "检测过程出错: " + ex.Message);
         }
         Cache();
@@ -232,6 +301,7 @@ public static class VulkanCheck
     {
         ok = false;
         var sb = new StringBuilder();
+        bool started = false;
         try
         {
             try { File.Delete(output); } catch { }
@@ -245,8 +315,9 @@ public static class VulkanCheck
                 RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? ".",
             };
-            using var p = Process.Start(psi);
-            if (p == null) return sb.ToString();
+            using var p = App.ActiveProcesses.Start(psi);
+            if (p == null) throw new InvalidOperationException("引擎进程未能启动");
+            started = true;
             // 逐行读输出;发现设备列表行(引擎启动即打印)立即结束,不等处理完
             var deviceSeen = false;
             object sync = new object();
@@ -290,6 +361,11 @@ public static class VulkanCheck
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             try { outTask.Wait(1000); errTask.Wait(1000); } catch { }
             ok = deviceSeen;   // 只要枚举到设备列表 = 有 GPU(Vulkan 可用)
+        }
+        catch (Exception ex) when (!started)
+        {
+            // 引擎启动本身失败（被拦截/文件损坏/缺少依赖）属于探测过程失败，不能伪装成"确证无 GPU"。
+            throw new InvalidOperationException("无法启动 waifu2x 引擎进行 GPU 检测: " + ex.Message, ex);
         }
         catch { }
         return sb.ToString();
@@ -551,7 +627,9 @@ public static class VulkanCheck
             sb.Append("结论:❌ 未检测到可用显卡(GPU):本机只能 CPU 软件计算,图片放大/抠图可用,视频超分与补帧会非常慢。建议:更新显卡驱动(需支持 Vulkan),或确认显卡未被禁用。\n");
         else if (DriverTooOld(out string driverHint))
             sb.Append("结论:⚠️ 本机显卡可用,但显卡驱动偏旧(").Append(driverHint).Append(")。较新的显卡/引擎特性可能不可用,若处理中出现黑屏/进程退出/硬编失败,建议更新显卡驱动到最新版。\n");
-        else if (HasRiskyGpu(out string riskyGpuMsg))
+        else if (HasRiskyGpu(out string riskyGpuMsg) && riskyGpuMsg.StartsWith("核显", StringComparison.Ordinal))
+            sb.Append("结论:已识别核显，可使用通过检测的功能。核显与系统共享内存，补帧和超分需分别检测。建议先预览短片，备用引擎可能较慢。\n");
+        else if (!string.IsNullOrEmpty(riskyGpuMsg))
             sb.Append("结论:⚠️ 当前显卡可能并不完全支持 ALH Pro 的运行(").Append(riskyGpuMsg).Append(")。部分功能(高倍率补帧/超分)可能出现全黑画面/进程退出/较慢,软件已自动优先用稳定路线;若仍异常,建议更新显卡驱动、降低倍率,或改用支持的显卡。\n");
         else
             sb.Append("结论:✅ 本电脑可以运行 ALH Pro。\n");
@@ -632,8 +710,16 @@ public static class VulkanCheck
         }
         catch { }
 
-        // 显存 / 内存 / CPU
-        try { sb.Append($"显存:{SafeRender.TotalVramGB:0.#} GB(空闲 {SafeRender.FreeVramText})\n"); } catch { sb.Append("显存:未知\n"); }
+        // 显存 / 内存 / CPU（显存只报实测值；探测失败时明确写未实测，绝不显示内部 4GB 兜底）
+        try
+        {
+            double measuredVram = SafeRender.MeasuredVramGB;
+            if (double.IsFinite(measuredVram) && measuredVram > 0)
+                sb.Append($"显存:{measuredVram:0.#} GB(空闲 {SafeRender.FreeVramText})\n");
+            else
+                sb.Append($"显存:未实测(空闲 {SafeRender.FreeVramText})\n");
+        }
+        catch { sb.Append("显存:未实测\n"); }
         try { sb.Append($"系统内存:{SafeRender.TotalRamGB:0.#} GB\n"); } catch { }
         try { sb.Append($"处理器:{SafeRender.CpuName}({SafeRender.CpuCoreCount} 核)\n"); } catch { }
 
@@ -810,7 +896,8 @@ public static class VulkanCheck
     /// <summary>结果写缓存(下次启动直接显示,不再重测;记录版本号,升级自动作废)。
     /// 【只缓存"检测到 GPU"】"无 GPU"这个结论可能是瞬时的(引擎首次启动慢/杀软占用 exe/驱动刚装完),
     /// 而 GpuAvailable=false 会被"按型号的风险启发式"(NcnnGpuRisky 在无实测结论时的回退口径)拿去把整机锁到 ONNX 路线,直到版本号变化才解锁 ——
-    /// 一次偶发探测失败不该有跨会话的代价。真·无 GPU 机器重测只有几次秒级尝试,且跑在后台不阻塞启动。</summary>
+    /// 一次偶发探测失败不该有跨会话的代价。真·无 GPU 机器重测只有几次秒级尝试,且跑在后台不阻塞启动。
+    /// 失败/无 GPU 不落盘为成功缓存（下次启动继续探测），但本次失败报告仍保留在 VulkanCheck.Report 供 UI/诊断包使用。</summary>
     private static void Cache()
     {
         if (!GpuAvailable) return;
@@ -821,7 +908,8 @@ public static class VulkanCheck
             // 以后哪怕某次自动探测失败(驱动刚重启/引擎启动慢/杀软占了 exe),也只当"暂时不知道",
             // 不许把好机器说成没显卡、更不许弹低配卡片 —— 2026-10-17 用户明确要求。
             AppSettings.GpuEverConfirmed = true;
-            AppSettings.VulkanReport = Report;
+            // 用 _report 而非 Report 属性：手动复查在途时属性对外返回空串，但成功结果本身必须正常落盘。
+            AppSettings.VulkanReport = _report;
             AppSettings.VulkanCheckDone = true;
             AppSettings.VulkanGpuOk = true;
             AppSettings.VulkanReportVersion = UpdateChecker.CurrentVersion;
@@ -834,34 +922,47 @@ public static class VulkanCheck
     /// 版本升级时自动作废旧缓存重测(修复/新增报告内容要能生效,老用户也能看到)。</summary>
     public static void LoadOrRun()
     {
-        string ver = UpdateChecker.CurrentVersion;
-        // 缓存版本与当前版本一致才复用;不一致(升级了)→ 重测
-        if (AppSettings.VulkanCheckDone && !string.IsNullOrEmpty(AppSettings.VulkanReport)
-            && (AppSettings.VulkanReportVersion == ver || AppSettings.VulkanReportVersion == ""))
+        lock (_runLock)
         {
-            Done = true;
-            // 读存下来的结论,不再从报告文本反推:BuildReport 只在【注册表也查不到显卡】时才写
-            // "未检测到可用的 GPU",而"引擎缺失/检测异常"两种失败写的是别的句子 →
-            // 反推会把它们当成"有 GPU",下次启动直接敢跑 ncnn-Vulkan。旧版本写的缓存没有这个字段(null)→ 未知 → 重测。
-            GpuAvailable = AppSettings.VulkanGpuOk == true;
-            Report = AppSettings.VulkanReport;
-            // 结论不是"确定有 GPU"就后台重测一次:瞬时失败(引擎还没解出来/杀软占用 exe/驱动刚装完)
-            // 会把整机锁在 ONNX 路线上,而 GpuAvailable 正是那套"无实测结论时"回退启发式的判据之一。
-            // 先显示缓存报告(界面不空白),测出 GPU 会自动纠正;负结果不回写缓存,所以不会越测越糟。
-            if (!GpuAvailable) System.Threading.Tasks.Task.Run(ReProbe);
-            return;
+            // 手动复查已经在途/等待刷新时，它本身就是最新探测；不要用旧缓存覆盖它。
+            if (IsRechecking) return;
+            string ver = UpdateChecker.CurrentVersion;
+            // 缓存版本与当前版本一致才复用;不一致(升级了)→ 重测
+            if (AppSettings.VulkanCheckDone && !string.IsNullOrEmpty(AppSettings.VulkanReport)
+                && (AppSettings.VulkanReportVersion == ver || AppSettings.VulkanReportVersion == ""))
+            {
+                Done = true;
+                // 读存下来的结论,不再从报告文本反推:BuildReport 只在【注册表也查不到显卡】时才写
+                // "未检测到可用的 GPU",而"引擎缺失/检测异常"两种失败写的是别的句子 →
+                // 反推会把它们当成"有 GPU",下次启动直接敢跑 ncnn-Vulkan。旧版本写的缓存没有这个字段(null)→ 未知 → 重测。
+                GpuAvailable = AppSettings.VulkanGpuOk == true;
+                Report = AppSettings.VulkanReport;
+                // 结论不是"确定有 GPU"就后台重测一次:瞬时失败(引擎还没解出来/杀软占用 exe/驱动刚装完)
+                // 会把整机锁在 ONNX 路线上,而 GpuAvailable 正是那套"无实测结论时"回退启发式的判据之一。
+                // 先显示缓存报告(界面不空白),测出 GPU 会自动纠正;负结果不回写缓存,所以不会越测越糟。
+                if (!GpuAvailable) System.Threading.Tasks.Task.Run(ReProbe);
+                return;
+            }
+            // 后台跑,不阻塞启动
+            System.Threading.Tasks.Task.Run(RunOnce);
         }
-        // 后台跑,不阻塞启动
-        System.Threading.Tasks.Task.Run(RunOnce);
     }
 
     /// <summary>重新检测(设置界面「重新检测」按钮):清缓存、重跑所有检测并更新缓存与报告。
     /// **必须是真的重新检测**(2026-10-17 用户原话:「重新检测就是要重新检测啊」):连
     /// <see cref="GpuEverConfirmed"/> 这条"过去跑过 GPU"的记录也一起清掉,之后测出什么就报什么 ——
     /// 手动重检失败时如实说"没检测到可用 GPU",不许拿旧记录把负结论吞掉。
-    /// 完成后触发 Completed 事件(供界面刷新显示)。</summary>
+    /// 完成后(含过程失败)触发一次 Completed 事件(供界面刷新显示)；单个监听器异常不影响其它监听器和收尾。</summary>
     public static event Action? Completed;
+
+    /// <summary>保留原有 void 调用方式：内部委托给可等待的 <see cref="RecheckAsync"/>，同样遵守单飞合并与完成通知。</summary>
     public static void Recheck()
+    {
+        _ = RecheckAsync();
+    }
+
+    /// <summary>手动复查开始时先清持久化缓存与进程内状态；必须在持有 _runLock 时调用，避免和启动探测并发清缓存。</summary>
+    private static void ResetForManualRecheck()
     {
         AppSettings.VulkanCheckDone = false;
         AppSettings.VulkanReport = "";
@@ -872,10 +973,72 @@ public static class VulkanCheck
         Done = false;
         ProbeConcluded = false;
         Devices.Clear();
-        System.Threading.Tasks.Task.Run(() =>
+        GpuAvailable = false;
+        _report = "";
+    }
+
+    /// <summary>当前是否有手动复查在途（多路并发请求共用同一次操作）。</summary>
+    internal static bool IsRechecking
+    {
+        get { return _recheckCoordinator.IsRunning; }
+    }
+
+    /// <summary>可等待的手动复查：同一时刻多次调用返回同一个在途 Task，完成后只通知一次 Completed。
+    /// 探测/复位会与启动探测在 _runLock 上串行；过程失败会留下本次失败报告并让 Task 报错，方便区分"过程失败"与"确证无 GPU"。</summary>
+    internal static Task RecheckAsync()
+    {
+        return _recheckCoordinator.RunAsync(
+            RecheckCore,
+            NotifyRecheckCompleted,
+            ex =>
+            {
+                try { AppLogger.Warn("重新检测显卡过程失败: " + ex.GetType().Name + ": " + ex.Message); } catch { }
+            });
+    }
+
+    private static Task RecheckCore()
+    {
+        lock (_runLock)
         {
-            RunOnce();
-            try { Completed?.Invoke(); } catch { }
+            try
+            {
+                ResetForManualRecheck();
+                Done = true;
+                RunOnceCore();
+                if (_lastProbeFailed)
+                    return Task.FromException(_lastProbeFailure
+                        ?? new InvalidOperationException("显卡检测过程失败，详情见 VulkanCheck.Report"));
+                return Task.CompletedTask;
+            }
+            catch (Exception ex)
+            {
+                GpuAvailable = false;
+                ProbeConcluded = true;
+                Done = true;
+                _lastProbeFailure = ex;
+                try
+                {
+                    Report = BuildReport(false, new System.Collections.Generic.List<(int, string)>(), "检测过程出错: " + ex.Message);
+                }
+                catch
+                {
+                    _report = "设备自检报告\n结论:❌ 检测异常:无法确定本机能否正常运行,请更新显卡驱动后重新检测,或到窗口右下角导出诊断包反馈。\n"
+                        + "计算设备:检测过程出现异常(" + ex.Message + ")\n"
+                        + "可用性:GPU 加速暂不可用,建议使用 CPU(软件计算)稳妥处理\n"
+                        + "建议:使用 CPU(软件计算)处理,最稳妥";
+                }
+                return Task.FromException(ex);
+            }
+        }
+    }
+
+    private static void NotifyRecheckCompleted()
+    {
+        System.Threading.Interlocked.Increment(ref _manualCompletionVersion);
+        Action? handlers = Completed;
+        AlhPro.Core.DeviceRecheckCoordinator.InvokeAllSafely(handlers, ex =>
+        {
+            try { AppLogger.Warn("重新检测显卡完成回调异常: " + ex.GetType().Name + ": " + ex.Message); } catch { }
         });
     }
 
@@ -883,7 +1046,25 @@ public static class VulkanCheck
     /// 不清 AppSettings 缓存(避免覆盖用户已保存的报告/选择),仅重新枚举设备一次。</summary>
     public static void ReProbe()
     {
-        try { Done = false; ProbeConcluded = false; RunOnce(); } catch { }
+        try
+        {
+            long seenManual = System.Threading.Interlocked.Read(ref _manualCompletionVersion);
+            long seenProbe = System.Threading.Interlocked.Read(ref _probeCompletionVersion);
+            if (IsRechecking)
+            {
+                // 手动复查在途时直接等它给出最新结果，不再并发清结论位或覆盖 Devices/报告。
+                _recheckCoordinator.WaitIfRunning();
+                return;
+            }
+            lock (_runLock)
+            {
+                if (IsRechecking || System.Threading.Interlocked.Read(ref _manualCompletionVersion) != seenManual) return;
+                // 等待锁期间若已经完成过一轮探测（例如启动探测刚跑完），直接复用结果，避免重复再跑一轮。
+                if (System.Threading.Interlocked.Read(ref _probeCompletionVersion) != seenProbe) return;
+                try { Done = false; ProbeConcluded = false; RunOnce(); } catch { }
+            }
+        }
+        catch { }
     }
 
     /// <summary>【2026-11-14】开跑前问一句"Vulkan 现在到底好没好"：上次结论是"没有设备"时,

@@ -226,7 +226,7 @@ public class SceneDefaultPolicyTests
         Assert.Contains("FpsBase = 0,", code);
         Assert.Contains("SmoothTimeline = true,", code);
         Assert.Contains("var fpsBaseNow = 2;", code);                  // 真实时间轴
-        Assert.Contains("vfrPassthrough: item.IsVfr,", code);          // 固定自动(不再有"不启用")
+        Assert.Contains("vfrPassthrough: vfrSnapshot[item],", code);          // 固定自动(不再有"不启用")
 
         // 兼容日志:老设置/老预设里带着被删选项的旧值时写一行;两条加载路径都要调用
         Assert.Contains("WarnIfLegacyTimelineOptions(d)", code);

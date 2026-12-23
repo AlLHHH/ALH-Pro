@@ -99,10 +99,10 @@ public class FreeUiAlignContractTests
         // 品牌图标保留。
         Assert.Contains("x:Name=\"NavLogoIcon\"", xaml);
 
-        // 5 个纯文字底栏入口。
+        // 6 个纯文字底栏入口。
         var bottom = Slice(xaml, "<StackPanel Grid.Row=\"2\"", "<!-- ============ 左栏底部");
-        Assert.Equal(5, Regex.Matches(bottom, "<Button Content=\"").Count);
-        foreach (var label in new[] { "赞助作者", "官方Q群", "官方网站", "设置", "关于" })
+        Assert.Equal(6, Regex.Matches(bottom, "<Button Content=\"").Count);
+        foreach (var label in new[] { "赞助作者", "官方Q群", "官方网站", "设置", "导出诊断包", "关于" })
             Assert.Contains($"Content=\"{label}\"", bottom);
 
         // 更新提示条保持 6 列（1 个 * 内容列 + 5 个 Auto 操作列）。
@@ -169,21 +169,27 @@ public class FreeUiAlignContractTests
         var view = XElement.Parse(ViewXaml("UpscaleView.xaml"));
         var code = ViewCode("UpscaleView.xaml.cs");
 
-        // 「全收紧」：图片页不再保留独立的非模型专业版占位（模型预览卡片/分块大小/保留透明底）。
+        // 模型预览卡片/分块大小仍按「全收紧」移除；「保留透明底」专业版置灰占位按 Item 33 加回。
         AssertRemovedProEntries(view, code,
             [
                 "ModelPreviewProCard", "ModelPreviewProOverlay",
                 "TileSizeProRow", "TileSizeProOverlay",
-                "PreserveAlphaProCheck", "PreserveAlphaProOverlay",
             ],
             [
                 "ModelPreviewProOverlay_Click",
                 "TileSizeProOverlay_Click",
-                "PreserveAlphaProOverlay_Click",
             ]);
 
+        // 保留透明底：置灰占位 + 透明拦截层，点击统一走 ProFeatureGate 引导（不写设置）。
+        var upscaleXaml = ViewXaml("UpscaleView.xaml");
+        Assert.Contains("x:Name=\"PreserveAlphaProCheck\"", upscaleXaml);
+        Assert.Contains("x:Name=\"PreserveAlphaProOverlay\"", upscaleXaml);
+        Assert.Contains("PointerPressed=\"PreserveAlphaProOverlay_PointerPressed\"", upscaleXaml);
+        Assert.Contains("PreserveAlphaProOverlay_PointerPressed", code);
+        Assert.Contains("ProFeatureGate.ShowProDialogAsync", code);
+
         // 专业版只保留在统一模型下拉里的 14 个金标模型项。
-        Assert.Contains("x:Name=\"UnifiedImageModelCombo\"", ViewXaml("UpscaleView.xaml"));
+        Assert.Contains("x:Name=\"UnifiedImageModelCombo\"", upscaleXaml);
         Assert.Equal(14, Regex.Matches(code, "AddPro\\(\"").Count);
         Assert.Contains("ProFeatureGate.CreateProComboItem(label, key, tip)", code);
         Assert.DoesNotContain("TileSizeProOverlay_Click", code);
@@ -350,10 +356,12 @@ public class FreeUiAlignContractTests
         var xaml = ViewXaml("VideoView.xaml");
         var code = ViewCode("VideoView.xaml.cs");
 
-        // 既有专业版补帧占位与金色/绿色文案计数契约。
-        Assert.Equal(5, Regex.Matches(xaml, "Tag=\"pro:").Count);
+        // 补帧模型 5 个、导出码率 2 个、去重“更多” 1 个。
+        Assert.Equal(8, Regex.Matches(xaml, "Tag=\"pro:").Count);
         Assert.Equal(14, Regex.Matches(xaml, "#7BD88F").Count);
         Assert.Equal(11, Regex.Matches(code, "CreateProComboItem\\(").Count);
+        foreach (var tag in new[] { "pro:quality-extreme", "pro:quality-custom" })
+            Assert.Contains($"Tag=\"{tag}\"", xaml);
 
         // 统一超分模型下拉保留（11 个金标模型）；补帧下拉保留 5 个 pro: 金标项 + 3 个免费项。
         Assert.Contains("x:Name=\"UnifiedVideoModelCombo\"", xaml);
@@ -361,7 +369,7 @@ public class FreeUiAlignContractTests
         var interp = Slice(xaml, "x:Name=\"InterpModelCombo\"", "</ComboBox>");
         Assert.Equal(5, Regex.Matches(interp, "Tag=\"pro:").Count);
         Assert.Equal(8, Regex.Matches(interp, "<ComboBoxItem ").Count);
-        foreach (var label in new[] { "通用 · RIFE v4.13（推荐）", "通用 · RIFE v4.6（备用）", "通用 · RIFE v4.26（新）" })
+        foreach (var label in new[] { "通用 · RIFE v4.13", "通用 · RIFE v4.6", "通用 · RIFE v4.26" })
             Assert.Contains(label, interp);
         Assert.Contains("ShowInterpProDialogSafeAsync", code);
 
@@ -373,6 +381,52 @@ public class FreeUiAlignContractTests
     }
 
     // ---------- 4) 点击引导安全与零持久化污染契约 ----------
+
+    [Theory]
+    [InlineData("UpscaleView.xaml", "UnifiedImageModelCombo", "PhotoDenoisePanel")]
+    [InlineData("VideoView.xaml", "UnifiedVideoModelCombo", "SecDenoise")]
+    public void Blur_repair_is_a_pro_entry_below_the_model_and_before_denoise(
+        string view, string model, string denoise)
+    {
+        var page = ViewXaml(view);
+        var section = Slice(page, $"x:Name=\"{model}\"", $"x:Name=\"{denoise}\"");
+        Assert.Contains("<local:BlurRepairProEntry", section);
+        Assert.Single(Regex.Matches(page, "<local:BlurRepairProEntry"));
+
+        var entry = ViewXaml("BlurRepairProEntry.xaml");
+        Assert.Contains("Text=\"模糊图智能修复\"", entry);
+        Assert.Contains("Text=\"专业版\"", entry);
+        Assert.Contains("Foreground=\"#FFF5C84C\"", entry);
+        Assert.Contains("Text=\"自动\"", entry);
+        Assert.Contains("Click=\"ShowPro_Click\"", entry);
+        var handler = ExtractMethod(ViewCode("BlurRepairProEntry.xaml.cs"), "private async void ShowPro_Click");
+        Assert.Contains("ProFeatureGate.ShowProDialogAsync(root, \"模糊图智能修复\"", handler);
+        Assert.DoesNotContain("SaveSettings", handler);
+        Assert.DoesNotContain("SelectedIndex", handler);
+    }
+
+    [Fact]
+    public void Dedup_more_is_a_gold_pro_shortcut_after_the_three_free_modes()
+    {
+        var menu = Slice(ViewXaml("VideoView.xaml"), "x:Name=\"DedupModelCombo\"", "</ComboBox>");
+        var items = menu.Split("<ComboBoxItem ");
+        Assert.Equal(5, items.Length); // 表头 + 四项
+        Assert.Contains("Content=\"智能检测\"", items[1]);
+        Assert.Contains("Content=\"动漫模式\"", items[2]);
+        Assert.Contains("Content=\"手动模式\"", items[3]);
+        Assert.Contains("Tag=\"pro:dedup-more\"", items[4]);
+        Assert.Contains("Text=\"更多\"", items[4]);
+        Assert.Contains("Text=\"专业版\"", items[4]);
+        Assert.Contains("Foreground=\"#FFF5C84C\"", items[4]);
+
+        var code = ViewCode("VideoView.xaml.cs");
+        var gate = Slice(code, "ProFeatureGate.IsProItem(DedupModelCombo.SelectedItem)", "return;");
+        Assert.Contains("DedupModelCombo.Items.IndexOf(e.RemovedItems[0])", gate);
+        Assert.Contains("DedupModelCombo.SelectedIndex = previous is >= 0 and <= 2 ? previous : 0", gate);
+        Assert.Contains("ShowProDialogAsync", gate);
+        Assert.DoesNotContain("OnOptionChanged()", gate);
+        Assert.Contains("d.DedupModel is >= 0 and <= 2", code);
+    }
 
     [Fact]
     public void Retained_pro_model_dialog_handlers_use_pro_gate_with_try_catch_and_warn()
@@ -470,11 +524,14 @@ public class FreeUiAlignContractTests
             Assert.DoesNotContain(handler, methods);
     }
 
-    // 当前仅剩模型下拉里的专业版金标引导处理器；非模型独立占位已按「全收紧」全部移除。
+    // 模型下拉/独立占位中的专业版引导处理器：统一走 ProFeatureGate + try/catch + AppLogger.Warn，零写设置。
     private static readonly (string File, string Signature)[] GuardedProDialogHandlers =
     {
         ("CutoutView.xaml.cs", "private async void ModelCombo_SelectionChanged("),
         ("VideoView.xaml.cs", "private async Task ShowInterpProDialogSafeAsync("),
+        ("VideoView.xaml.cs", "private async Task ShowQualityProDialogSafeAsync("),
+        ("AudioView.xaml.cs", "private async void AudioSepModelCombo_Changed("),
+        ("UpscaleView.xaml.cs", "private async void PreserveAlphaProOverlay_PointerPressed("),
     };
 
     private static void AssertGuardedProDialogHandler(string body, string label)

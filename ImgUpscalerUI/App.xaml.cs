@@ -195,6 +195,31 @@ namespace ALHPro
         public static class ActiveProcesses
         {
             private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Diagnostics.Process> Procs = new();
+            private static readonly object LaunchLock = new();
+            private static bool _closing;
+            private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> PendingOutputs = new();
+
+            public static System.Diagnostics.Process? Start(System.Diagnostics.ProcessStartInfo psi)
+            {
+                lock (LaunchLock)
+                {
+                    if (_closing) throw new System.OperationCanceledException();
+                    return AlhPro.Core.TrackedProcess.Launch(psi, Register, Unregister);
+                }
+            }
+
+            public static void TrackOutput(string path) => PendingOutputs.TryAdd(path, 0);
+            public static void ReleaseOutput(string path) => PendingOutputs.TryRemove(path, out _);
+            public static void DiscardOutput(string path)
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    try { File.Delete(path); ReleaseOutput(path); return; }
+                    catch { System.Threading.Thread.Sleep(50); }
+                }
+                AppLogger.Warn("临时编码文件仍被占用，退出时重试 " + path);
+            }
+
             public static void Register(System.Diagnostics.Process p)
             {
                 try { Procs[p.Id] = p; } catch { }
@@ -205,18 +230,27 @@ namespace ALHPro
             {
                 Procs.TryRemove(id, out _);
             }
+            private static void Unregister(int id, System.Diagnostics.Process process)
+                => Procs.TryRemove(new System.Collections.Generic.KeyValuePair<int, System.Diagnostics.Process>(id, process));
             /// <summary>当前所有存活子进程快照(供"暂停=冻结/恢复=解冻"遍历全部,支持多路并发)。</summary>
             public static System.Collections.Generic.IReadOnlyList<System.Diagnostics.Process> Snapshot()
             {
-                try { return Procs.Values.Where(v => !v.HasExited).ToList(); } catch { return Array.Empty<System.Diagnostics.Process>(); }
+                var running = new System.Collections.Generic.List<System.Diagnostics.Process>();
+                foreach (var process in Procs.Values)
+                    try { if (!process.HasExited) running.Add(process); } catch { }
+                return running;
             }
             public static void KillAll()
             {
+                lock (LaunchLock) _closing = true;
                 foreach (var kv in Procs)
                 {
                     try { if (!kv.Value.HasExited) kv.Value.Kill(entireProcessTree: true); } catch { }
                 }
+                foreach (var p in Procs.Values)
+                    try { p.WaitForExit(500); } catch { }
                 Procs.Clear();
+                foreach (string path in PendingOutputs.Keys) DiscardOutput(path);
             }
         }
 
@@ -231,9 +265,36 @@ namespace ALHPro
         /// <summary>清理临时文件残留(系统 %TEMP%、用户自定义临时目录、本软件历史用过的临时根目录;imgup_*/alh_* 前缀,绝不碰用户文件)。
         /// 返回 (删除目录数, 删除文件数, 释放字节数, 是否因"任务处理中"整轮跳过),供"立即清理"反馈。</summary>
         internal static (int dirs, int files, long bytes, bool skipped) CleanupTempDirs()
+            => CleanupTempDirsCore(System.Threading.CancellationToken.None, TimeSpan.MaxValue, out _);
+
+        /// <summary>【审查 B9】关窗收尾用的限时清理:放线程池执行并带总时预算,到点即停,绝不阻塞 UI 线程无界扫描/删除。</summary>
+        internal static System.Threading.Tasks.Task CleanupTempDirsBoundedAsync(TimeSpan budget)
+            => System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    using var cts = new System.Threading.CancellationTokenSource(budget);
+                    CleanupTempDirsCore(cts.Token, budget, out _);
+                }
+                catch { }
+            });
+
+        private static (int dirs, int files, long bytes, bool skipped) CleanupTempDirsCore(
+            System.Threading.CancellationToken ct, TimeSpan budget, out bool timedOut)
         {
             int dirs = 0, files = 0;
             long bytes = 0;
+            var cleanupSw = System.Diagnostics.Stopwatch.StartNew();
+            timedOut = false;
+            bool timedOutNow = false;
+            bool ShouldStop()
+            {
+                if (!ct.IsCancellationRequested
+                    && (budget == System.Threading.Timeout.InfiniteTimeSpan || cleanupSw.Elapsed < budget))
+                    return false;
+                timedOutNow = true;
+                return true;
+            }
             LastKeptLiveDirs = 0;   // 因"最近还在写"而保留的临时目录数(每次清理重算)
             // 【修复 关窗误删正在用的临时目录 · 2026-09-16 用户实测】处理长视频时关窗,这里会把后台线程
             // 正在写的 imgup_video_* 工作目录整个删掉 → 线程下一次碰帧就 DirectoryNotFoundException(frames_final),
@@ -261,8 +322,11 @@ namespace ALHPro
             // 这里只删「超过 30 天没碰过」的缓存(每个源视频一个子目录,目录本身按最后写入时间算),正在用的不会被碰。
             try
             {
-                int pruned = PruneAudioWavCache(TimeSpan.FromDays(30), out long freed);
-                if (pruned > 0) AppLogger.Info($"清理音频临时缓存:删掉 {pruned} 个 30 天没动过的目录,释放 {freed / 1024.0 / 1024.0:0.0} MB");
+                if (!ShouldStop())
+                {
+                    int pruned = PruneAudioWavCache(TimeSpan.FromDays(30), out long freed, ShouldStop);
+                    if (pruned > 0) AppLogger.Info($"清理音频临时缓存:删掉 {pruned} 个 30 天没动过的目录,释放 {freed / 1024.0 / 1024.0:0.0} MB");
+                }
             }
             catch { }
             // 【修复 一打开软件就启动即退出 · 2026-09-16 用户实测】旧版这里把"所有固定盘根目录"也塞进了扫描列表
@@ -344,20 +408,38 @@ namespace ALHPro
             }
             foreach (var root in roots)
             {
+                if (ShouldStop()) break;
                 try
                 {
                     foreach (var d in Directory.EnumerateDirectories(root, "imgup*"))
                     {
+                        if (ShouldStop()) break;
                         if (IsLiveWorkDir(d)) continue;   // 【2026-10-15】最近还在写的:可能是另一个版本在跑,别删
-                        try { dirs++; bytes += DirSize(d); Directory.Delete(d, true); } catch { /* 占用中忽略,下次再清 */ }
+                        try
+                        {
+                            long sz = DirSize(d, ShouldStop);
+                            if (ShouldStop()) break;
+                            Directory.Delete(d, true);
+                            dirs++; bytes += sz;
+                        }
+                        catch { /* 占用中忽略,下次再清 */ }
                     }
                     foreach (var d in Directory.EnumerateDirectories(root, "alh_*"))
                     {
+                        if (ShouldStop()) break;
                         if (IsLiveWorkDir(d)) continue;   // 【2026-10-15】同上
-                        try { dirs++; bytes += DirSize(d); Directory.Delete(d, true); } catch { /* 占用中忽略,下次再清 */ }
+                        try
+                        {
+                            long sz = DirSize(d, ShouldStop);
+                            if (ShouldStop()) break;
+                            Directory.Delete(d, true);
+                            dirs++; bytes += sz;
+                        }
+                        catch { /* 占用中忽略,下次再清 */ }
                     }
                     foreach (var f in Directory.EnumerateFiles(root, "alh_*.wav"))
                     {
+                        if (ShouldStop()) break;
                         if (IsLiveFile(f)) continue;   // 【2026-10-17】文件级同判据:对面正在写的别删
                         try { var fi = new FileInfo(f); bytes += fi.Length; File.Delete(f); files++; } catch { }
                     }
@@ -367,11 +449,13 @@ namespace ALHPro
                     // (实测某机器 _pipe_verify\temp 里躺了 19 个 imgup_rhythm_*.raw、5MB,从 09-13 攒到 09-16)。
                     foreach (var f in Directory.EnumerateFiles(root, "imgup_*"))
                     {
+                        if (ShouldStop()) break;
                         if (IsLiveFile(f)) continue;   // 【2026-10-17】对面正在写的 imgup_*.raw 别删
                         try { var fi = new FileInfo(f); bytes += fi.Length; File.Delete(f); files++; } catch { }
                     }
                     foreach (var f in Directory.EnumerateFiles(root, ".alh_pro_w.tmp"))
                     {
+                        if (ShouldStop()) break;
                         if (IsLiveFile(f)) continue;   // 【2026-10-17】同上
                         try { var fi = new FileInfo(f); bytes += fi.Length; File.Delete(f); files++; } catch { }
                     }
@@ -387,8 +471,10 @@ namespace ALHPro
                         {
                             foreach (var sub in Directory.EnumerateDirectories(appTmp))
                             {
+                                if (ShouldStop()) break;
                                 var nm = Path.GetFileName(sub);
                                 if (nm.StartsWith("preview", StringComparison.OrdinalIgnoreCase)
+                            || nm.Equals("tlthumb", StringComparison.OrdinalIgnoreCase)
                                  || nm.StartsWith("frames", StringComparison.OrdinalIgnoreCase)
                                  || nm.StartsWith("cache", StringComparison.OrdinalIgnoreCase)
                                  || nm.StartsWith("tmp", StringComparison.OrdinalIgnoreCase))
@@ -396,7 +482,14 @@ namespace ALHPro
                                     // 本软件自己的临时子目录:整目录删 —— 但【2026-10-17】先过"最近还在写吗":
                                     // 对面(ALH Pro Max)的预览/分帧目录也叫这些名字,且共用同一个临时根。
                                     if (IsLiveWorkDir(sub)) continue;
-                                    try { dirs++; bytes += DirSize(sub); Directory.Delete(sub, true); } catch { }
+                                    try
+                                    {
+                                        long sz = DirSize(sub, ShouldStop);
+                                        if (ShouldStop()) break;
+                                        Directory.Delete(sub, true);
+                                        dirs++; bytes += sz;
+                                    }
+                                    catch { }
                                 }
                                 else
                                 {
@@ -404,6 +497,7 @@ namespace ALHPro
                                     foreach (var pat in new[] { "preview_*", "cmp_*", "seg_*", "alh_*", "imgup_*" })
                                         foreach (var f in Directory.EnumerateFiles(sub, pat))
                                         {
+                                            if (ShouldStop()) break;
                                             if (IsLiveFile(f)) continue;   // 【2026-10-17】文件级同判据
                                             try { var fi = new FileInfo(f); bytes += fi.Length; File.Delete(f); files++; } catch { }
                                         }
@@ -417,6 +511,9 @@ namespace ALHPro
             }
             LastKeptLiveDirs = keptLive;
             LastKeptLiveFiles = keptFiles;
+            timedOut = timedOutNow;
+            if (timedOut)
+                AppLogger.Info("清理临时文件残留:达到本次时间上限,已提前收尾(剩余残留留待下次清理)");
             if (keptLive > 0 || keptFiles > 0)
                 AppLogger.Info($"清理临时文件残留:保留 {keptLive} 个最近还在写的临时目录 / {keptFiles} 个最近还在写的文件" +
                     "(可能是另一个窗口/ALH Pro Max 正在跑的任务;" +
@@ -427,7 +524,7 @@ namespace ALHPro
         /// <summary>清掉 audio-src 里长期没动过的 WAV 缓存(音频页「视频导入即转 WAV」的产物)。
         /// 只按子目录最后写入时间判断,删的是整目录;正在提取的目录刚写过,不会被选中。
         /// 返回删除的目录数,out 参数回传释放的字节数。</summary>
-        private static int PruneAudioWavCache(TimeSpan olderThan, out long freedBytes)
+        private static int PruneAudioWavCache(TimeSpan olderThan, out long freedBytes, Func<bool>? stop = null)
         {
             freedBytes = 0;
             int removed = 0;
@@ -438,14 +535,17 @@ namespace ALHPro
             DateTime cut = DateTime.UtcNow - olderThan;
             foreach (var dir in System.IO.Directory.EnumerateDirectories(root))
             {
+                if (stop?.Invoke() == true) break;
                 try
                 {
                     if (System.IO.Directory.GetLastWriteTimeUtc(dir) > cut) continue;
                     long size = 0;
                     foreach (var f in System.IO.Directory.EnumerateFiles(dir, "*", System.IO.SearchOption.AllDirectories))
                     {
+                        if (stop?.Invoke() == true) break;
                         try { size += new System.IO.FileInfo(f).Length; } catch { }
                     }
+                    if (stop?.Invoke() == true) break;
                     System.IO.Directory.Delete(dir, recursive: true);
                     freedBytes += size;
                     removed++;
@@ -470,13 +570,14 @@ namespace ALHPro
             return full;
         }
 
-        private static long DirSize(string dir)
+        private static long DirSize(string dir, Func<bool>? stop = null)
         {
             long sum = 0;
             try
             {
                 foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
                 {
+                    if (stop?.Invoke() == true) break;
                     try { sum += new FileInfo(f).Length; } catch { }
                 }
             }
@@ -781,7 +882,7 @@ namespace ALHPro
             catch { }
         }
 
-        protected override void OnLaunched(LaunchActivatedEventArgs e)
+        protected override async void OnLaunched(LaunchActivatedEventArgs e)
         {
             StartupTrace("OnLaunched 进入");
 
@@ -933,25 +1034,42 @@ namespace ALHPro
             window.ExtendsContentIntoTitleBar = false;
             window.Title = "ALH Pro v" + UpdateChecker.CurrentVersion;
             MainWindow = window;
+            bool closed = false;
 
             // 关闭窗口时:杀掉所有处理子进程(防止引擎孤儿)+ 清理裁剪/转码/临时文件
             // 【2026-09-16】CleanupTempDirs 内部自带「处理中整轮跳过」闸门(见该方法开头),关窗时不会
             // 再删掉后台线程正在用的 imgup_video_* —— 那种删法会让任务以一句 DirectoryNotFoundException 收场。
             window.Closed += (_, _) =>
             {
+                closed = true;
                 AppLogger.Info("========== 应用退出 ==========");
                 EngineService.CleanupTempFiles();   // 清理本次运行注册的临时文件
                 ActiveProcesses.KillAll();
                 CroppedStorage.Clean();
-                CleanupTempDirs();
+                // 【审查 B9】不在 UI 线程做无界扫描/删除:限时(2 秒预算)后台清理,最多短等 0.5 秒,
+                // 到点自动收尾;关窗卡死/误删正在使用文件的风险都由总时限与放行判据兜住。
+                try
+                {
+                    var cleanupTask = CleanupTempDirsBoundedAsync(TimeSpan.FromSeconds(2));
+                    cleanupTask.Wait(TimeSpan.FromMilliseconds(500));
+                }
+                catch { }
             };
 
-            // 快速显示窗口(窗口出现在屏幕上,后台再完成慢任务)
-            if (window.Content is not Frame rootFrame)
+            var rootFrame = new Frame { RequestedTheme = ElementTheme.Dark };
+            rootFrame.NavigationFailed += OnNavigationFailed;
+            LaunchSplash? splash = null;
+            try
             {
-                rootFrame = new Frame();
-                rootFrame.NavigationFailed += OnNavigationFailed;
+                splash = new LaunchSplash();
+                window.Content = splash;
+            }
+            catch (Exception ex)
+            {
+                // 启动画面资源不可用时仍走原来的主页构造和错误提示。
+                splash = null;
                 window.Content = rootFrame;
+                AppLogger.Warn("跳过启动画面: " + ex.Message);
             }
             // ===== 窗口一次到位 → 显示(不先显示再跳位,避免"两个窗口/闪跳/乱置顶") =====
             // 恢复上次窗口大小/位置/最大化:挂在 WM_SHOWWINDOW 钩子上(与 WinUIEx 同款)——窗口显示流程
@@ -963,15 +1081,59 @@ namespace ALHPro
                 SetWindowSubclass(WinRT.Interop.WindowNative.GetWindowHandle(window), _stateSubclass, new IntPtr(1), IntPtr.Zero);
             }
             catch { }
-            // 页面(含视图)构造完成后再 Activate:窗口一出现就是完整内容
-            // 【2026-10-04 加固】原来这里是 `_ = rootFrame.Navigate(...)` —— 导航是【同步】执行完 MainPage
-            // 构造的,一旦 MainPage / 首个视图构造抛异常,这一行会把整个 OnLaunched 掀掉 ⇒ 后面的
-            // window.Activate() 永不执行 ⇒ 进程活着、没有窗口、也没有任何提示(用户说的"双击没反应")。
-            // 现在:出错也必须把窗口显示出来,并明确告诉用户、把退出诊断落到磁盘。
+            // 窗口外观(圆角/图标/标题栏深色):很快,在显示启动画面前设置，避免标题栏闪白
+            try { ApplyRoundedCorners(WinRT.Interop.WindowNative.GetWindowHandle(window)); } catch { }
+            try
+            {
+                var iconPath = Path.Combine(AppContext.BaseDirectory, "ALHPro.ico");
+                if (File.Exists(iconPath)) window.AppWindow.SetIcon(iconPath);
+            }
+            catch { }
+            try
+            {
+                var tb = window.AppWindow.TitleBar;
+                var bg = Windows.UI.Color.FromArgb(255, 7, 8, 10);        // #07080A(与 AppBg 零色差)
+                var btnBg = Windows.UI.Color.FromArgb(255, 7, 8, 10);
+                var fg = Windows.UI.Color.FromArgb(255, 237, 241, 247);   // #EDF1F7
+                var inactiveFg = Windows.UI.Color.FromArgb(255, 157, 168, 185);   // #9DA8B9(协调深黑)
+                tb.BackgroundColor = bg;
+                tb.ForegroundColor = fg;
+                tb.InactiveBackgroundColor = bg;
+                tb.InactiveForegroundColor = inactiveFg;
+                tb.ButtonBackgroundColor = btnBg;
+                tb.ButtonForegroundColor = fg;
+                tb.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 22, 26, 35);      // #161A23
+                tb.ButtonHoverForegroundColor = fg;
+                tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 31, 36, 48);    // #1F2430
+                tb.ButtonPressedForegroundColor = fg;
+                tb.ButtonInactiveBackgroundColor = btnBg;
+                tb.ButtonInactiveForegroundColor = inactiveFg;
+                // 关键:强制深色主题(系统默认主题可能是浅色 → 最小化/快照动画期间系统用浅色标题栏→ 顶部变白)
+                // PreferredTheme=Dark 告诉系统"这是深色应用",最小化动画也用深色标题栏。
+                try { window.AppWindow.TitleBar.PreferredTheme = Microsoft.UI.Windowing.TitleBarTheme.Dark; } catch { }
+                // 应用级主题也强制深色(与背景/正文一致)
+                try { ((FrameworkElement)window.Content).RequestedTheme = ElementTheme.Dark; } catch { }
+                // 强制系统标题栏+F3键深色:PreferredTheme 之外再走 DWM 属性,修最小化/恢复时顶部闪白、三键偏移
+                ForceDarkTitleBar(WinRT.Interop.WindowNative.GetWindowHandle(window));
+            }
+            catch { }
+
+            string launchArguments = e.Arguments;
+            window.Activate();
+            StartupTrace("窗口已 Activate");
+            if (splash != null)
+            {
+                try { await splash.WaitForFirstFrameAsync(); }
+                catch (Exception ex) { AppLogger.Warn("启动画面渲染异常: " + ex.Message); }
+                if (closed) return;
+                window.Content = rootFrame;
+            }
+
             StartupTrace("准备创建主界面(Navigate MainPage)");
             try
             {
-                _ = rootFrame.Navigate(typeof(MainPage), e.Arguments);
+                if (!rootFrame.Navigate(typeof(MainPage), launchArguments))
+                    throw new InvalidOperationException("主界面导航未完成。");
                 StartupTrace("主界面构造完成");
             }
             catch (Exception exNav)
@@ -1039,8 +1201,6 @@ namespace ALHPro
                 }
                 catch { }
             }
-            window.Activate();
-            StartupTrace("窗口已 Activate");
             // ===== 【2026-11-15】老式拖放兜底 ====
             // WinUI 的 OLE 拖放在提权窗口上会被 UIPI 整条掐断,部分壳还会用老式拖放源。
             // 这里再挂一条 WM_DROPFILES:能接住的那些,一样走页面导入,用户看不出差别。
@@ -1086,43 +1246,6 @@ namespace ALHPro
                 try { VulkanCheck.LoadOrRun(); } catch { }             // Vulkan 自检(首次)
                 try { CroppedStorage.Clean(); } catch { }              // 清理历史裁剪临时文件
             }));
-
-            // 窗口外观(圆角/图标/标题栏深色):很快,Activate 后同步设置(不卡首帧)
-            try { ApplyRoundedCorners(WinRT.Interop.WindowNative.GetWindowHandle(window)); } catch { }
-            try
-            {
-                var iconPath = Path.Combine(AppContext.BaseDirectory, "ALHPro.ico");
-                if (File.Exists(iconPath)) window.AppWindow.SetIcon(iconPath);
-            }
-            catch { }
-            try
-            {
-                var tb = window.AppWindow.TitleBar;
-                var bg = Windows.UI.Color.FromArgb(255, 7, 8, 10);        // #07080A(与 AppBg 零色差)
-                var btnBg = Windows.UI.Color.FromArgb(255, 7, 8, 10);
-                var fg = Windows.UI.Color.FromArgb(255, 237, 241, 247);   // #EDF1F7
-                var inactiveFg = Windows.UI.Color.FromArgb(255, 157, 168, 185);   // #9DA8B9(协调深黑)
-                tb.BackgroundColor = bg;
-                tb.ForegroundColor = fg;
-                tb.InactiveBackgroundColor = bg;
-                tb.InactiveForegroundColor = inactiveFg;
-                tb.ButtonBackgroundColor = btnBg;
-                tb.ButtonForegroundColor = fg;
-                tb.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 22, 26, 35);      // #161A23
-                tb.ButtonHoverForegroundColor = fg;
-                tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 31, 36, 48);    // #1F2430
-                tb.ButtonPressedForegroundColor = fg;
-                tb.ButtonInactiveBackgroundColor = btnBg;
-                tb.ButtonInactiveForegroundColor = inactiveFg;
-                // 关键:强制深色主题(系统默认主题可能是浅色 → 最小化/快照动画期间系统用浅色标题栏→ 顶部变白)
-                // PreferredTheme=Dark 告诉系统"这是深色应用",最小化动画也用深色标题栏。
-                try { window.AppWindow.TitleBar.PreferredTheme = Microsoft.UI.Windowing.TitleBarTheme.Dark; } catch { }
-                // 应用级主题也强制深色(与背景/正文一致)
-                try { ((FrameworkElement)window.Content).RequestedTheme = ElementTheme.Dark; } catch { }
-                // 强制系统标题栏+F3键深色:PreferredTheme 之外再走 DWM 属性,修最小化/恢复时顶部闪白、三键偏移
-                ForceDarkTitleBar(WinRT.Interop.WindowNative.GetWindowHandle(window));
-            }
-            catch { }
 
             // ===== 窗口状态保存(WinUIEx 同款):Changed → 防抖 → GetWindowPlacement 缓存 + 落盘 =====
             // 注意:绝不在 Closed 里读 AppWindow.Size/Position——窗口销毁期间它返回异常值

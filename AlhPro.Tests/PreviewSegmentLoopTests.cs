@@ -39,7 +39,9 @@ public class PreviewSegmentLoopTests
         Assert.Contains("EnforceSegmentBounds(_barMpCache", cs, StringComparison.Ordinal);
         Assert.Contains("EnforceSegmentBounds(origMp", cs, StringComparison.Ordinal);
         // 对比视图成片播到片尾要回段首，且带「每段一次」武装锁与冷却。
-        Assert.Contains("bool 段尾要循环 = _loopSeg && _cmpLastClipAtEnd && (clipPlaying || _cmpSegPlayedToEnd)", cs, StringComparison.Ordinal);
+        Assert.Contains("bool loop = _loopSeg && atEnd && (clipPlaying || _cmpSegPlayedToEnd)", cs, StringComparison.Ordinal);
+        Assert.Contains("if (!_cmpSingle) return;", cs, StringComparison.Ordinal);
+        Assert.Contains("if (_instantPairActive || !EnforceSegmentBounds(_barMpCache", cs, StringComparison.Ordinal);
         Assert.Contains("&& _cmpWrapArmed && Environment.TickCount64 - _cmpLastWrapAt >= 320;", cs, StringComparison.Ordinal);
         Assert.Contains("s.Position = TimeSpan.Zero;", cs, StringComparison.Ordinal);
     }
@@ -55,7 +57,7 @@ public class PreviewSegmentLoopTests
         // 段外播放 -> 拉回段首，而不是让原片从头播到尾。
         Assert.Contains("pos < segStart - 0.35", block, StringComparison.Ordinal);
         // 原片轴 = 预览起点；成片轴 = 0。
-        Assert.Contains("double segStart = sourceAxis ? _effStart : 0;", block, StringComparison.Ordinal);
+        Assert.Contains("double segStart = sourceAxis ? EffectiveOrigStart : 0;", block, StringComparison.Ordinal);
         // 不循环就停住，不许越过选区。
         Assert.Contains("mp.Pause();", block, StringComparison.Ordinal);
     }
@@ -80,7 +82,7 @@ public class PreviewSegmentLoopTests
         int end = cs.IndexOf("private ", at + 20, StringComparison.Ordinal);
         string body = end > at ? cs.Substring(at, end - at) : cs.Substring(at, 2500);
         Assert.Contains("单 owner", body, StringComparison.OrdinalIgnoreCase);
-        // 三条契约接线之后，原生循环立即关闭，由同步时钟统一回绕。
+        // 原生循环始终关闭，由同步时钟统一回绕。
         Assert.Contains("BothPlayerL.MediaPlayer.IsLoopingEnabled = false;", body, StringComparison.Ordinal);
         Assert.Contains("BothPlayerR.MediaPlayer.IsLoopingEnabled = false;", body, StringComparison.Ordinal);
         Assert.Contains("CmpPlayerBottom.MediaPlayer.IsLoopingEnabled = false;", body, StringComparison.Ordinal);
@@ -92,7 +94,7 @@ public class PreviewSegmentLoopTests
         string cs = Cs();
         // 双视口起跑线等待：左栏归零暂停，等右栏 75fps 主时钟 >=0.02s 或 350ms 超时。
         Assert.Contains("leftWaitStartAt = nowBoth;", cs, StringComparison.Ordinal);
-        Assert.Contains("rRel >= 0.02 || (nowBoth - leftWaitStartAt) >= 350", cs, StringComparison.Ordinal);
+        Assert.Contains("PreviewPairClock.CanResumeOriginal(rRel, num3, nowBoth - leftWaitStartAt)", cs, StringComparison.Ordinal);
         Assert.Contains("bool inBothWrapQuiet = (nowBoth - _bothLastWrapAt) < 500;", cs, StringComparison.Ordinal);
         // 分界线起跑线等待：顶栏等底栏主时钟出帧。
         Assert.Contains("bottomWaitStartAt = nowSplit;", cs, StringComparison.Ordinal);

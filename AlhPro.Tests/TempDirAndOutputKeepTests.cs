@@ -79,17 +79,17 @@ public class TempDirAndOutputKeepTests
     public void 成片落盘后_收尾异常不再判失败_也不删掉成片()
     {
         string vs = StripLineComments(ReadRepoFile("ImgUpscalerUI", "VideoService.cs"));
-        Assert.Contains("public static bool LastOutputCompleted", vs);
-        // 每趟开头先清零:否则上一趟的 true 会让本趟真失败时也不敢删输出
-        int iReset = vs.IndexOf("LastOutputCompleted = false;", StringComparison.Ordinal);
-        int iMove = vs.IndexOf("RetryFileMove(outTmp, outputVideo);", StringComparison.Ordinal);
-        int iFlag = vs.IndexOf("outputMoved = true;", StringComparison.Ordinal);
-        Assert.True(iReset > 0 && iMove > iReset, "清零必须在合帧之前");
-        Assert.True(iFlag > iMove, "落盘之后紧接着就要置位(不是事后补)");
-        Assert.Contains("LastOutputCompleted = true;", vs);
+        int validate = vs.IndexOf("outputValidated = true;", StringComparison.Ordinal);
+        int move = vs.IndexOf("outputVideo = AlhPro.Core.OutputCommitRules.PublishUnique(outTmp, outputVideo, ct, AppLogger.Info);", StringComparison.Ordinal);
+        int flag = vs.IndexOf("outputMoved = true;", StringComparison.Ordinal);
+        int notify = vs.IndexOf("onOutputCommitted?.Invoke(outputVideo);", StringComparison.Ordinal);
+        Assert.True(validate > 0 && move > validate && flag > move && notify > flag);
+        Assert.Contains("if (outputMoved || preserveCompletedFile) App.ActiveProcesses.ReleaseOutput(outTmp);", vs);
+        Assert.Contains("else App.ActiveProcesses.DiscardOutput(outTmp);", vs);
+        Assert.DoesNotContain("RetryFileMove(outTmp, outputVideo)", vs);
         // 收尾异常被就地拦下(只记告警),取消照旧往外传(取消是"停下来",不是"失败")
         int iGuard = vs.IndexOf("catch (Exception ex) when (outputMoved)", StringComparison.Ordinal);
-        Assert.True(iGuard > iMove, "这道 catch 必须守在落盘之后");
+        Assert.True(iGuard > move, "这道 catch 必须守在落盘之后");
         int iOce = vs.LastIndexOf("catch (OperationCanceledException) { throw; }", iGuard, StringComparison.Ordinal);
         Assert.True(iOce > 0 && iGuard - iOce < 300, "取消要在收尾兜底之前单独放行");
     }
@@ -98,12 +98,13 @@ public class TempDirAndOutputKeepTests
     public void 界面失败收尾_成片已产出时不删输出_并按完成处理()
     {
         string vv = StripLineComments(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
-        Assert.Contains("void DropFailedOutput()", vv);
-        Assert.Contains("VideoService.LastOutputCompleted && File.Exists(outPath)", vv);
-        // 三个失败收尾(重跑失败/用户放弃「仍要进行」/通用失败)都必须走闸门:
-        // 裸删只剩闸门内部那一处;若有人改回直删,计数就变 2 ⇒ 红检立刻暴露
-        Assert.Equal(1, Regex_Count(vv, @"File\.Delete\(outPath\)"));
-        Assert.Equal(3, Regex_Count(vv, @"DropFailedOutput\(\);"));
+        Assert.DoesNotContain("File.Delete(outPath)", vv);
+        Assert.DoesNotContain("VideoService.LastOutputCompleted", vv);
+        Assert.Contains("onOutputCommitted: path => committedPath = path", vv);
+        Assert.Contains("if (committedPath != null && File.Exists(committedPath))", vv);
+        Assert.Contains("outPath = committedPath;", vv);
+        Assert.Contains("outPath = await Task.Run(() => VideoService.ProcessVideoAsync", vv);
+        Assert.Contains("await ProcessOneAsync(true, tStart, tEnd, itemFpsNow);", vv);
         // 通用失败分支:成片已产出时按"完成(收尾告警)"处理 —— 成片进输出列表、计入成功数、预览分支把成片交回面板
         Assert.Contains("✓ 完成(收尾告警)", vv);
         Assert.Contains("⚠ 收尾出错,但预览成片已产出:", vv);

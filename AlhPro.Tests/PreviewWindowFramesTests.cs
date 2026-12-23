@@ -36,7 +36,7 @@ namespace AlhPro.Tests
 
             // 两个口径点都必须经过 WindowedDuration 收口。
             Assert.Contains("WindowedDuration(ProbeContainerDurationSync())", src);
-            Assert.Contains("WindowedDuration(await ProbeDurationSeconds(inputVideo))", src);
+            Assert.Contains("WindowedDuration(await ProbeDurationSeconds(inputVideo, ct))", src);
 
             // 旧写法(直接拿整段容器时长)不能回来。
             Assert.DoesNotContain("double contDur = ProbeContainerDurationSync();", src);

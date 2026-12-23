@@ -10,10 +10,8 @@ namespace ALHPro;
 /// </summary>
 public static class PerfMemory
 {
-    /// <summary>记账口径版本。2 = 只记"处理阶段"(拆帧/去重/补帧/超分/后处理),排除编码与封装。
-    /// 旧记录(无此字段)把编码耗时也算成"每帧推理成本"(实测 7.04 秒/帧 vs 实际 0.24 秒/帧,
-    /// 偏差 29 倍),拿它当初始 ETA 会一路虚高,所以只认当前口径的记录。</summary>
-    private const int SchemaVersion = 2;
+    // v3 分开存储流式墙钟和扣除单独编码的文件流程。v2 用进度百分比估计编码时间，样本无法可靠迁移。
+    private const int SchemaVersion = 3;
 
     private sealed class Entry
     {
@@ -65,10 +63,13 @@ public static class PerfMemory
 
     /// <summary>配置指纹:引擎/倍率/分辨率档次/去重/降噪/后处理 等关键参数拼串。</summary>
     public static string Fingerprint(string engine, double scale, int w, int h,
-        int interpScale, bool dedup, int videoDenoise, bool postFx)
+        int interpScale, bool dedup, int videoDenoise, bool postFx, bool upscale, bool interpolate, double? targetFps = null)
     {
         int areaTier = Math.Clamp((int)Math.Round((double)w * h / 2_073_600.0 * 10), 1, 40);   // 1080p=10
-        return $"{engine}|s{scale:0.#}|a{areaTier}|i{interpScale}|d{dedup}|n{videoDenoise}|p{postFx}";
+        string sr = upscale ? FormattableString.Invariant($"{engine}|s{scale:0.#}") : "off";
+        string fps = !interpolate ? "off" : targetFps is > 0
+            ? FormattableString.Invariant($"fps{targetFps:R}") : $"{interpScale}x";
+        return $"{sr}|a{areaTier}|i{fps}|d{dedup}|n{videoDenoise}|p{postFx}";
     }
 
     /// <summary>查经验:同配置上次实测的"秒/帧"(无记录返回 null)。</summary>

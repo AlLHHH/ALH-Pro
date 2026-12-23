@@ -43,6 +43,25 @@ public static class InputFpsSyncPolicy
 /// 全都无效 → 返回 null,调用方留空(= 处理时按该视频自动探测,语义正确)。</summary>
 public static class FfprobeFps
 {
+    // 保留探测精度参与运算，只有只读展示/自动填框时才缩短文本。
+    public static string Display(string fps) =>
+        double.TryParse(fps, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
+            ? value.ToString("0.###", CultureInfo.InvariantCulture) : fps;
+
+    /// <summary>还原精确的常见帧率分数。手填 59.94 与 60000/1001 必须保持不同。</summary>
+    public static string RateArgument(double fps)
+    {
+        if (!(fps > 0) || !double.IsFinite(fps)) throw new ArgumentOutOfRangeException(nameof(fps));
+        for (int den = 1; den <= 1001; den++)
+        {
+            double scaled = fps * den;
+            double num = Math.Round(scaled);
+            if (num is >= 1 and <= int.MaxValue && Math.Abs(scaled - num) <= 1e-8)
+                return FormattableString.Invariant($"{(int)num}/{den}");
+        }
+        return fps.ToString("R", CultureInfo.InvariantCulture);
+    }
+
     /// <summary>【2026-09-30 · VFR「输入帧率翻倍」的真凶,以及它引发的音画不同步】
     /// 从 ffprobe **带标签**输出里取"该拿哪个帧率当输入帧率":**优先 avg_frame_rate**
     /// (= 总帧数 ÷ 时长,才是"一秒里真正有多少帧"),取不到才退回 r_frame_rate(容器**最大**帧率)。

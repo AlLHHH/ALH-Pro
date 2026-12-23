@@ -106,7 +106,8 @@ public static class SafeRender
     }
 
     // ---------- 硬件探测(缓存) ----------
-    private static double? _vramTotal, _ramTotal;
+    private static double? _ramTotal;
+    private static AlhPro.Core.VramTotalReading? _vramTotalReading;   // 一次不可变读数:总量与是否实测一起发布
 
     // 空闲显存的三态缓存。用 int 标志 + double 值(而非 double?),是为了能配 Volatile 做无锁读写——
     // 探测要 spawn 子进程,不能把它放进 lock 里(会把资源自检整条路径串行化在子进程上)。
@@ -114,8 +115,24 @@ public static class SafeRender
     private static int _vramFreeMeasured;   // 1 = nvidia-smi 真值;0 = 估算
     private static int _vramFreeProbed;     // 1 = 本轮已探测过(成功或失败都算)
 
-    /// <summary>本机显存总量(GB)。探测顺序见 ProbeTotalVramGb;全失败给保守值 4(宁可低估)。</summary>
-    public static double TotalVramGB => _vramTotal ??= ProbeTotalVramGb();
+    /// <summary>本机显存总量(GB)。探测顺序见 ProbeTotalVramGb;全失败给保守值 4(宁可低估)。
+    /// 内部策略继续读这个值;展示/弱设备判断请用 <see cref="MeasuredVramGB"/> 区分实测与兜底。</summary>
+    public static double TotalVramGB => EnsureTotalVramProbed().TotalGb;
+
+    /// <summary>本机真正实测到的显存总量(GB);所有来源都失败、内部使用 4GB 保守兜底时为 0。
+    /// 真实 4GB 显卡必须如实返回 4 —— 是否实测单独跟踪,不能凭“值等于 4”猜兜底。</summary>
+    internal static double MeasuredVramGB => EnsureTotalVramProbed().MeasuredGb;
+
+    private static AlhPro.Core.VramTotalReading EnsureTotalVramProbed()
+    {
+        var cached = Volatile.Read(ref _vramTotalReading);
+        if (cached is not null) return cached;
+        double total = ProbeTotalVramGb(out bool measured);
+        var reading = AlhPro.Core.DeviceHardwareReading.ResolveTotalVram(measured ? total : (double?)null);
+        // 允许极小概率并发重复探测(结果幂等,与旧 ??= 一致);先发布的不可变读数为准,总量与实测标志不会撕裂。
+        var published = Interlocked.CompareExchange(ref _vramTotalReading, reading, null);
+        return published ?? reading;
+    }
 
     /// <summary>当前空闲显存(GB)。<b>只有 NVIDIA 能真测</b>(nvidia-smi);其他厂商测不到时这里返回的是
     /// 估算值,调用方【必须】先看 FreeVramMeasured 再决定是否拿它当判据。</summary>
@@ -233,6 +250,9 @@ public static class SafeRender
     /// <summary>当前空闲物理内存(GB,系统 API 实测);失败按总量的 40% 保守估。</summary>
     public static double FreeRamGB => _ramFree ??= ProbeFreeRam(TotalRamGB * 0.4);
 
+    // 批次画像可以复用，进程内模型分配前需要当下的可用物理内存。
+    internal static double AvailableRamNowGB() => ProbeFreeRam(TotalRamGB * 0.4);
+
     private static double? _ramFree;
 
     /// <summary>每次任务开始前调用:清掉空闲资源缓存,下次访问按当前真实空闲重测。
@@ -302,18 +322,14 @@ public static class SafeRender
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                 };
-                using var p = Process.Start(psi);
-                if (p == null) continue;
-                var readTask = p.StandardOutput.ReadLineAsync();
-                if (!readTask.Wait(3000))
-                {
-                    try { p.Kill(true); } catch { }
-                    try { p.WaitForExit(1000); } catch { }
-                    return null;   // 挂死:换候选也没意义(同一个驱动),直接放弃本轮探测
-                }
-                try { p.WaitForExit(1000); } catch { }
-                return readTask.Result?.Trim();
+                var result = AlhPro.Core.MediaProbe.RunAsync(psi, 3000, default, App.ActiveProcesses.Start)
+                    .GetAwaiter().GetResult();
+                if (result.Code != 0) continue;
+                using var lines = new StringReader(result.Output);
+                return lines.ReadLine()?.Trim();
             }
+            catch (TimeoutException) { return null; }
+            catch (OperationCanceledException) { return null; }
             catch { /* 该候选不可用,试下一个 */ }
         }
         return null;
@@ -400,13 +416,17 @@ public static class SafeRender
     /// <summary>显存总量(GB):①nvidia-smi(NVIDIA 最准)②DXGI DedicatedVideoMemory(唯一跨厂商真值,
     /// AMD/Intel 独显不再被低估)③注册表 qwMemorySize(核显走这条:报告的是共享内存配额,即核显真实预算)
     /// ④保守 4.0。兜底值从 8.0 降到 4.0 是有意的:全探测失败时低估只让分块变小(慢但安全),
-    /// 而高估会让 4GB 卡按 8GB 去开 640 分块 → 爆显存 → 全黑画面/进程退出,代价大得多。</summary>
-    private static double ProbeTotalVramGb()
+    /// 而高估会让 4GB 卡按 8GB 去开 640 分块 → 爆显存 → 全黑画面/进程退出,代价大得多。
+    /// <paramref name="measured"/> 只有在①~③真拿到读数时为 true;走④兜底时为 false，
+    /// 供 <see cref="MeasuredVramGB"/> 报 0（真实 4GB 的读数不会走到兜底，measured 为 true）。</summary>
+    private static double ProbeTotalVramGb(out bool measured)
     {
+        measured = false;
         var smi = ProbeNvidiaSmi("memory.total");
-        if (smi is > 0) return smi.Value;
-        try { var dxgi = ALHPro.EngineService.TryGetDxgiVramGb(); if (dxgi is > 0) return dxgi.Value; } catch { }
-        try { var reg = ALHPro.GpuInfo.GetDiscreteVramGb(); if (reg is > 0) return reg.Value; } catch { }
+        if (smi is > 0) { measured = true; return smi.Value; }
+        try { var dxgi = ALHPro.EngineService.TryGetDxgiVramGb(); if (dxgi is > 0) { measured = true; return dxgi.Value; } } catch { }
+        try { var reg = ALHPro.GpuInfo.GetDiscreteVramGb(); if (reg is > 0) { measured = true; return reg.Value; } } catch { }
+        measured = false;
         return 4.0;
     }
 
@@ -844,47 +864,8 @@ public static class SafeRender
         else if (sysUsed > 0.50) cap = 65;
         else if (sysUsed > 0.30) cap = 75;
         else cap = 85;
-        // 【2026-09-19 审计落地 · 设备风险】**电池供电时自动降档**。
-        // 为什么:笔记本用电池跑满 GPU+CPU 会 ① 掉电很快 ② 触发降频反而更慢 ③ 长期高温伤电池与散热 ✗
-        // 做法:把 CPU 上限压到 60%(且不超过原档),GPU 侧的批大小仍由显存墙控制(不动)✔
-        // 只在真在电池上时才生效,插电一切照旧 —— 不影响任何性能表现 ✔
-        try
-        {
-            if (OnBatteryPower) cap = Math.Min(cap, 60);
-        }
-        catch { }
         return cap;
     }
-
-    /// <summary>本机是否正在**用电池供电**(桌面机/插电一律 false)。
-    /// 用 Win32 `GetSystemPowerStatus`(ACLineStatus: 0=电池 / 1=交流 / 255=未知)—— 无额外依赖、无权限要求 ✔</summary>
-    public static bool OnBatteryPower
-    {
-        get
-        {
-            try
-            {
-                var st = new SYSTEM_POWER_STATUS();
-                if (!GetSystemPowerStatus(ref st)) return false;
-                return st.ACLineStatus == 0;      // 0 = 正在使用电池
-            }
-            catch { return false; }
-        }
-    }
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct SYSTEM_POWER_STATUS
-    {
-        public byte ACLineStatus;
-        public byte BatteryFlag;
-        public byte BatteryLifePercent;
-        public byte SystemStatusFlag;
-        public int BatteryLifeTime;
-        public int BatteryFullLifeTime;
-    }
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetSystemPowerStatus(ref SYSTEM_POWER_STATUS status);
 
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -1149,6 +1130,23 @@ public static class SafeRender
     /// <summary>弱设备原因文案(如 "未检测到可用 GPU(Vulkan)、显存仅 4GB");**只有真的成立的理由**才会出现。</summary>
     public static string WeakDeviceReason { get { RefreshVulkanState(); return _weakReason ??= ComputeWeakReason(); } }
 
+    /// <summary>设备检查摘要展示用弱设备结论:显存未实测时不让内部 4GB 保守兜底值造成虚假低配;
+    /// 真实实测到的小显存,以及无 GPU/仅核显/内存小/核数少等已有可靠证据照旧判弱
+    /// (判据在 <see cref="AlhPro.Core.DeviceHardwareReading.IsWeakDeviceForDisplay"/>)。</summary>
+    internal static bool IsWeakDeviceForDisplay
+    {
+        get
+        {
+            RefreshVulkanState();
+            try
+            {
+                return AlhPro.Core.DeviceHardwareReading.IsWeakDeviceForDisplay(
+                    CurrentGpuPresence(), MeasuredVramGB, TotalRamGB, CpuCoreCount, OnlyIntegratedGpu());
+            }
+            catch { return false; }
+        }
+    }
+
     private static bool ComputeWeakDevice()
     {
         try
@@ -1216,13 +1214,45 @@ public static class SafeRender
     }
 
     // ---------- 持久化 ----------
+    /// <summary>写入锁(滑杆防抖保存与关窗/立即保存可能从不同入口交错,防临时文件/备份互相踩)。</summary>
+    private static readonly object _saveLock = new();
+
+    private static SafeRenderSettings? TryParseSettings(string path, out bool bad)
+    {
+        bad = false;
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var d = System.Text.Json.JsonSerializer.Deserialize<SafeRenderSettings>(File.ReadAllText(path));
+            if (d is null) bad = true;
+            return d;
+        }
+        catch
+        {
+            bad = true;
+            return null;
+        }
+    }
+
     public static void Load()
     {
         try
         {
-            if (!File.Exists(ConfigPath)) return;
-            var d = System.Text.Json.JsonSerializer.Deserialize<SafeRenderSettings>(File.ReadAllText(ConfigPath));
-            if (d is null) return;
+            var mainPath = ConfigPath;
+            var d = TryParseSettings(mainPath, out bool mainBad);
+            bool bakBad = false;
+            bool fromBackup = false;
+            if (d is null)
+            {
+                d = TryParseSettings(mainPath + ".bak", out bakBad);
+                fromBackup = d is not null;
+            }
+            if (d is null)
+            {
+                if (mainBad || bakBad) AppLogger.Warn("安全渲染设置主文件与 .bak 均无法解析,本次用默认值:" + mainPath);
+                return;
+            }
+            if (fromBackup) AppLogger.Warn("安全渲染设置主文件缺失或解析失败,已回退到 .bak:" + mainPath);
             Mode = d.Mode is 0 or 1 ? d.Mode : 0;
             VramCapGB = d.VramCapGB;
             RamCapGB = d.RamCapGB;
@@ -1236,31 +1266,42 @@ public static class SafeRender
             if (d.RestIntervalMin is >= 0.2 and <= 600) RestIntervalMin = d.RestIntervalMin;
             if (d.RestDurationMin is >= 1 and <= 120) RestDurationMin = d.RestDurationMin;
         }
-        catch { /* 读取失败用默认 */ }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("读取安全渲染设置失败(本次用默认值):" + ex.Message);
+        }
     }
 
     public static void Save()
     {
-        try
+        lock (_saveLock)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
-            File.WriteAllText(ConfigPath, System.Text.Json.JsonSerializer.Serialize(new SafeRenderSettings
+            try
             {
-                Mode = Mode,
-                VramCapGB = VramCapGB,
-                RamCapGB = RamCapGB,
-                CpuLevel = CpuLevel,
-                LowPriorityEnabled = LowPriorityEnabled,
-                RestEnabled = RestEnabled,
-                TempWallEnabled = TempWallEnabled,
-                LimitCpuJob = LimitCpuJob,
-                CpuCapPct = CpuCapPct,
-                SplitCores = SplitCores,
-                RestIntervalMin = RestIntervalMin,
-                RestDurationMin = RestDurationMin,
-            }));
+                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
+                var json = System.Text.Json.JsonSerializer.Serialize(new SafeRenderSettings
+                {
+                    Mode = Mode,
+                    VramCapGB = VramCapGB,
+                    RamCapGB = RamCapGB,
+                    CpuLevel = CpuLevel,
+                    LowPriorityEnabled = LowPriorityEnabled,
+                    RestEnabled = RestEnabled,
+                    TempWallEnabled = TempWallEnabled,
+                    LimitCpuJob = LimitCpuJob,
+                    CpuCapPct = CpuCapPct,
+                    SplitCores = SplitCores,
+                    RestIntervalMin = RestIntervalMin,
+                    RestDurationMin = RestDurationMin,
+                });
+                // 复用 AppSettings 的原子写(临时文件 + Flush(flushToDisk) + File.Replace 留 .bak),不再直接覆盖写盘。
+                AppSettings.WriteAtomic(ConfigPath, json);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("保存安全渲染设置失败:" + ex.Message);
+            }
         }
-        catch { /* 保存失败忽略 */ }
     }
 
     private sealed class SafeRenderSettings
