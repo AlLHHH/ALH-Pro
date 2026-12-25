@@ -583,7 +583,8 @@ public class RegressionFixXTests
         Assert.Contains("AppSettings.GpuIndex = autoSel.Id;", selfSwitch);
         Assert.Contains("AppSettings.GpuName = autoSel.Name;", selfSwitch);
         Assert.DoesNotContain("AppSettings.GpuIndex = selfBest;", selfSwitch);
-        string renumberSwitch = Slice(mp,
+        string mpNorm = mp.Replace("\r\n", "\n");
+        string renumberSwitch = Slice(mpNorm,
             "else if (VulkanCheck.Devices.Count > 0 && AppSettings.GpuIndex >= 0\n                             && !VulkanCheck.Devices.Any(d => d.Id == AppSettings.GpuIndex))",
             "else if (VulkanCheck.Devices.Count > 0 && AppSettings.GpuIndex >= 0\n                             && VulkanCheck.Devices.Any(d => d.Id == AppSettings.GpuIndex)");
         Assert.Contains("TryResolveKnownGpu(best, out var autoSel)", renumberSwitch);

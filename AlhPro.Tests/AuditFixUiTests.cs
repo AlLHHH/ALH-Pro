@@ -55,20 +55,17 @@ public class AuditFixUiTests
         Assert.Contains("读取安全渲染设置失败", sr);
         Assert.DoesNotContain("File.WriteAllText(ConfigPath,", sr);
 
-        string mp = Read("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
-        string settings = Slice(mp,
-            "private void Settings_Click(object sender, RoutedEventArgs e)",
-            "private void CoffeeCard_Click");
-        Assert.Contains("void ScheduleSafeRenderSave()", settings);
-        Assert.Contains("void FlushSafeRenderSave()", settings);
-        Assert.Contains("safeRenderSaveTimer = DispatcherQueue.CreateTimer();", settings);
-        Assert.Contains("Interval = TimeSpan.FromMilliseconds(450);", settings);
-        Assert.Contains("ApplySafeRender(debounceSave: true)", settings);
-        Assert.Contains("FlushSafeRenderSave();", settings);
+        string sv = Read("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
+        Assert.Contains("private void ScheduleSafeRenderSave()", sv);
+        Assert.Contains("private void FlushSafeRenderSave()", sv);
+        Assert.Contains("_safeRenderSaveTimer = DispatcherQueue.CreateTimer();", sv);
+        Assert.Contains("Interval = TimeSpan.FromMilliseconds(450);", sv);
+        Assert.Contains("ApplySafeRender(debounceSave: true)", sv);
+        Assert.Contains("FlushSafeRenderSave();", sv);
 
-        int cap = settings.IndexOf("cpuCapSlider.ValueChanged += ", StringComparison.Ordinal);
+        int cap = sv.IndexOf("private void CpuCapSlider_ValueChanged(", StringComparison.Ordinal);
         Assert.True(cap >= 0);
-        string capHandler = settings.Substring(cap, Math.Min(420, settings.Length - cap));
+        string capHandler = sv.Substring(cap, Math.Min(420, sv.Length - cap));
         Assert.Contains("ScheduleSafeRenderSave();", capHandler);
         Assert.DoesNotContain("SafeRender.Save();", capHandler);
     }
@@ -111,8 +108,6 @@ public class AuditFixUiTests
         Assert.DoesNotContain("catch (Exception ex) { AppLogger.Info(\"导出诊断包失败", fn);
         Assert.Contains("_diagExporting = false;", fn);
         Assert.Contains("SidebarDiagnosticButton.IsEnabled = true;", fn);
-        Assert.Contains("topExportBtn.IsEnabled = true;", fn);
-        Assert.Contains("exportBtn.IsEnabled = true;", fn);
     }
 
     [Fact]
@@ -149,12 +144,13 @@ public class AuditFixUiTests
         Assert.Contains("AppSettings.PendingUpdateTag = \"\";", show);
         Assert.Contains("CollapseUpdateBarIfHidden();", show);
 
-        int h = mp.IndexOf("hideUpd.Checked += (_, _) =>", StringComparison.Ordinal);
+        string sv = Read("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
+        int h = sv.IndexOf("private void HideUpdateToggle_Toggled(", StringComparison.Ordinal);
         Assert.True(h >= 0);
-        string hideBlock = mp.Substring(h, Math.Min(520, mp.Length - h));
-        Assert.Contains("AppSettings.HideUpdatePopup = true;", hideBlock);
+        string hideBlock = sv.Substring(h, Math.Min(560, sv.Length - h));
+        Assert.Contains("AppSettings.HideUpdatePopup = on;", hideBlock);
         Assert.Contains("AppSettings.PendingUpdateTag = \"\";", hideBlock);
-        Assert.Contains("UpdateBar.Visibility = Visibility.Collapsed;", hideBlock);
+        Assert.Contains("_host.CollapseUpdateBarIfHidden();", hideBlock);
     }
 
     [Fact]
@@ -211,7 +207,7 @@ public class AuditFixUiTests
         Assert.Contains("ReconcileSelectedGpuAfterProbeAsync(\"手动重新检测\")", run);
 
         string resolve = Slice(mp,
-            "private static string? ResolveSelectedGpuName()",
+            "internal static string? ResolveSelectedGpuName()",
             "private static async Task<bool> ReconcileSelectedGpuAfterProbeAsync");
         Assert.Contains("if (devs.Count > 0)", resolve);
         Assert.Contains("var d = devs.FirstOrDefault(x => x.Id == id);", resolve);
@@ -221,12 +217,10 @@ public class AuditFixUiTests
         int registry = resolve.IndexOf("GpuInfo.GetAdapterNames()", StringComparison.Ordinal);
         Assert.True(registry > devsBranch, "注册表同索引兜底只能留在设备表为空且尚未探测的旧路径里");
 
-        string settings = Slice(mp,
-            "private void Settings_Click(object sender, RoutedEventArgs e)",
-            "private void CoffeeCard_Click");
-        Assert.Contains("未匹配当前设备表", settings);
-        Assert.Contains("AppSettings.GpuIndex = chosen.Id;", settings);
-        Assert.Contains("gpuNotice.Visibility = Microsoft.UI.Xaml.Visibility.Visible;", settings);
+        string sv = Read("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
+        Assert.Contains("未匹配当前设备表", sv);
+        Assert.Contains("AppSettings.GpuIndex = chosen.Id;", sv);
+        Assert.Contains("GpuNoticeText.Visibility = Visibility.Visible;", sv);
     }
 
     [Fact]
@@ -247,19 +241,16 @@ public class AuditFixUiTests
     [Fact]
     public void B9_residual_cleanup_runs_off_ui_thread_and_close_path_is_bounded()
     {
-        string mp = Read("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
-        string settings = Slice(mp,
-            "private void Settings_Click(object sender, RoutedEventArgs e)",
-            "private void CoffeeCard_Click");
-        Assert.Contains("(int dirs, int files, long bytes, bool skipped) RunCleanupOffUi()", settings);
-        Assert.Contains("var (dirs, files, bytes, skipped) = App.CleanupTempDirs();", settings);
-        Assert.Contains("await Task.Run(RunCleanupOffUi);", settings);
-        int h = settings.IndexOf("tmpCleanBtn.Click += async", StringComparison.Ordinal);
+        string sv = Read("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
+        Assert.Contains("private static (int dirs, int files, long bytes, bool skipped) RunCleanupOffUi()", sv);
+        Assert.Contains("var (dirs, files, bytes, skipped) = App.CleanupTempDirs();", sv);
+        Assert.Contains("await Task.Run(RunCleanupOffUi);", sv);
+        int h = sv.IndexOf("private async void TempCleanBtn_Click(", StringComparison.Ordinal);
         Assert.True(h >= 0);
-        string handler = settings.Substring(h, Math.Min(3200, settings.Length - h));
-        Assert.Contains("if (!tmpCleanBtn.IsEnabled) return;", handler);
-        Assert.Contains("tmpCleanBtn.IsEnabled = false;", handler);
-        Assert.Contains("tmpCleanBtn.IsEnabled = true;", handler);
+        string handler = sv.Substring(h, Math.Min(3200, sv.Length - h));
+        Assert.Contains("if (!TempCleanBtn.IsEnabled) return;", handler);
+        Assert.Contains("TempCleanBtn.IsEnabled = false;", handler);
+        Assert.Contains("TempCleanBtn.IsEnabled = true;", handler);
         Assert.Contains("正在清理…", handler);
         Assert.Contains("await ALHPro.SafeDialog.ShowAsync(dlg, \"清理结果\");", handler);
 

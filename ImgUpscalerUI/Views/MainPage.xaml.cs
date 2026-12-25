@@ -17,6 +17,7 @@ public sealed partial class MainPage : Page
     private VideoView? _videoView;
     // 【2026-09-23】原先这里有一个视频抠图页的缓存字段;该功能整条下线,字段一并删除。
     private AudioView? _audioView;
+    private SettingsView? _settingsView;
     // 【2026-11-02】启动即恢复「音频处理」时,页面必须在窗口就绪(Loaded)之后再挂载。
     // 原因:MainPage 构造函数里就把音频页塞进 ContentRoot,会让它赶在窗口/合成器就绪前参与首次测量,
     // 真机实测偶发 XAML 层未捕获异常(0xC000027B),表现为"软件一打开就退出、没有任何提示"。
@@ -49,14 +50,14 @@ public sealed partial class MainPage : Page
     private bool _checkFunctionsCacheComplete;
     private long _checkFunctionsCacheVersion;
 
-    private readonly record struct DeviceRecheckHostSnapshot(
+    internal readonly record struct DeviceRecheckHostSnapshot(
         bool Running,
         string Failure,
         bool ManualAttempted,
         bool VulkanReportFresh,
         bool ReportSaved);
 
-    private sealed record GpuChoiceItem(int Id, string? Name, string Label);
+    internal sealed record GpuChoiceItem(int Id, string? Name, string Label);
 
     public MainPage()
     {
@@ -91,6 +92,7 @@ public sealed partial class MainPage : Page
             App.MainWindow.Closed += (_, _) =>
             {
                 _videoView?.FlushPendingSave();
+                _settingsView?.FlushPendingSave();
                 StopAdActivity();
                 StopTipActivity();
                 int lp = AlhPro.Core.StartupPageMap.PageForTag(_currentTag);
@@ -629,7 +631,7 @@ public sealed partial class MainPage : Page
     };
 
     /// <summary>当前选中的真实显卡名；按真实设备 id 解析，查不到时返回 null（不编造标签）。</summary>
-    private static string? ResolveSelectedGpuName()
+    internal static string? ResolveSelectedGpuName()
     {
         int id = AppSettings.GpuIndex;
         if (id < 0) return null;
@@ -713,7 +715,7 @@ public sealed partial class MainPage : Page
     }
 
     // ───────────────────────── 手动重新检测稳定宿主（与设置弹窗生命周期解耦） ─────────────────────────
-    private static string BriefErrorText(Exception ex)
+    internal static string BriefErrorText(Exception ex)
     {
         try
         {
@@ -735,7 +737,7 @@ public sealed partial class MainPage : Page
         try { return VulkanCheck.Done && !VulkanCheck.ProbeConcluded; } catch { return false; }
     }
 
-    private DeviceRecheckHostSnapshot CaptureDeviceRecheckState()
+    internal DeviceRecheckHostSnapshot CaptureDeviceRecheckState()
     {
         lock (_deviceRecheckLock)
         {
@@ -748,12 +750,12 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void RegisterSettingsRecheckListener(Action listener)
+    internal void RegisterSettingsRecheckListener(Action listener)
     {
         lock (_settingsRecheckListenersLock) _settingsRecheckListeners.Add(listener);
     }
 
-    private void UnregisterSettingsRecheckListener(Action listener)
+    internal void UnregisterSettingsRecheckListener(Action listener)
     {
         lock (_settingsRecheckListenersLock) _settingsRecheckListeners.Remove(listener);
     }
@@ -800,7 +802,7 @@ public sealed partial class MainPage : Page
 
     /// <summary>启动/接入一次手动重检（单飞）：完成、重算组件并保存 SelfCheckReport 都在宿主线程池任务里做，
     /// 不依赖设置弹窗存活；并发调用复用同一在途任务；任何失败都会在 finally 复位进行中状态允许重试。</summary>
-    private Task StartDeviceRecheckHostFlow()
+    internal Task StartDeviceRecheckHostFlow()
     {
         long generation;
         lock (_deviceRecheckLock)
@@ -999,7 +1001,7 @@ public sealed partial class MainPage : Page
         return "暂未识别（未实测）";
     }
 
-    private static string DeviceComboEmptyText(DeviceRecheckHostSnapshot state)
+    internal string DeviceComboEmptyText(DeviceRecheckHostSnapshot state)
     {
         if (state.Running) return "检测中…";
         if (!string.IsNullOrWhiteSpace(state.Failure)) return "检测失败，可重新检测";
@@ -1008,7 +1010,7 @@ public sealed partial class MainPage : Page
 
     /// <summary>从真实判据组装设备检查摘要输入；只读现有状态，不触发任何耗时探测。
     /// 显存读 D 的 MeasuredVramGB（未实测=0→未知），弱设备读 IsWeakDeviceForDisplay（只按可靠证据）。</summary>
-    private System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)
+    internal System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)
     {
         try
         {
@@ -1119,7 +1121,7 @@ public sealed partial class MainPage : Page
     }
 
     /// <summary>渲染一行设备摘要：带主题颜色和文字状态，支持换行，并给读屏提供完整文本。</summary>
-    private static UIElement CreateDeviceCheckRow(AlhPro.Core.DeviceCheckLine line)
+    internal static UIElement CreateDeviceCheckRow(AlhPro.Core.DeviceCheckLine line)
     {
         var brush = ToneBrush(line.Tone);
         var row = new Grid { ColumnSpacing = 8, Margin = new Microsoft.UI.Xaml.Thickness(0, 3, 0, 3) };
@@ -1162,7 +1164,7 @@ public sealed partial class MainPage : Page
 
     /// <summary>设置页技术详情：保留完整自检报告、Vulkan 报告与预览页快照，并注明各自来源/范围。
     /// 手动重检后写本次真实 VulkanCheck.Report（或明确失败原因），与已保存快照分开标注。</summary>
-    private string ComposeDeviceCheckTechnicalText()
+    internal string ComposeDeviceCheckTechnicalText()
     {
         var state = CaptureDeviceRecheckState();
         if (state.Running)
@@ -1686,7 +1688,7 @@ public sealed partial class MainPage : Page
 
     /// <summary>生成显卡下拉选项：每项都带真实引擎 id 与真实卡名；查不到名字时 Name 为 null，不编造合成名称。
     /// 重检/探测在途或已有结论却无设备时不列注册表猜测项（由调用方显示检测中/未检测到）。</summary>
-    private static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()
+    internal static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()
     {
         var items = new System.Collections.Generic.List<(int Id, string? Name, string Label)>();
         int recommendedId = 0;
@@ -1803,7 +1805,7 @@ public sealed partial class MainPage : Page
 
     // ---------- 更新检查 ----------
     /// <summary>【审查 B5】用户已勾选「不再提示更新」时立即收起已显示的更新提示条(供显示/在途回包复查)。</summary>
-    private void CollapseUpdateBarIfHidden()
+    internal void CollapseUpdateBarIfHidden()
     {
         try
         {
@@ -1949,7 +1951,8 @@ public sealed partial class MainPage : Page
     private readonly System.Collections.Generic.List<int> _adRecent = new();   // 最近显示过的广告索引(用于随机轮播时避开最近4条)
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _adRotateTimer;   // 60s 本地轮播定时器
     /// <summary>广告是否因「本次点✕」而处于隐藏期(距 2 小时未到)。</summary>
-    private bool AdIsHiddenNow => DateTime.Now < _adHiddenUntil;
+    internal bool IsAdHiddenNow => DateTime.Now < _adHiddenUntil;
+    private bool AdIsHiddenNow => IsAdHiddenNow;
 
     /// <summary>广告区本地兜底占位图路径(与收款码同款:发布版根目录 ad_placeholder.png,经 csproj CopyToOutput 拷入)。</summary>
     private static string AdPlaceholderPath => System.IO.Path.Combine(AppContext.BaseDirectory, "ad_placeholder.png");
@@ -2703,9 +2706,41 @@ public sealed partial class MainPage : Page
     }
 
     /// <summary>把左侧导航的选中项切到 <paramref name="tag"/>(找不到就保持原样)。</summary>
+    private void UpdateSidebarSettingsHighlight(bool active)
+    {
+        try
+        {
+            if (active)
+            {
+                SidebarSettingsButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(46, 78, 131, 235));
+                SidebarSettingsButton.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(110, 78, 131, 235));
+                SidebarSettingsButton.Foreground = (Brush)Application.Current.Resources["AppTextBrush"];
+            }
+            else
+            {
+                SidebarSettingsButton.Background = (Brush)Application.Current.Resources["AppHoverBrush"];
+                SidebarSettingsButton.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(34, 255, 255, 255));
+                SidebarSettingsButton.Foreground = (Brush)Application.Current.Resources["AppTextBrush"];
+            }
+        }
+        catch { }
+    }
+
     private void SyncNavTo(string tag)
     {
+        bool isSettings = tag == "settings";
+        UpdateSidebarSettingsHighlight(isSettings);
         if (_syncingNav) return;
+        if (isSettings)
+        {
+            if (NavList.SelectedItem != null)
+            {
+                _syncingNav = true;
+                try { NavList.SelectedItem = null; }
+                finally { _syncingNav = false; }
+            }
+            return;
+        }
         if (NavList.SelectedItem is ListViewItem cur && (cur.Tag as string) == tag) return;
         foreach (var o in NavList.Items)
         {
@@ -2721,6 +2756,8 @@ public sealed partial class MainPage : Page
 
     private void ShowView(string tag)
     {
+        if (_currentTag == "settings" && tag != "settings")
+            _settingsView?.OnNavigatedFrom();
         _currentTag = tag;
         // 【2026-11-19 用户反馈】拖放/命令行自动切页时右边换了、左边导航还停在上一个功能。
         // 这里按 tag 反查导航项并选中;已经是它就什么都不做(避免无谓的选中事件)。
@@ -2826,6 +2863,28 @@ public sealed partial class MainPage : Page
         }
         // 【2026-11-15 用户要求】「使用教程」板块整条下线:页面、按钮、Tutorial_Click、教程文件一起删。
         // 旧配置里若还带着 tag=tutorial,会落到文件末尾"未识别 tag 一律回图片抠图页"的兜底,不会再进空页。
+        else if (tag == "settings")
+        {
+            try
+            {
+                AppLogger.Info("进入页面:设置");
+                _settingsView ??= new SettingsView(this);
+                _settingsView.RefreshFromHost();
+                ContentRoot.Children.Add(_settingsView);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error($"设置页加载失败 HRESULT=0x{ex.HResult:X8}", ex);
+                _settingsView = null;
+                ContentRoot.Children.Add(new TextBlock
+                {
+                    Text = "设置页加载失败(已记录到诊断日志):\n" + ex.Message,
+                    TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
+                    FontSize = 13,
+                    Margin = new Microsoft.UI.Xaml.Thickness(20),
+                });
+            }
+        }
         else
         {
             try
@@ -4060,13 +4119,11 @@ public sealed partial class MainPage : Page
     private async void ExportDiagnostic_Click(object sender, RoutedEventArgs e)
         => await ExportDiagnosticPackageAsync();
 
-    private async Task ExportDiagnosticPackageAsync(Button? topExportBtn = null, Button? exportBtn = null)
+    private async Task ExportDiagnosticPackageAsync()
     {
         if (_diagExporting) return;
         _diagExporting = true;
         SidebarDiagnosticButton.IsEnabled = false;
-        if (topExportBtn != null) topExportBtn.IsEnabled = false;
-        if (exportBtn != null) exportBtn.IsEnabled = false;
         string? targetPath = null;
         bool targetWriteStarted = false;
         bool targetWriteCompleted = false;
@@ -4335,1190 +4392,53 @@ public sealed partial class MainPage : Page
         {
             _diagExporting = false;
             SidebarDiagnosticButton.IsEnabled = true;
-            try { if (topExportBtn != null) topExportBtn.IsEnabled = true; } catch { }
-            try { if (exportBtn != null) exportBtn.IsEnabled = true; } catch { }
         }
     }
 
-    /// <summary>设置弹窗：常用项直达，高级选项与排查详情默认收起。</summary>
+    /// <summary>切换至主工作区全页「设置」视图（现代 3 分区卡片式页面，已移除重复诊断导出按钮）。</summary>
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        var content = new StackPanel { Spacing = 10 };
-        bool popupClosed = false;
-        var deviceSummaryPanel = new StackPanel { Spacing = 0 };
-        var reportText = new TextBlock
+        if (_currentTag == "settings" && _settingsView != null)
         {
-            FontSize = 11,
-            Opacity = 0.85,
-            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
-        };
-
-        static TextBlock SectionTitle(string text) => new()
-        {
-            Text = text,
-            FontSize = 13,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 0),
-        };
-        static TextBlock SmallHint(string text) => new()
-        {
-            Text = text,
-            FontSize = 10,
-            Opacity = 0.55,
-            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-        };
-        static Border Divider() => new()
-        {
-            Height = 1,
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
-            Margin = new Microsoft.UI.Xaml.Thickness(0, 2, 0, 2),
-        };
-
-        void RenderDeviceSummary(bool checkingOverride = false)
-        {
-            try
-            {
-                deviceSummaryPanel.Children.Clear();
-                var lines = BuildDeviceCheckLines(checkingOverride);
-                foreach (var line in lines)
-                    deviceSummaryPanel.Children.Add(CreateDeviceCheckRow(line));
-            }
-            catch
-            {
-                deviceSummaryPanel.Children.Clear();
-                deviceSummaryPanel.Children.Add(CreateDeviceCheckRow(new AlhPro.Core.DeviceCheckLine(
-                    "设备检查", "暂时无法读取检测结果，请点「重新检测」或导出诊断包发给作者。", AlhPro.Core.DeviceCheckTone.Neutral)));
-            }
+            _settingsView.RefreshFromHost();
+            return;
         }
+        ShowView("settings");
+    }
 
-        void RefreshTechnicalDetails()
-        {
-            try { reportText.Text = ComposeDeviceCheckTechnicalText(); }
-            catch { reportText.Text = "尚无检测报告。点「重新检测」后查看，或导出诊断包发给作者。"; }
-        }
+    internal int StartupPage => _startupPage;
 
-        // ================= 顶部快捷入口：导出诊断包（复用下方同一套导出逻辑） =================
-        var topExportBtn = new Button
-        {
-            Content = "导出诊断包",
-            FontSize = 12,
-            Padding = new Microsoft.UI.Xaml.Thickness(12, 6, 12, 6),
-            HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left,
-        };
-        ToolTipService.SetToolTip(topExportBtn, "把设备信息、日志与设置打包成 zip，方便发给作者排查问题");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(topExportBtn, "导出包含设备信息、日志与设置的诊断包 zip");
-        content.Children.Add(topExportBtn);
-        content.Children.Add(SmallHint("遇到问题可导出诊断包发给作者，方便快速定位。"));
-        content.Children.Add(Divider());
+    internal void SetStartupPage(int page)
+    {
+        _startupPage = page;
+        SaveStartupPage(_startupPage);
+        AppLogger.Info($"启动页面已设为:{_startupPage switch { -1 => "上次退出界面", 0 => "图片放大", 1 => "图片抠图", 2 => "视频处理", 3 => "音频处理", _ => "图片抠图" }}");
+    }
 
-        // ================= 常用：默认打开应用时界面 =================
-        content.Children.Add(SectionTitle("默认打开应用时界面"));
-        var pageCombo = new ComboBox { HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Stretch };
-        pageCombo.Items.Add(new ComboBoxItem { Content = "上次退出界面(默认)" });
-        pageCombo.Items.Add(new ComboBoxItem { Content = "图片放大" });
-        pageCombo.Items.Add(new ComboBoxItem { Content = "图片抠图" });
-        pageCombo.Items.Add(new ComboBoxItem { Content = "视频处理" });
-        pageCombo.Items.Add(new ComboBoxItem { Content = "音频处理" });
-        // 【2026-09-23】「视频抠图」下拉项随功能整条下线删除。老设置里存着 4 的话,
-        // LoadStartupPage 的 IsValidPage(0~3)会挡掉它 ⇒ 回落到"上次退出界面"(见那里的注释)。
-        pageCombo.SelectedIndex = _startupPage + 1;   // 下拉索引 = 模式 + 1(-1→0,0→1,…)
-        pageCombo.SelectionChanged += (_, _) =>
-        {
-            _startupPage = pageCombo.SelectedIndex - 1;   // 还原:0→-1(上次退出),1→0(图片),…
-            SaveStartupPage(_startupPage);
-            AppLogger.Info($"启动页面已设为:{_startupPage switch { -1 => "上次退出界面", 0 => "图片放大", 1 => "图片抠图", 2 => "视频处理", 3 => "音频处理", _ => "图片抠图" }}");
-        };
-        content.Children.Add(pageCombo);
-        content.Children.Add(SmallHint("下次启动生效。"));
+    internal void RefreshAllProVisibility()
+    {
+        _videoView?.RefreshProVisibility();
+        _upView?.RefreshProVisibility();
+        _cutView?.RefreshProVisibility();
+        _audioView?.RefreshProVisibility();
+    }
 
-        // ================= 常用：处理完成后从列表移除（不删除源文件） =================
-        var autoRemove = new CheckBox
+    internal void SetHideAdsThisRun(bool hide)
+    {
+        if (hide)
         {
-            Content = "处理完成后从列表移除（不会删除源文件）",
-            IsChecked = AppSettings.AutoRemoveDone,
-        };
-        ToolTipService.SetToolTip(autoRemove,
-            "开启后:处理完成的项目等 3 秒自动从列表移除(不删除原文件或已输出的文件);关闭则保留在列表。");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(autoRemove,
-            "只从列表移除，不会删除源文件；不影响已输出的文件");
-        autoRemove.Checked += (_, _) => { AppSettings.AutoRemoveDone = true; AppSettings.Save(); AppLogger.Info("已开启「完成后从列表移除」(等 3 秒)"); };
-        autoRemove.Unchecked += (_, _) => { AppSettings.AutoRemoveDone = false; AppSettings.Save(); AppLogger.Info("已关闭「完成后从列表移除」"); };
-        content.Children.Add(autoRemove);
-
-        var hidePro = new CheckBox
-        {
-            Content = "隐藏专业版功能",
-            IsChecked = AppSettings.HideProFeatures,
-        };
-        ToolTipService.SetToolTip(hidePro, "隐藏各页的专业版专属模型和选项，保留当前免费设置。");
-        hidePro.Click += (_, _) =>
-        {
-            AppSettings.HideProFeatures = hidePro.IsChecked == true;
-            AppSettings.Save();
-            _videoView?.RefreshProVisibility();
-            _upView?.RefreshProVisibility();
-            _cutView?.RefreshProVisibility();
-            _audioView?.RefreshProVisibility();
-        };
-        content.Children.Add(hidePro);
-
-        content.Children.Add(Divider());
-
-        // ================= 常用：计算设备（显卡选择） =================
-        content.Children.Add(SectionTitle("计算设备"));
-        var gpuCombo = new ComboBox { HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Stretch };
-        var gpuNotice = new TextBlock
-        {
-            FontSize = 10,
-            Opacity = 0.7,
-            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-            Visibility = Microsoft.UI.Xaml.Visibility.Collapsed,
-        };
-        bool suppressGpuEvents = false;
-        void ReloadGpuChoices(bool checking)
-        {
-            suppressGpuEvents = true;
-            try
-            {
-                gpuCombo.Items.Clear();
-                gpuNotice.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
-                gpuNotice.Text = "";
-                if (checking)
-                {
-                    gpuCombo.Items.Add(new ComboBoxItem { Content = "检测中…" });
-                    gpuCombo.SelectedIndex = 0;
-                    gpuCombo.IsEnabled = false;
-                    return;
-                }
-                var state = CaptureDeviceRecheckState();
-                var (choices, recommendedId) = BuildGpuChoices();
-                if (choices.Count == 0)
-                {
-                    gpuCombo.Items.Add(new ComboBoxItem { Content = DeviceComboEmptyText(state) });
-                    gpuCombo.SelectedIndex = 0;
-                    gpuCombo.IsEnabled = false;
-                    return;
-                }
-                int currentId = AppSettings.GpuIndex;
-                foreach (var choice in choices)
-                {
-                    string label = choice.Label;
-                    if (choice.Id == recommendedId) label += "（推荐）";
-                    gpuCombo.Items.Add(new ComboBoxItem { Content = label, Tag = new GpuChoiceItem(choice.Id, choice.Name, choice.Label) });
-                }
-                int sel = choices.FindIndex(c => c.Id == currentId);
-                bool unmatched = sel < 0;
-                if (unmatched)
-                {
-                    // 【审查 B7】当前编号不在实际设备表里:明确提示未匹配并选推荐卡,同时把设置同步成同一张卡,
-                    // 避免"界面显示推荐卡、实际处理还按旧编号指向另一张卡"。
-                    sel = choices.FindIndex(c => c.Id == recommendedId);
-                    gpuNotice.Text = $"当前设置 GPU {currentId} 未匹配当前设备表，已改为推荐设备{(sel >= 0 ? "：" + choices[sel].Label : "")}";
-                    gpuNotice.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
-                }
-                if (sel < 0 && choices.Count > 0) sel = 0;
-                if (sel >= 0)
-                {
-                    gpuCombo.SelectedIndex = sel;
-                    if (unmatched)
-                    {
-                        var chosen = choices[sel];
-                        AppSettings.GpuIndex = chosen.Id;
-                        AppSettings.GpuName = chosen.Name ?? "";
-                        try { AppSettings.Save(); } catch { }
-                        AppLogger.Info($"计算设备设置未匹配当前设备表(旧编号 {currentId}),已同步为界面选择 GPU {chosen.Id}({chosen.Name ?? "未知名称"})");
-                    }
-                }
-                gpuCombo.IsEnabled = true;
-            }
-            finally { suppressGpuEvents = false; }
-        }
-        gpuCombo.SelectionChanged += (_, _) =>
-        {
-            if (suppressGpuEvents) return;
-            if (gpuCombo.SelectedItem is ComboBoxItem { Tag: GpuChoiceItem chosen })
-            {
-                AppSettings.GpuIndex = chosen.Id;
-                // 名称必须与真实 id 对应；查不到真实卡名时留空，不把显示用合成标签写进设置。
-                AppSettings.GpuName = chosen.Name ?? "";
-                AppSettings.Save();
-                AppLogger.Info($"计算设备已设为:{(string.IsNullOrWhiteSpace(chosen.Name) ? $"GPU {chosen.Id}" : chosen.Name)}");
-                RenderDeviceSummary();
-            }
-        };
-        content.Children.Add(gpuCombo);
-        content.Children.Add(gpuNotice);
-        content.Children.Add(SmallHint("图片放大、视频处理和音频处理优先用这张显卡；抠图与音频升采样固定用 CPU。"));
-
-        content.Children.Add(new Border
-        {
-            Background = SafeBrush("AppPanel2Brush"),
-            BorderBrush = SafeBrush("AppBorderBrush"),
-            BorderThickness = new Microsoft.UI.Xaml.Thickness(1),
-            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(6),
-            Padding = new Microsoft.UI.Xaml.Thickness(10, 8, 10, 8),
-            Child = deviceSummaryPanel,
-        });
-        content.Children.Add(SmallHint("排查问题可导出诊断包(zip)，重新检测只查显卡与组件，不探测视频硬编码。"));
-
-        var recheckBtn = new Button
-        {
-            Content = "重新检测显卡与组件",
-            FontSize = 11,
-            Padding = new Microsoft.UI.Xaml.Thickness(12, 4, 12, 4),
-            HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left,
-        };
-        ToolTipService.SetToolTip(recheckBtn,
-            "只重新检查显卡加速与功能组件；不会重新探测视频硬件编码（视频硬编状态在首次导出视频时自动检测）。");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(recheckBtn,
-            "只重新检查显卡与组件，不重新探测视频硬件编码");
-        void ApplyRecheckUiState()
-        {
-            var state = CaptureDeviceRecheckState();
-            bool running = state.Running;
-            try
-            {
-                recheckBtn.IsEnabled = !running;
-                recheckBtn.Content = running ? "检测中（显卡与组件）…" : "重新检测显卡与组件";
-                ReloadGpuChoices(running);
-                RenderDeviceSummary(running);
-                RefreshTechnicalDetails();
-            }
-            catch (Exception ex)
-            {
-                try { recheckBtn.IsEnabled = !running; } catch { }
-                AppLogger.Warn("重新检测界面刷新失败: " + ex.Message);
-            }
-        }
-        void OnHostRecheckStateChanged()
-        {
-            if (popupClosed) return;
-            try { ApplyRecheckUiState(); }
-            catch (Exception ex)
-            {
-                try { recheckBtn.IsEnabled = true; recheckBtn.Content = "重新检测显卡与组件"; } catch { }
-                AppLogger.Warn("重新检测界面回调失败: " + ex.Message);
-            }
-        }
-        Action hostRecheckListener = OnHostRecheckStateChanged;
-        recheckBtn.Click += (_, _) =>
-        {
-            if (popupClosed) return;
-            try
-            {
-                // 宿主启动/复用同一次复查；视图只按宿主状态渲染，完成/重算/保存不绑在弹窗上。
-                StartDeviceRecheckHostFlow();
-                ApplyRecheckUiState();
-            }
-            catch (Exception ex)
-            {
-                try
-                {
-                    recheckBtn.IsEnabled = true;
-                    recheckBtn.Content = "重新检测显卡与组件";
-                }
-                catch { }
-                AppLogger.Warn("重新检测显卡与组件启动失败: " + ex.Message);
-            }
-        };
-
-        var exportBtn = new Button { Content = "导出诊断包(zip)", FontSize = 12, Padding = new Microsoft.UI.Xaml.Thickness(12, 6, 12, 6) };
-        topExportBtn.Click += async (_, _) => await ExportDiagnosticPackageAsync(topExportBtn, exportBtn);
-        exportBtn.Click += async (_, _) => await ExportDiagnosticPackageAsync(topExportBtn, exportBtn);
-
-        var deviceActionRow = new StackPanel
-        {
-            Orientation = Microsoft.UI.Xaml.Controls.Orientation.Horizontal,
-            Spacing = 8,
-        };
-        deviceActionRow.Children.Add(recheckBtn);
-        deviceActionRow.Children.Add(exportBtn);
-        content.Children.Add(deviceActionRow);
-
-        // ================= 常用：视频编码（CPU 软编需用户主动开启） =================
-        var allowCpuEncodeCheck = new CheckBox
-        {
-            Content = "无硬件编码器时允许 CPU 软编导出（较慢）",
-            FontSize = 12,
-            IsChecked = AppSettings.AllowCpuVideoEncode,
-        };
-        ToolTipService.SetToolTip(allowCpuEncodeCheck,
-            "默认关闭(防误落 CPU 变慢)。若显卡无硬件编码器(如 GT 710 / GT 1030)或驱动不支持硬编，"
-            + "开启后将改用 CPU(libx264/libx265)导出视频，耗时明显更长。");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(allowCpuEncodeCheck,
-            "默认关闭;开启后没有硬件编码器的电脑可用 CPU 软编导出视频(较慢)");
-        allowCpuEncodeCheck.Checked += (_, _) =>
-        {
-            AppSettings.AllowCpuVideoEncode = true;
-            AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(true);
-            AppSettings.Save();
-            AppLogger.Info("已开启「无硬件编码器时允许 CPU 软编导出（较慢）」(无可用硬编时回退 libx264/libx265)");
-            RenderDeviceSummary();
-        };
-        allowCpuEncodeCheck.Unchecked += (_, _) =>
-        {
-            AppSettings.AllowCpuVideoEncode = false;
-            AlhPro.Core.CpuFallbackPolicy.SetCpuFallbackAllowed(false);
-            AppSettings.Save();
-            AppLogger.Info("已关闭「无硬件编码器时允许 CPU 软编导出（较慢）」(恢复视频不落 CPU 默认策略)");
-            RenderDeviceSummary();
-        };
-        content.Children.Add(allowCpuEncodeCheck);
-        content.Children.Add(SmallHint("默认关闭（防误落 CPU 变慢）。没有硬件编码器时，开启后会用 CPU 导出视频，耗时明显更长。"));
-
-        content.Children.Add(Divider());
-
-        // ================= 常用：临时文件位置（处理缓存） =================
-        content.Children.Add(SectionTitle("临时文件位置（处理缓存）"));
-        content.Children.Add(SmallHint("任务完成自动清理，启动也会清理残留（只清理本软件临时文件）。"));
-
-        var tmpRadios = new RadioButtons
-        {
-            Items =
-            {
-                new RadioButton { Content = "自动（推荐，选剩余空间最大的盘）" },
-                new RadioButton { Content = "指定位置" },
-            },
-        };
-        var tmpPathText = new TextBlock { FontSize = 10, Opacity = 0.55, TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap };
-        var tmpPickBtn = new Button { Content = "浏览...", FontSize = 12, Padding = new Microsoft.UI.Xaml.Thickness(12, 6, 12, 6) };
-        var tmpCleanBtn = new Button { Content = "立即清理残留", FontSize = 12, Padding = new Microsoft.UI.Xaml.Thickness(12, 6, 12, 6) };
-
-        void RefreshTmpUi()
-        {
-            bool custom = !string.IsNullOrWhiteSpace(AppSettings.TempDir);
-            tmpRadios.SelectedIndex = custom ? 1 : 0;
-            tmpPathText.Text = "当前使用:" + (custom ? AppSettings.TempDir : "自动 · " + EngineService.TempRoot);
-            // 【需求】「浏览...」只在选中「指定位置」时显示;自动时隐藏,避免误点
-            tmpPickBtn.Visibility = tmpRadios.SelectedIndex == 1 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-        }
-        RefreshTmpUi();
-        tmpRadios.SelectionChanged += (_, _) =>
-        {
-            // 选「自动」= 清掉自定义(选「指定位置」由「浏览...」填路径)
-            tmpPickBtn.Visibility = tmpRadios.SelectedIndex == 1 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-            if (tmpRadios.SelectedIndex == 0 && !string.IsNullOrWhiteSpace(AppSettings.TempDir))
-            {
-                AppSettings.TempDir = "";
-                AppSettings.Save();
-                RefreshTmpUi();
-                AppLogger.Info("临时文件目录已恢复自动(剩余空间最大的盘)");
-            }
-        };
-        // 【2026-10-17】自定义临时目录的准入:只允许**空目录**或**软件自己的目录**(里面有标记文件)。
-        // 为什么:挑了别的目录,它就成了本软件的临时根 —— 启动清理与「立即清理残留」会去扫它,而免费版与
-        // ALH Pro Max 认同一个临时根(见 AlhPro.Core.TempCleanup 里 2026-10-15 那次跨版本删活目录的事故),
-        // 把用户的普通文件夹当临时根,就可能删掉他的东西。判据本体在 Core 里(纯函数,可单测)。
-        static (AlhPro.Core.CustomTempRoot.Verdict Verdict, string Full, string Suggested) InspectTempDir(string dir)
-        {
-            string full = dir.TrimEnd('\\', '/');
-            try { full = System.IO.Path.GetFullPath(full).TrimEnd('\\', '/'); } catch { }
-            bool exists = System.IO.Directory.Exists(full);
-            string? root = null;
-            try { root = System.IO.Path.GetPathRoot(full)?.TrimEnd('\\', '/'); } catch { }
-            bool isDriveRoot = !string.IsNullOrEmpty(root) && string.Equals(full, root, StringComparison.OrdinalIgnoreCase);
-            bool hasMarker = false, isEmpty = false;
-            if (exists && !isDriveRoot)
-            {
-                try { hasMarker = System.IO.File.Exists(System.IO.Path.Combine(full, AlhPro.Core.CustomTempRoot.MarkerFileName)); } catch { }
-                if (!hasMarker)
-                {
-                    // 数不出来(权限/占用)⇒ 当"非空"看:宁可拒绝,也别把别人的目录当临时根
-                    try { isEmpty = !System.IO.Directory.EnumerateFileSystemEntries(full).Any(); } catch { isEmpty = false; }
-                }
-            }
-            return (AlhPro.Core.CustomTempRoot.Check(exists, isDriveRoot, isEmpty, hasMarker),
-                    full, System.IO.Path.Combine(full, AlhPro.Core.CustomTempRoot.SuggestedSubDirName));
-        }
-        // 认下这个目录当临时根:顺手写一个标记文件(下次再挑它、或另一个版本来扫,就知道这是本软件的目录)
-        static void AcceptTempDir(string dir)
-        {
-            try
-            {
-                System.IO.Directory.CreateDirectory(dir);
-                var marker = System.IO.Path.Combine(dir, AlhPro.Core.CustomTempRoot.MarkerFileName);
-                if (!System.IO.File.Exists(marker))
-                    System.IO.File.WriteAllText(marker, AlhPro.Core.CustomTempRoot.MarkerContent, new System.Text.UTF8Encoding(false));
-            }
-            catch (Exception ex) { AppLogger.Warn($"⚠ 临时目录标记文件没写成(不影响使用):{ex.Message}"); }
-            AppSettings.TempDir = dir;
-            AppSettings.Save();
-        }
-        // 不能当临时根时,把原因告诉用户 —— 不要默默保持原设置,不然他以为软件没反应
-        async Task RejectTempDirAsync(AlhPro.Core.CustomTempRoot.Verdict v)
-        {
-            var dlg = new ContentDialog
-            {
-                Title = "这个位置不能当临时目录",
-                Content = new TextBlock
-                {
-                    Text = AlhPro.Core.CustomTempRoot.Describe(v) + "\n\n临时文件位置没有改动。",
-                    TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-                },
-                CloseButtonText = "好的",
-                XamlRoot = this.XamlRoot,
-            };
-            await ALHPro.SafeDialog.ShowAsync(dlg, "临时目录选择");
-        }
-        tmpPickBtn.Click += async (_, _) =>
-        {
-            try
-            {
-                var picker = new Windows.Storage.Pickers.FolderPicker();
-                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
-                WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-                picker.FileTypeFilter.Add("*");
-                var folder = await picker.PickSingleFolderAsync();
-                if (folder == null) return;
-                var (verdict, full, suggested) = InspectTempDir(folder.Path);
-                if (verdict == AlhPro.Core.CustomTempRoot.Verdict.Ok)
-                {
-                    AcceptTempDir(full);
-                    RefreshTmpUi();
-                    AppLogger.Info($"临时文件目录已设为: {full}");
-                    return;
-                }
-                if (verdict == AlhPro.Core.CustomTempRoot.Verdict.NotEmpty)
-                {
-                    // 里头有别的文件 ⇒ 给一条出路:在它里面新建专用子目录(直接拒绝等于不让他用这块盘)
-                    var dlg = new ContentDialog
-                    {
-                        Title = "这个文件夹不是空的",
-                        Content = new TextBlock
-                        {
-                            Text = "临时文件会直接写在这里、清理残留时也会扫这里,所以只能选空文件夹。\n\n"
-                                 + "要在这里新建一个专用子文件夹来用吗?\n" + suggested,
-                            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-                        },
-                        PrimaryButtonText = "新建并改用这里",
-                        CloseButtonText = "取消",
-                        DefaultButton = ContentDialogButton.Primary,
-                        XamlRoot = this.XamlRoot,
-                    };
-                    var (shown, r) = await ALHPro.SafeDialog.TryShowAsync(dlg, "临时目录选择");
-                    if (!shown)
-                    {
-                        AppLogger.Warn($"⚠ 临时目录没换成:{full} 里已经有别的文件,而询问框没能弹出来(设置保持不变)");
-                        return;
-                    }
-                    if (r != ContentDialogResult.Primary)
-                    {
-                        AppLogger.Info($"临时目录没换(用户取消):{full} 里已经有别的文件");
-                        return;
-                    }
-                    try { System.IO.Directory.CreateDirectory(suggested); } catch { }
-                    var (v2, full2, _) = InspectTempDir(suggested);
-                    if (v2 == AlhPro.Core.CustomTempRoot.Verdict.Ok)
-                    {
-                        AcceptTempDir(full2);
-                        RefreshTmpUi();
-                        AppLogger.Info($"临时文件目录已设为: {full2}(在原文件夹里新建的专用子目录)");
-                    }
-                    else
-                    {
-                        AppLogger.Warn($"⚠ 临时目录没换成:{AlhPro.Core.CustomTempRoot.Describe(v2)}");
-                        await RejectTempDirAsync(v2);
-                    }
-                    return;
-                }
-                AppLogger.Warn($"⚠ 临时目录没换成:{AlhPro.Core.CustomTempRoot.Describe(verdict)}");
-                await RejectTempDirAsync(verdict);
-            }
-            catch (Exception ex) { AppLogger.Info("选择临时目录失败: " + ex.Message); }
-        };
-        (int dirs, int files, long bytes, bool skipped) RunCleanupOffUi()
-        {
-            var (dirs, files, bytes, skipped) = App.CleanupTempDirs();
-            return (dirs, files, bytes, skipped);
-        }
-        tmpCleanBtn.Click += async (_, _) =>
-        {
-            if (!tmpCleanBtn.IsEnabled) return;   // 防重入:清理进行中再点无效
-            tmpCleanBtn.IsEnabled = false;
-            tmpCleanBtn.Content = "正在清理…";
-            try
-            {
-                // 【审查 B9】临时目录枚举/删除可能耗时很久:放线程池执行,别在 UI 线程同步卡死;
-                // 未加 ConfigureAwait(false),await 后自动回到 UI 线程再弹结果框。
-                var (dirs, files, bytes, skipped) = await Task.Run(RunCleanupOffUi);
-                // 【2026-10-15】有目录因为"最近还在写"被留下时必须说清:不然用户只看到"清了 0 个、盘没变小"。
-                // 【2026-10-17】文件级同判据(imgup_*.raw / 预览帧)也一样,一起报出来。
-                string liveNote = (App.LastKeptLiveDirs > 0 || App.LastKeptLiveFiles > 0)
-                    ? $"\n另外 {App.LastKeptLiveDirs} 个临时目录、{App.LastKeptLiveFiles} 个临时文件最近还在写,这次没清 —— 它们可能是另一个窗口或 ALH Pro Max 正在跑的任务"
-                      + "(两个产品共用同一个临时根;静置 4 小时后会自动当残留清掉)。"
-                    : "";
-                AppLogger.Info(skipped
-                    ? "清理临时文件残留:已整轮跳过(有处理任务在跑,不删正在使用的临时文件/临时目录)"
-                    : $"已清理临时文件残留:目录 {dirs} 个、文件 {files} 个,释放 {bytes / 1048576.0:0.#} MB"
-                      + (App.LastKeptLiveDirs > 0 || App.LastKeptLiveFiles > 0
-                          ? $";保留 {App.LastKeptLiveDirs} 个最近还在写的临时目录 / {App.LastKeptLiveFiles} 个文件" : ""));
-                var dlg = new ContentDialog
-                {
-                    Title = skipped ? "已跳过清理" : "清理完成",
-                    Content = new TextBlock
-                    {
-                        Text = skipped
-                            ? "当前有任务正在处理,已跳过这次清理。\n临时帧/临时目录正在被任务使用,删掉会让这一单白跑(以前关窗时删正在用的目录,任务就会报一句「找不到路径」)。\n任务结束后再点一次「立即清理」即可。"
-                            : $"已清理:目录 {dirs} 个 · 文件 {files} 个,释放 {bytes / 1048576.0:0.#} MB\n当前临时位置:{(string.IsNullOrWhiteSpace(AppSettings.TempDir) ? "自动" : AppSettings.TempDir)}" + liveNote,
-                        TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-                    },
-                    CloseButtonText = "好的",
-                    XamlRoot = this.XamlRoot,
-                };
-                // 【2026-10-16】走串行闸门:这个结果框常常在「设置」弹窗还开着的时候弹出来。
-                await ALHPro.SafeDialog.ShowAsync(dlg, "清理结果");
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("立即清理残留失败: " + ex.Message);
-                try
-                {
-                    var failDlg = new ContentDialog
-                    {
-                        Title = "清理失败",
-                        Content = new TextBlock
-                        {
-                            Text = "清理临时文件残留时出错：" + BriefErrorText(ex) + "\n\n未删除的文件没有被强制处理，可稍后重试。",
-                            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-                        },
-                        CloseButtonText = "好的",
-                        XamlRoot = this.XamlRoot,
-                    };
-                    await ALHPro.SafeDialog.ShowAsync(failDlg, "清理失败");
-                }
-                catch { }
-            }
-            finally
-            {
-                try { tmpCleanBtn.IsEnabled = true; tmpCleanBtn.Content = "立即清理残留"; } catch { }
-            }
-        };
-
-        content.Children.Add(tmpRadios);
-        content.Children.Add(tmpPathText);
-        var tmpBtnRow = new StackPanel
-        {
-            Orientation = Microsoft.UI.Xaml.Controls.Orientation.Horizontal,
-            Spacing = 8,
-        };
-        tmpBtnRow.Children.Add(tmpPickBtn);
-        tmpBtnRow.Children.Add(tmpCleanBtn);
-        content.Children.Add(tmpBtnRow);
-
-        content.Children.Add(Divider());
-
-        // ================= 常用：广告与更新提示（仅影响显示） =================
-        var hideAdsThisRun = new CheckBox
-        {
-            Content = "本次运行不显示广告",
-            IsChecked = AdIsHiddenNow,   // 默认 false(不在隐藏期)= 不勾选 = 广告显示
-        };
-        ToolTipService.SetToolTip(hideAdsThisRun,
-            "只在本次运行生效，重启后自动恢复显示；不影响任何功能。");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(hideAdsThisRun,
-            "只在本次运行生效,重启后恢复;不影响任何功能");
-        hideAdsThisRun.Checked += (_, _) =>
-        {
-            _adHiddenUntil = DateTime.MaxValue;   // 本次运行不再显示(只写内存,重启自动恢复)
+            _adHiddenUntil = DateTime.MaxValue;
             StopAdActivity();
             AppLogger.Info("本次运行已隐藏广告(设置里勾选「本次运行不显示广告」)");
             RenderAds();
-        };
-        hideAdsThisRun.Unchecked += (_, _) =>
+        }
+        else
         {
-            _adHiddenUntil = DateTime.MinValue;   // 本次运行恢复显示
+            _adHiddenUntil = DateTime.MinValue;
             AppLogger.Info("本次运行恢复显示广告(取消勾选「本次运行不显示广告」)");
             StartAdActivity();
             RenderAds();
-        };
-        content.Children.Add(hideAdsThisRun);
-
-        var hideUpd = new CheckBox
-        {
-            Content = "不再提示更新",
-            IsChecked = AppSettings.HideUpdatePopup,
-        };
-        ToolTipService.SetToolTip(hideUpd,
-            "勾选后不再显示「发现新版本」提示条；手动检查更新仍可用，取消勾选可恢复提醒。");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(hideUpd,
-            "勾选后不再弹出更新横幅;随时可在设置里取消");
-        hideUpd.Checked += (_, _) =>
-        {
-            AppSettings.HideUpdatePopup = true;
-            AppSettings.PendingUpdateTag = "";
-            AppSettings.Save();
-            try { UpdateBar.Visibility = Visibility.Collapsed; } catch { }
-            AppLogger.Info("已开启「不再提示更新」(更新提示条立即隐藏且不再显示)");
-        };
-        hideUpd.Unchecked += (_, _) => { AppSettings.HideUpdatePopup = false; AppSettings.Save(); AppLogger.Info("已关闭「不再提示更新」(恢复更新提示条提醒)"); };
-        content.Children.Add(hideUpd);
-
-        content.Children.Add(Divider());
-
-        // ================= 高级选项（默认收起）：安全渲染 / 降温 / 日志保留 =================
-        var advancedPanel = new StackPanel { Spacing = 10, Visibility = Microsoft.UI.Xaml.Visibility.Collapsed };
-        var advancedToggle = new Button
-        {
-            Content = "▸ 高级选项（一般不用改）",
-            FontSize = 12,
-            Padding = new Microsoft.UI.Xaml.Thickness(10, 5, 10, 5),
-            HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left,
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(advancedToggle, "展开或收起高级选项");
-        advancedToggle.Click += (_, _) =>
-        {
-            bool open = advancedPanel.Visibility != Microsoft.UI.Xaml.Visibility.Visible;
-            advancedPanel.Visibility = open ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-            advancedToggle.Content = open ? "▾ 收起高级选项" : "▸ 高级选项（一般不用改）";
-        };
-        content.Children.Add(advancedToggle);
-        content.Children.Add(advancedPanel);
-
-        advancedPanel.Children.Add(SectionTitle("安全渲染"));
-        advancedPanel.Children.Add(SmallHint("默认「自动」会按本机配置保护显存、内存和系统流畅；需要时再手动设置上限或开启降温。"));
-
-        // 模式:先把选项填好，再按真实已保存值选中；打开设置时不改写用户偏好。
-        var modeRadios = new RadioButtons();
-        modeRadios.Items.Add(new RadioButton { Content = "自动" });
-        modeRadios.Items.Add(new RadioButton { Content = "手动设置上限" });
-        modeRadios.SelectedIndex = SafeRender.Mode == 1 ? 1 : 0;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(modeRadios, "安全渲染模式");
-        advancedPanel.Children.Add(modeRadios);
-
-        // 手动面板:选中「手动设置上限」时显示
-        var manualPanel = new StackPanel { Spacing = 6, Visibility = SafeRender.Mode == 1 ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed };
-
-        // 显存上限
-        manualPanel.Children.Add(new TextBlock
-        {
-            Text = "显存上限(AI 最多用多少显存，GB)",
-            FontSize = 11, Opacity = 0.8,
-            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-        });
-        var vramRow = new Grid { ColumnSpacing = 8 };
-        vramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        vramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        vramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var vramSlider = new Slider
-        {
-            Minimum = 1,
-            Maximum = Math.Min(24, Math.Max(2, (int)Math.Round(SafeRender.TotalVramGB))),
-            Value = SafeRender.VramCapGB > 0
-                ? Math.Clamp(SafeRender.VramCapGB, 1, Math.Min(24, (int)Math.Round(SafeRender.TotalVramGB)))
-                : Math.Min(8, (int)Math.Round(SafeRender.TotalVramGB)),
-            StepFrequency = 1,
-            TickFrequency = 1,
-            IsThumbToolTipEnabled = true,
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(vramSlider, "显存上限");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(vramSlider, "限制 AI 最多使用的显存;调低更稳但更慢,调高更快但大图更容易卡顿");
-        var vramVal = new TextBlock
-        {
-            MinWidth = 42,
-            HorizontalTextAlignment = Microsoft.UI.Xaml.TextAlignment.Center,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-            FontSize = 11,
-        };
-        var vramReset = new Button
-        {
-            Content = "重置", FontSize = 12,
-            Padding = new Microsoft.UI.Xaml.Thickness(10, 4, 10, 4),
-            MinWidth = 52, MinHeight = 28,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-        };
-        ToolTipService.SetToolTip(vramReset, "恢复为设备最优值");
-        Grid.SetColumn(vramSlider, 0);
-        Grid.SetColumn(vramVal, 1);
-        Grid.SetColumn(vramReset, 2);
-        vramRow.Children.Add(vramSlider);
-        vramRow.Children.Add(vramVal);
-        vramRow.Children.Add(vramReset);
-        manualPanel.Children.Add(vramRow);
-
-        // 内存上限
-        manualPanel.Children.Add(new TextBlock
-        {
-            Text = "内存上限(处理时最多用多少内存，GB)",
-            FontSize = 11, Opacity = 0.8,
-            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-        });
-        var ramRow = new Grid { ColumnSpacing = 8 };
-        ramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        ramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        ramRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var ramSlider = new Slider
-        {
-            Minimum = 2,
-            Maximum = Math.Min(64, Math.Max(4, (int)Math.Round(SafeRender.TotalRamGB))),
-            Value = SafeRender.RamCapGB > 0
-                ? Math.Clamp(SafeRender.RamCapGB, 2, Math.Min(64, (int)Math.Round(SafeRender.TotalRamGB)))
-                : Math.Min(16, (int)Math.Round(SafeRender.TotalRamGB)),
-            StepFrequency = 1,
-            TickFrequency = 1,
-            IsThumbToolTipEnabled = true,
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ramSlider, "内存上限");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(ramSlider, "限制处理时最多使用的内存;调低更稳,调高更适合大图/长视频");
-        var ramVal = new TextBlock
-        {
-            MinWidth = 42,
-            HorizontalTextAlignment = Microsoft.UI.Xaml.TextAlignment.Center,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-            FontSize = 11,
-        };
-        var ramReset = new Button
-        {
-            Content = "重置", FontSize = 12,
-            Padding = new Microsoft.UI.Xaml.Thickness(10, 4, 10, 4),
-            MinWidth = 52, MinHeight = 28,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-        };
-        ToolTipService.SetToolTip(ramReset, "恢复为设备最优值");
-        Grid.SetColumn(ramSlider, 0);
-        Grid.SetColumn(ramVal, 1);
-        Grid.SetColumn(ramReset, 2);
-        ramRow.Children.Add(ramSlider);
-        ramRow.Children.Add(ramVal);
-        ramRow.Children.Add(ramReset);
-        manualPanel.Children.Add(ramRow);
-
-        // 引擎线程量
-        manualPanel.Children.Add(new TextBlock
-        {
-            Text = "引擎线程量(单个任务用多少 CPU 线程)",
-            FontSize = 11, Opacity = 0.8,
-            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-        });
-        var cpuRadios = new RadioButtons();
-        cpuRadios.Items.Add(new RadioButton { Content = "低" });
-        cpuRadios.Items.Add(new RadioButton { Content = "中" });
-        cpuRadios.Items.Add(new RadioButton { Content = "高" });
-        cpuRadios.SelectedIndex = SafeRender.CpuLevel > 0 ? Math.Clamp(SafeRender.CpuLevel - 1, 0, 2) : 1;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cpuRadios, "引擎线程量");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cpuRadios, "单个任务用多少 CPU 线程:高=更快但更占 CPU,低=更省 CPU 但更慢");
-        manualPanel.Children.Add(cpuRadios);
-
-        // 总 CPU 上限(随手动模式显示；始终保留总占用保护)
-        var cpuCapRow = new Grid { ColumnSpacing = 8 };
-        cpuCapRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        cpuCapRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        cpuCapRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        cpuCapRow.Children.Add(new TextBlock
-        {
-            Text = "总 CPU 上限", FontSize = 11, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-        });
-        var cpuCapSlider = new Slider
-        {
-            Minimum = 50, Maximum = 95, StepFrequency = 1, Value = Math.Clamp(SafeRender.CpuCapPct, 50, 95), FontSize = 11,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-        };
-        ToolTipService.SetToolTip(cpuCapSlider, "处理任务的总 CPU 上限(50%~95%):给系统/前台留余量。自动模式固定 85%,切到手动模式才能拖动。");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cpuCapSlider, "总 CPU 上限");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cpuCapSlider, "总占用越低电脑越流畅,处理也越慢");
-        var cpuCapVal = new TextBlock
-        {
-            Text = $"{SafeRender.GetEffectiveCpuCapPct():0}%", MinWidth = 40, FontSize = 11,
-            HorizontalTextAlignment = Microsoft.UI.Xaml.TextAlignment.Center,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-        };
-        Grid.SetColumn(cpuCapSlider, 1);
-        Grid.SetColumn(cpuCapVal, 2);
-        cpuCapRow.Children.Add(cpuCapSlider);
-        cpuCapRow.Children.Add(cpuCapVal);
-        manualPanel.Children.Add(cpuCapRow);
-        advancedPanel.Children.Add(manualPanel);
-
-        // 系统流畅优先
-        var lowPriCheck = new CheckBox
-        {
-            Content = "系统流畅优先（建议开启）",
-            FontSize = 12,
-            IsChecked = SafeRender.LowPriorityEnabled,
-        };
-        ToolTipService.SetToolTip(lowPriCheck,
-            "处理时降低计算进程的优先级,并预留 1~2 个 CPU 核心给系统:满载时浏览器等前台软件也不卡,代价是处理速度略慢。");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(lowPriCheck,
-            "建议开启:电脑更流畅,处理稍慢");
-        lowPriCheck.Checked += (_, _) => { SafeRender.LowPriorityEnabled = true; SafeRender.Save(); };
-        lowPriCheck.Unchecked += (_, _) => { SafeRender.LowPriorityEnabled = false; SafeRender.Save(); };
-        advancedPanel.Children.Add(lowPriCheck);
-
-        // 降温休息开关 + 间隔/时长
-        var restCheck = new CheckBox
-        {
-            Content = "长时间处理时自动休息降温（可选）",
-            FontSize = 12,
-            IsChecked = SafeRender.RestEnabled,
-        };
-        ToolTipService.SetToolTip(restCheck,
-            "连续处理到设定时长后暂停一会儿让显卡降温,休息时窗口底部会出现「跳过休息」;不长时间连续处理可以不开");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(restCheck,
-            "长时间批量处理时开,能降低过热风险;代价是总耗时变长");
-        advancedPanel.Children.Add(restCheck);
-
-        var restRow = new Grid { ColumnSpacing = 8 };
-        restRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        restRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        restRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        restRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        restRow.Children.Add(new TextBlock { Text = "连续处理", FontSize = 12, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center });
-        var restIntervalCombo = new ComboBox { FontSize = 12 };
-        restIntervalCombo.Items.Add(new ComboBoxItem { Content = "30 分钟", Tag = 30.0 });
-        restIntervalCombo.Items.Add(new ComboBoxItem { Content = "1 小时", Tag = 60.0 });
-        restIntervalCombo.SelectedIndex = SafeRender.RestIntervalMin >= 45 ? 1 : 0;
-        restIntervalCombo.SelectionChanged += (_, _) =>
-        {
-            if (restIntervalCombo.SelectedItem is ComboBoxItem ci && ci.Tag is double m)
-            {
-                SafeRender.RestIntervalMin = m;
-                SafeRender.Save();
-            }
-        };
-        Grid.SetColumn(restIntervalCombo, 1);
-        restRow.Children.Add(restIntervalCombo);
-        var restDurLabel = new TextBlock { Text = "每次休息", FontSize = 12, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center };
-        Grid.SetColumn(restDurLabel, 2);
-        restRow.Children.Add(restDurLabel);
-        var restDurationCombo = new ComboBox { FontSize = 12 };
-        foreach (var m in new[] { 10, 15, 30 })
-            restDurationCombo.Items.Add(new ComboBoxItem { Content = $"{m} 分钟", Tag = m });
-        restDurationCombo.SelectedIndex = SafeRender.RestDurationMin switch { 10 => 0, 30 => 2, _ => 1 };
-        restDurationCombo.SelectionChanged += (_, _) =>
-        {
-            if (restDurationCombo.SelectedItem is ComboBoxItem ci && ci.Tag is int m)
-            {
-                SafeRender.RestDurationMin = m;
-                SafeRender.Save();
-            }
-        };
-        Grid.SetColumn(restDurationCombo, 3);
-        restRow.Children.Add(restDurationCombo);
-        advancedPanel.Children.Add(restRow);
-
-        // 温度墙开关
-        var tempCheck = new CheckBox
-        {
-            Content = "显卡过热时自动暂停降温（超过 85°C 暂停 10 分钟）",
-            FontSize = 12,
-            IsChecked = SafeRender.TempWallEnabled,
-        };
-        bool hasNvidia = GpuInfo.GetAdapterNames().Any(n => n.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase));
-        tempCheck.IsEnabled = hasNvidia;
-        tempCheck.Opacity = hasNvidia ? 1.0 : 0.5;
-        ToolTipService.SetToolTip(tempCheck, hasNvidia
-            ? "N 卡温度超过 85°C 自动暂停 10 分钟,降到 70°C 提前恢复继续"
-            : "未检测到 NVIDIA 显卡:本机读不到 GPU 温度,此功能不可用(AMD/Intel 显卡暂不支持温度读取)");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(tempCheck,
-            "N 卡长时间满载时开,可避免过热降频;休息会让总耗时变长");
-        advancedPanel.Children.Add(tempCheck);
-
-        void RefreshCpuCap()
-        {
-            bool manual = modeRadios.SelectedIndex == 1;
-            cpuCapSlider.IsEnabled = manual;
-            cpuCapSlider.Opacity = manual ? 1.0 : 0.5;
-            cpuCapVal.Text = $"{SafeRender.GetEffectiveCpuCapPct():0}%";
         }
-        void SyncSafeRenderUi()
-        {
-            bool manual = modeRadios.SelectedIndex == 1;
-            manualPanel.Visibility = manual ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-            vramVal.Text = $"{vramSlider.Value:0} GB";
-            ramVal.Text = $"{ramSlider.Value:0} GB";
-            bool restOn = restCheck.IsChecked == true;
-            restRow.Visibility = restOn ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-            restIntervalCombo.IsEnabled = restOn;
-            restDurationCombo.IsEnabled = restOn;
-            restIntervalCombo.Opacity = restOn ? 1.0 : 0.5;
-            restDurationCombo.Opacity = restOn ? 1.0 : 0.5;
-            RefreshCpuCap();
-        }
-        // 【审查 B1】滑杆拖动期间只在内存更新界面,停手 450ms 后再写盘;弹窗关闭时强制收尾保存。
-        Microsoft.UI.Dispatching.DispatcherQueueTimer? safeRenderSaveTimer = null;
-        bool safeRenderSavePending = false;
-        void SaveSafeRenderNow()
-        {
-            safeRenderSavePending = false;
-            try { safeRenderSaveTimer?.Stop(); } catch { }
-            SafeRender.Save();
-            AppLogger.Info($"安全渲染设置已保存:模式={(SafeRender.Mode == 0 ? "自动" : "自定义")}," +
-                $"显存上限 {SafeRender.EffectiveVramGB:0.#} GB,内存上限 {SafeRender.EffectiveRamGB:0.#} GB," +
-                $"CPU {SafeRender.EffectiveCpuLevel},休息={(SafeRender.RestEnabled ? $"{SafeRender.RestIntervalMin:0}分钟/{SafeRender.RestDurationMin}分钟" : "关")}," +
-                $"温度墙={(SafeRender.TempWallEnabled ? "开" : "关")},后台流畅优先={(SafeRender.LowPriorityEnabled ? "开" : "关")}");
-        }
-        void ScheduleSafeRenderSave()
-        {
-            safeRenderSavePending = true;
-            try
-            {
-                if (safeRenderSaveTimer is null)
-                {
-                    safeRenderSaveTimer = DispatcherQueue.CreateTimer();
-                    safeRenderSaveTimer.Interval = TimeSpan.FromMilliseconds(450);
-                    safeRenderSaveTimer.IsRepeating = false;
-                    safeRenderSaveTimer.Tick += (_, _) =>
-                    {
-                        if (!safeRenderSavePending) return;
-                        try { SaveSafeRenderNow(); }
-                        catch (Exception ex) { AppLogger.Warn("安全渲染设置延迟保存失败: " + ex.Message); }
-                    };
-                }
-                safeRenderSaveTimer.Stop();
-                safeRenderSaveTimer.Start();
-            }
-            catch
-            {
-                // 定时器创建失败(极少见)时退回立即保存,保证设置不丢。
-                try { SaveSafeRenderNow(); } catch { }
-            }
-        }
-        void FlushSafeRenderSave()
-        {
-            if (!safeRenderSavePending) return;
-            try { SaveSafeRenderNow(); }
-            catch (Exception ex) { AppLogger.Warn("安全渲染设置收尾保存失败: " + ex.Message); }
-        }
-        void ApplySafeRender(bool debounceSave = false)
-        {
-            SafeRender.Mode = modeRadios.SelectedIndex == 1 ? 1 : 0;
-            SafeRender.RestEnabled = restCheck.IsChecked == true;
-            SafeRender.TempWallEnabled = tempCheck.IsChecked == true;
-            if (SafeRender.Mode == 1)
-            {
-                SafeRender.VramCapGB = (int)Math.Round(vramSlider.Value);
-                SafeRender.RamCapGB = (int)Math.Round(ramSlider.Value);
-                SafeRender.CpuLevel = Math.Clamp(cpuRadios.SelectedIndex + 1, 1, 3);
-            }
-            else
-            {
-                SafeRender.CpuLevel = 0;   // 自动:按本机重新推荐
-            }
-            SyncSafeRenderUi();
-            if (debounceSave) ScheduleSafeRenderSave();
-            else SaveSafeRenderNow();
-        }
-        modeRadios.SelectionChanged += (_, _) => ApplySafeRender();
-        vramReset.Click += (_, _) => { vramSlider.Value = (int)Math.Round(SafeRender.TotalVramGB * 0.75); ApplySafeRender(); };
-        ramReset.Click += (_, _) => { ramSlider.Value = (int)Math.Round(SafeRender.TotalRamGB * 0.75); ApplySafeRender(); };
-        vramSlider.ValueChanged += (_, _) => { if (SafeRender.Mode == 1) ApplySafeRender(debounceSave: true); };
-        ramSlider.ValueChanged += (_, _) => { if (SafeRender.Mode == 1) ApplySafeRender(debounceSave: true); };
-        cpuRadios.SelectionChanged += (_, _) => { if (SafeRender.Mode == 1) ApplySafeRender(); };
-        cpuCapSlider.ValueChanged += (_, _) =>
-        {
-            SafeRender.CpuCapPct = Math.Clamp(cpuCapSlider.Value, 50, 95);
-            ScheduleSafeRenderSave();
-            cpuCapVal.Text = $"{SafeRender.GetEffectiveCpuCapPct():0}%";
-        };
-        restCheck.Checked += (_, _) => ApplySafeRender();
-        restCheck.Unchecked += (_, _) => ApplySafeRender();
-        tempCheck.Checked += (_, _) => ApplySafeRender();
-        tempCheck.Unchecked += (_, _) => ApplySafeRender();
-        SyncSafeRenderUi();   // 只同步界面显示；不在打开设置时写盘或改写用户偏好
-
-        advancedPanel.Children.Add(Divider());
-        advancedPanel.Children.Add(SectionTitle("日志保留"));
-        var timeClean = new CheckBox
-        {
-            Content = "按时间清理(只保留最近 N 天)",
-            FontSize = 12,
-            IsChecked = AppLogger.CleanByTime,
-        };
-        var daysCombo = new ComboBox { MinWidth = 90 };
-        daysCombo.Items.Add(new ComboBoxItem { Content = "7 天" });
-        daysCombo.Items.Add(new ComboBoxItem { Content = "14 天" });
-        daysCombo.Items.Add(new ComboBoxItem { Content = "30 天" });
-        daysCombo.SelectedIndex = AppLogger.KeepDays >= 30 ? 2 : (AppLogger.KeepDays >= 14 ? 1 : 0);
-        var timeRow = new StackPanel
-        {
-            Orientation = Microsoft.UI.Xaml.Controls.Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-        };
-        timeRow.Children.Add(timeClean);
-        timeRow.Children.Add(daysCombo);
-        advancedPanel.Children.Add(timeRow);
-
-        var sizeClean = new CheckBox
-        {
-            Content = "按大小清理(超过则只留最新)",
-            FontSize = 12,
-            IsChecked = AppLogger.CleanBySize,
-        };
-        var mbCombo = new ComboBox { MinWidth = 90 };
-        mbCombo.Items.Add(new ComboBoxItem { Content = "5 MB" });
-        mbCombo.Items.Add(new ComboBoxItem { Content = "10 MB" });
-        mbCombo.Items.Add(new ComboBoxItem { Content = "20 MB" });
-        mbCombo.SelectedIndex = AppLogger.MaxSizeMb >= 20 ? 2 : (AppLogger.MaxSizeMb >= 10 ? 1 : 0);
-        var sizeRow = new StackPanel
-        {
-            Orientation = Microsoft.UI.Xaml.Controls.Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-        };
-        sizeRow.Children.Add(sizeClean);
-        sizeRow.Children.Add(mbCombo);
-        advancedPanel.Children.Add(sizeRow);
-
-        void ApplyAndSaveLogRetention()
-        {
-            AppLogger.CleanByTime = timeClean.IsChecked == true;
-            AppLogger.CleanBySize = sizeClean.IsChecked == true;
-            AppLogger.KeepDays = daysCombo.SelectedIndex == 2 ? 30 : (daysCombo.SelectedIndex == 1 ? 14 : 7);
-            AppLogger.MaxSizeMb = mbCombo.SelectedIndex == 2 ? 20 : (mbCombo.SelectedIndex == 1 ? 10 : 5);
-            AppLogger.SaveConfig();
-        }
-        timeClean.Checked += (_, _) => ApplyAndSaveLogRetention();
-        timeClean.Unchecked += (_, _) => ApplyAndSaveLogRetention();
-        sizeClean.Checked += (_, _) => ApplyAndSaveLogRetention();
-        sizeClean.Unchecked += (_, _) => ApplyAndSaveLogRetention();
-        daysCombo.SelectionChanged += (_, _) => ApplyAndSaveLogRetention();
-        mbCombo.SelectionChanged += (_, _) => ApplyAndSaveLogRetention();
-
-        var cleanNow = new Button
-        {
-            Content = "立即清理日志",
-            FontSize = 12,
-            HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Right,
-            Padding = new Microsoft.UI.Xaml.Thickness(12, 6, 12, 6),
-        };
-        cleanNow.Click += (_, _) =>
-        {
-            ApplyAndSaveLogRetention();
-            AppLogger.Cleanup();
-            AppLogger.Info("手动清理日志");
-        };
-        advancedPanel.Children.Add(cleanNow);
-        advancedPanel.Children.Add(SmallHint("满足任一条清理条件即会清理旧日志；下次启动时自动清理。"));
-
-        // ================= 排查：技术详情（默认收起，可复制） =================
-        var techPanel = new StackPanel { Spacing = 8, Visibility = Microsoft.UI.Xaml.Visibility.Collapsed };
-        var techToggle = new Button
-        {
-            Content = "▸ 查看技术详情（供排查问题）",
-            FontSize = 12,
-            Padding = new Microsoft.UI.Xaml.Thickness(10, 5, 10, 5),
-            HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left,
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(techToggle, "展开或收起技术详情");
-        techToggle.Click += (_, _) =>
-        {
-            bool open = techPanel.Visibility != Microsoft.UI.Xaml.Visibility.Visible;
-            techPanel.Visibility = open ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-            techToggle.Content = open ? "▾ 收起技术详情" : "▸ 查看技术详情（供排查问题）";
-        };
-        content.Children.Add(techToggle);
-        content.Children.Add(techPanel);
-
-        techPanel.Children.Add(new TextBlock
-        {
-            Text = "以下为完整技术记录（可选中复制）；导出诊断包也会一并带上。",
-            FontSize = 10, Opacity = 0.55,
-            TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-        });
-        techPanel.Children.Add(new Border
-        {
-            Background = SafeBrush("AppPanel2Brush"),
-            BorderBrush = SafeBrush("AppBorderBrush"),
-            BorderThickness = new Microsoft.UI.Xaml.Thickness(1),
-            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(6),
-            Padding = new Microsoft.UI.Xaml.Thickness(10, 8, 10, 8),
-            Child = reportText,
-        });
-
-        var diagBtnRow = new StackPanel
-        {
-            Orientation = Microsoft.UI.Xaml.Controls.Orientation.Horizontal,
-            Spacing = 8,
-        };
-        var openBtn = new Button { Content = "打开日志文件", FontSize = 12, Padding = new Microsoft.UI.Xaml.Thickness(12, 6, 12, 6) };
-        openBtn.Click += (_, _) =>
-        {
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppLogger.LogFile)
-                { UseShellExecute = true });
-            }
-            catch { }
-        };
-        var openDirBtn = new Button { Content = "打开所在文件夹", FontSize = 12, Padding = new Microsoft.UI.Xaml.Thickness(12, 6, 12, 6) };
-        openDirBtn.Click += (_, _) => AppLogger.OpenInExplorer();
-        diagBtnRow.Children.Add(openBtn);
-        diagBtnRow.Children.Add(openDirBtn);
-
-        // 「打开引擎目录」:自检报告缺失项时,一键到 engines/ 目录查看/补充引擎与模型(自检可执行化)
-        var openEngBtn = new Button
-        {
-            Content = "打开引擎目录",
-            FontSize = 11,
-            Padding = new Microsoft.UI.Xaml.Thickness(12, 4, 12, 4),
-            HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left,
-            Margin = new Microsoft.UI.Xaml.Thickness(0, 4, 0, 0),
-        };
-        openEngBtn.Click += (_, _) =>
-        {
-            try
-            {
-                var dir = System.IO.Path.Combine(System.AppContext.BaseDirectory, "engines");
-                if (System.IO.Directory.Exists(dir))
-                    System.Diagnostics.Process.Start("explorer.exe", "\"" + dir + "\"");
-                else
-                    AppLogger.Warn("未找到引擎目录: " + dir);
-            }
-            catch { }
-        };
-        diagBtnRow.Children.Add(openEngBtn);
-        techPanel.Children.Add(diagBtnRow);
-
-        // 修复拖放按钮:本进程如果确实是高完整性(被 UAC 提权了),Windows 的 UIPI 会拦掉从资源管理器
-        // 拖进来的文件 —— 这一步只能把本进程的令牌降到中完整性再重开,改不了别处(安装包已是 lowest)。
-        // 只在提权时出现,普通用户看不到。
-        if (DeElevate.IsElevated())
-        {
-            var fixDropBtn = new Button
-            {
-                Content = "修复拖放(以普通权限重启)",
-                FontSize = 11,
-                Padding = new Microsoft.UI.Xaml.Thickness(12, 4, 12, 4),
-                HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left,
-                Margin = new Microsoft.UI.Xaml.Thickness(0, 6, 0, 0),
-            };
-            fixDropBtn.Click += (_, _) =>
-            {
-                fixDropBtn.IsEnabled = false;
-                fixDropBtn.Content = "正在重启…";
-                if (DeElevate.TryRelaunchAsMediumIntegrity())
-                {
-                    Application.Current.Exit();
-                    return;
-                }
-                fixDropBtn.IsEnabled = true;
-                fixDropBtn.Content = "修复拖放(以普通权限重启)";
-                reportText.Text = "这台电脑没能自动降到普通权限。拖放请改用页面上的「添加视频 / 添加图片」按钮,"
-                    + "或在资源管理器里复制文件后到软件里按 Ctrl+V —— 处理功能不受影响。\n\n"
-                    + ComposeDeviceCheckTechnicalText();
-            };
-            techPanel.Children.Add(fixDropBtn);
-        }
-
-        var sizeMb = AppLogger.CurrentSize / 1024.0 / 1024.0;
-        techPanel.Children.Add(new TextBlock
-        {
-            Text = $"位置:{AppLogger.LogFile}\n当前大小:{sizeMb:0.0} MB",
-            FontSize = 10, Opacity = 0.5, TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap,
-        });
-
-        // 初始刷新：只读当前状态（含接上宿主的在途复查），不做耗时探测、不写盘。
-        // 监听在弹窗显示前注册；中途构建异常不会留下已注册却无弹窗可注销的监听。
-        RegisterSettingsRecheckListener(hostRecheckListener);
-        ApplyRecheckUiState();
-
-        ShowCardPopup(content, "设置", 560, onClosed: () =>
-        {
-            popupClosed = true;
-            FlushSafeRenderSave();   // 【审查 B1】关闭弹窗时把滑杆防抖队列里的最新设置落盘
-            UnregisterSettingsRecheckListener(hostRecheckListener);
-        });
     }
 
     /// <summary>左下角「赞助作者」→ 赞助卡片弹窗(赞助码图片 + 赞助平台链接)。</summary>
@@ -5803,7 +4723,12 @@ public sealed partial class MainPage : Page
     /// <summary>居中圆角卡片弹窗(遮罩 + 标题 + 关闭按钮 + 可滚动内容)。</summary>
     private void ShowCardPopup(StackPanel content, string title, double width, Action? onClosed = null)
     {
-        var popup = new Microsoft.UI.Xaml.Controls.Primitives.Popup { XamlRoot = this.XamlRoot };
+        var popup = new Microsoft.UI.Xaml.Controls.Primitives.Popup
+        {
+            XamlRoot = this.XamlRoot,
+            HorizontalOffset = 0,
+            VerticalOffset = 0,
+        };
         var overlay = new Grid
         {
             Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(176, 5, 6, 8)),
@@ -5813,8 +4738,10 @@ public sealed partial class MainPage : Page
         ScrollViewer? scroll = null;
         Action ResizeOverlay = () =>
         {
-            var w = this.ActualWidth > 0 ? this.ActualWidth : this.XamlRoot.Size.Width;
-            var h = this.ActualHeight > 0 ? this.ActualHeight : this.XamlRoot.Size.Height;
+            var rootW = this.XamlRoot?.Size.Width ?? 0;
+            var rootH = this.XamlRoot?.Size.Height ?? 0;
+            var w = Math.Max(this.ActualWidth, rootW);
+            var h = Math.Max(this.ActualHeight, rootH);
             overlay.Width = w;
             overlay.Height = h;
             if (card != null)

@@ -2,7 +2,7 @@
 
 图片、视频、音频的本地增强工具。所有处理在本机完成,不上传文件、不收集数据,断网可用。
 
-当前版本 **v1.5.0**。官网:https://alhpro.cn
+当前版本 **v1.5.1**。官网:https://alhpro.cn
 
 - 下载:https://alhpro.cn/download.html
 - 更新日志:https://alhpro.cn/changelog.html
@@ -63,9 +63,9 @@
 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
-| [ALHPro_v1.5.0_Setup.exe](https://github.com/AlLHHH/ALH-Pro/releases/download/v1.5.0/ALHPro_v1.5.0_Setup.exe) | 约 1.8 GiB | 免费完整版，已内置全部免费引擎与模型 |
+| [ALHPro_v1.5.1_Setup.exe](https://github.com/AlLHHH/ALH-Pro/releases/download/v1.5.1/ALHPro_v1.5.1_Setup.exe) | 约 1.8 GiB | 免费完整版，已内置全部免费引擎与模型 |
 
-安装前请退出 ALH Pro，包括托盘中的程序。文件大小和 SHA-256 见 [v1.5.0 发布页](https://github.com/AlLHHH/ALH-Pro/releases/tag/v1.5.0)。
+安装前请退出 ALH Pro，包括托盘中的程序。文件大小和 SHA-256 见 [v1.5.1 发布页](https://github.com/AlLHHH/ALH-Pro/releases/tag/v1.5.1)。
 
 从 v1.5.0 起不再拆分“标准版 + models_v1.1.zip 模型包 + 网盘完整版”：单个完整版安装包即含全部免费模型，可直接在 GitHub Releases 下载（小于 GitHub 单附件 2 GiB 上限）。
 
@@ -80,7 +80,7 @@ GitHub 直连慢的时候，在链接前加镜像前缀：
 
 安装包签名情况：当前安装包与主程序未做代码签名，首次运行时 Windows SmartScreen 会提示「更多信息 → 仍要运行」。完整版体积较大，首次打开时安全软件会完整扫描一遍，双击后短暂没有反应属于正常，扫描结束后再打开就快了。
 
-升级只需下载新安装包覆盖安装，引擎、模型和设置都会保留。安装前请先完全退出正在运行的 ALH Pro，否则覆盖安装会跳过被占用的文件。若抠图模型文件缺失或被安全软件误删，重新运行 `ALHPro_v1.5.0_Setup.exe` 覆盖安装即可修复。
+升级只需下载新安装包覆盖安装，引擎、模型和设置都会保留。安装前请先完全退出正在运行的 ALH Pro，否则覆盖安装会跳过被占用的文件。若抠图模型文件缺失或被安全软件误删，重新运行 `ALHPro_v1.5.1_Setup.exe` 覆盖安装即可修复。
 
 ## 系统要求
 

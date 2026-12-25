@@ -1,0 +1,573 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<UserControl
+    x:Class="ALHPro.Views.SettingsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d"
+    Background="{StaticResource AppBgBrush}">
+
+    <UserControl.Resources>
+        <Style x:Key="SettingsTabButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="{StaticResource AppSubTextBrush}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Padding" Value="16,7"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="MinHeight" Value="34"/>
+        </Style>
+
+        <Style x:Key="SettingsCardStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource AppPanelBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource AppBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+        </Style>
+
+        <Style x:Key="SettingsGroupLabelStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{StaticResource AppSubTextBrush}"/>
+            <Setter Property="Margin" Value="2,0,0,8"/>
+        </Style>
+
+        <Style x:Key="SettingsRowTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="{StaticResource AppTextBrush}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="SettingsRowDescStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Foreground" Value="#9AA3B2"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+
+        <Style x:Key="SettingsDividerStyle" TargetType="Border">
+            <Setter Property="Height" Value="1"/>
+            <Setter Property="Background" Value="{StaticResource AppDividerBrush}"/>
+            <Setter Property="Margin" Value="18,0"/>
+        </Style>
+
+        <Style x:Key="SettingsToggleStyle" TargetType="ToggleSwitch">
+            <Setter Property="OnContent" Value=""/>
+            <Setter Property="OffContent" Value=""/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0"/>
+        </Style>
+
+        <Style x:Key="SettingsActionBtnStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 页眉与 3 分区胶囊导航 -->
+        <Border Grid.Row="0" Background="{StaticResource AppBgBrush}"
+                BorderBrush="{StaticResource AppDividerBrush}" BorderThickness="0,0,0,1">
+            <StackPanel MaxWidth="820" HorizontalAlignment="Stretch" Padding="28,22,28,14" Spacing="16">
+                <TextBlock Text="设置" FontSize="20" FontWeight="SemiBold"
+                           Foreground="{StaticResource AppTextBrush}"/>
+
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="TabGeneralBtn" Content="常规" Tag="general"
+                            Style="{StaticResource SettingsTabButtonStyle}" Click="TabBtn_Click"
+                            AutomationProperties.Name="常规设置"/>
+                    <Button x:Name="TabPerfBtn" Content="设备与性能" Tag="perf"
+                            Style="{StaticResource SettingsTabButtonStyle}" Click="TabBtn_Click"
+                            AutomationProperties.Name="设备与性能设置"/>
+                    <Button x:Name="TabCacheBtn" Content="缓存与排查" Tag="cache"
+                            Style="{StaticResource SettingsTabButtonStyle}" Click="TabBtn_Click"
+                            AutomationProperties.Name="缓存与排查设置"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 主体滚动区 -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel MaxWidth="820" HorizontalAlignment="Stretch" Padding="28,20,28,32" Spacing="20">
+
+                <!-- ==================== Tab 1: 常规 ==================== -->
+                <StackPanel x:Name="GeneralTabPanel" Spacing="0">
+                    <TextBlock Text="启动与界面行为" Style="{StaticResource SettingsGroupLabelStyle}"/>
+                    <Border Style="{StaticResource SettingsCardStyle}">
+                        <StackPanel>
+                            <!-- 默认打开界面 -->
+                            <Grid Padding="18,13" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="默认打开界面" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                    <TextBlock Text="下次启动时生效" Style="{StaticResource SettingsRowDescStyle}"/>
+                                </StackPanel>
+                                <ComboBox x:Name="StartupPageCombo" Grid.Column="1" MinWidth="188"
+                                          VerticalAlignment="Center" SelectionChanged="StartupPageCombo_SelectionChanged"
+                                          AutomationProperties.Name="默认打开应用时界面">
+                                    <ComboBoxItem Content="上次退出界面(默认)"/>
+                                    <ComboBoxItem Content="图片放大"/>
+                                    <ComboBoxItem Content="图片抠图"/>
+                                    <ComboBoxItem Content="视频处理"/>
+                                    <ComboBoxItem Content="音频处理"/>
+                                </ComboBox>
+                            </Grid>
+
+                            <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                            <!-- 处理完成后从列表移除 -->
+                            <Grid Padding="18,13" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="处理完成后从列表移除" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                    <TextBlock Text="只从队列移除，不会删除源文件或成片" Style="{StaticResource SettingsRowDescStyle}"/>
+                                </StackPanel>
+                                <ToggleSwitch x:Name="AutoRemoveToggle" Grid.Column="1"
+                                              Style="{StaticResource SettingsToggleStyle}"
+                                              Toggled="AutoRemoveToggle_Toggled"
+                                              AutomationProperties.Name="处理完成后从列表移除（不会删除源文件）"/>
+                            </Grid>
+
+                            <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                            <!-- 隐藏专业版功能 -->
+                            <Grid Padding="18,13" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="隐藏专业版功能" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                    <TextBlock Text="隐藏各页专业版模型与入口，保留免费设置" Style="{StaticResource SettingsRowDescStyle}"/>
+                                </StackPanel>
+                                <ToggleSwitch x:Name="HideProToggle" Grid.Column="1"
+                                              Style="{StaticResource SettingsToggleStyle}"
+                                              Toggled="HideProToggle_Toggled"
+                                              AutomationProperties.Name="隐藏专业版功能"/>
+                            </Grid>
+
+                            <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                            <!-- 不再提示更新 -->
+                            <Grid Padding="18,13" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="不再提示更新" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                    <TextBlock Text="关闭新版本提示横幅，随时可在此恢复" Style="{StaticResource SettingsRowDescStyle}"/>
+                                </StackPanel>
+                                <ToggleSwitch x:Name="HideUpdateToggle" Grid.Column="1"
+                                              Style="{StaticResource SettingsToggleStyle}"
+                                              Toggled="HideUpdateToggle_Toggled"
+                                              AutomationProperties.Name="不再提示更新"/>
+                            </Grid>
+
+                            <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                            <!-- 本次运行不显示广告 -->
+                            <Grid Padding="18,13" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="本次运行不显示广告" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                    <TextBlock Text="仅本次有效，重启后恢复" Style="{StaticResource SettingsRowDescStyle}"/>
+                                </StackPanel>
+                                <ToggleSwitch x:Name="HideAdsToggle" Grid.Column="1"
+                                              Style="{StaticResource SettingsToggleStyle}"
+                                              Toggled="HideAdsToggle_Toggled"
+                                              AutomationProperties.Name="本次运行不显示广告"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- ==================== Tab 2: 设备与性能 ==================== -->
+                <StackPanel x:Name="PerfTabPanel" Spacing="20" Visibility="Collapsed">
+                    <!-- 卡片：计算设备与视频编码 -->
+                    <StackPanel>
+                        <TextBlock Text="计算设备与视频编码" Style="{StaticResource SettingsGroupLabelStyle}"/>
+                        <Border Style="{StaticResource SettingsCardStyle}">
+                            <StackPanel>
+                                <!-- 计算设备选择 -->
+                                <Grid Padding="18,14" ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="计算设备" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                        <TextBlock x:Name="GpuDescText" Text="图片、视频、音频优先使用该显卡"
+                                                   Style="{StaticResource SettingsRowDescStyle}"/>
+                                        <TextBlock x:Name="GpuNoticeText" FontSize="11.5"
+                                                   Foreground="{StaticResource AppWarnBrush}"
+                                                   TextWrapping="Wrap" Visibility="Collapsed"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <ComboBox x:Name="GpuCombo" MinWidth="240" MaxWidth="340"
+                                                  SelectionChanged="GpuCombo_SelectionChanged"
+                                                  AutomationProperties.Name="计算设备"/>
+                                        <Button x:Name="RecheckBtn" Content="重新检测"
+                                                Style="{StaticResource SettingsActionBtnStyle}"
+                                                Click="RecheckBtn_Click"
+                                                ToolTipService.ToolTip="只重新检查显卡加速与功能组件，不探测视频硬件编码"
+                                                AutomationProperties.HelpText="只重新检查显卡与组件，不重新探测视频硬件编码"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- 内嵌精炼设备自检状态条 -->
+                                <Border Margin="18,0,18,14" Background="#12151C"
+                                        BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
+                                        CornerRadius="6" Padding="12,10">
+                                    <StackPanel x:Name="DeviceSummaryPanel" Spacing="2"/>
+                                </Border>
+
+                                <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                                <!-- 允许 CPU 软编 -->
+                                <Grid Padding="18,13" ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="无硬件编码器时允许 CPU 软编导出（较慢）" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                        <TextBlock Text="仅建议无硬编老显卡开启，默认关闭防误变慢" Style="{StaticResource SettingsRowDescStyle}"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AllowCpuEncodeToggle" Grid.Column="1"
+                                                  Style="{StaticResource SettingsToggleStyle}"
+                                                  Toggled="AllowCpuEncodeToggle_Toggled"
+                                                  AutomationProperties.Name="无硬件编码器时允许 CPU 软编导出（较慢）"
+                                                  AutomationProperties.HelpText="默认关闭;开启后没有硬件编码器的电脑可用 CPU 软编导出视频(较慢)"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 卡片：安全渲染与降温保护 -->
+                    <StackPanel>
+                        <TextBlock Text="安全渲染与降温保护" Style="{StaticResource SettingsGroupLabelStyle}"/>
+                        <Border Style="{StaticResource SettingsCardStyle}">
+                            <StackPanel>
+                                <!-- 硬件保护模式 -->
+                                <Grid Padding="18,13" ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="硬件保护模式" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                        <TextBlock Text="自动模式按本机硬件平衡速度与流畅度" Style="{StaticResource SettingsRowDescStyle}"/>
+                                    </StackPanel>
+                                    <ComboBox x:Name="SafeModeCombo" Grid.Column="1" MinWidth="160"
+                                              SelectionChanged="SafeModeCombo_SelectionChanged"
+                                              AutomationProperties.Name="安全渲染模式">
+                                        <ComboBoxItem Content="自动（推荐）"/>
+                                        <ComboBoxItem Content="手动设置上限"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                <!-- 手动上限子面板 -->
+                                <Border x:Name="ManualLimitPanel" Margin="18,0,18,14"
+                                        Background="#12151C" BorderBrush="{StaticResource AppBorderBrush}"
+                                        BorderThickness="1" CornerRadius="6" Padding="14,12" Visibility="Collapsed">
+                                    <StackPanel Spacing="12">
+                                        <!-- 显存上限 -->
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="52"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="显存上限" FontSize="12" Foreground="{StaticResource AppTextBrush}"
+                                                       VerticalAlignment="Center"/>
+                                            <Slider x:Name="VramSlider" Grid.Column="1" Minimum="1" Maximum="24" Value="8"
+                                                    StepFrequency="1" TickFrequency="1" IsThumbToolTipEnabled="True"
+                                                    ValueChanged="VramSlider_ValueChanged"
+                                                    AutomationProperties.Name="显存上限"/>
+                                            <TextBlock x:Name="VramValText" Grid.Column="2" FontSize="12"
+                                                       HorizontalTextAlignment="Right" VerticalAlignment="Center"
+                                                       Foreground="{StaticResource AppSubTextBrush}"/>
+                                            <Button x:Name="VramResetBtn" Grid.Column="3" Content="重置"
+                                                    Style="{StaticResource CompactResetButtonStyle}"
+                                                    Click="VramResetBtn_Click"
+                                                    ToolTipService.ToolTip="恢复为设备最优值"/>
+                                        </Grid>
+
+                                        <!-- 内存上限 -->
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="52"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="内存上限" FontSize="12" Foreground="{StaticResource AppTextBrush}"
+                                                       VerticalAlignment="Center"/>
+                                            <Slider x:Name="RamSlider" Grid.Column="1" Minimum="2" Maximum="64" Value="16"
+                                                    StepFrequency="1" TickFrequency="1" IsThumbToolTipEnabled="True"
+                                                    ValueChanged="RamSlider_ValueChanged"
+                                                    AutomationProperties.Name="内存上限"/>
+                                            <TextBlock x:Name="RamValText" Grid.Column="2" FontSize="12"
+                                                       HorizontalTextAlignment="Right" VerticalAlignment="Center"
+                                                       Foreground="{StaticResource AppSubTextBrush}"/>
+                                            <Button x:Name="RamResetBtn" Grid.Column="3" Content="重置"
+                                                    Style="{StaticResource CompactResetButtonStyle}"
+                                                    Click="RamResetBtn_Click"
+                                                    ToolTipService.ToolTip="恢复为设备最优值"/>
+                                        </Grid>
+
+                                        <!-- 总 CPU 上限 -->
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="52"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="总 CPU 上限" FontSize="12" Foreground="{StaticResource AppTextBrush}"
+                                                       VerticalAlignment="Center"/>
+                                            <Slider x:Name="CpuCapSlider" Grid.Column="1" Minimum="50" Maximum="95" Value="85"
+                                                    StepFrequency="1" IsThumbToolTipEnabled="True"
+                                                    ValueChanged="CpuCapSlider_ValueChanged"
+                                                    AutomationProperties.Name="总 CPU 上限"/>
+                                            <TextBlock x:Name="CpuCapValText" Grid.Column="2" FontSize="12"
+                                                       HorizontalTextAlignment="Right" VerticalAlignment="Center"
+                                                       Foreground="{StaticResource AppSubTextBrush}"/>
+                                            <Border Grid.Column="3" Width="52"/>
+                                        </Grid>
+
+                                        <!-- 引擎线程量 -->
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="引擎线程量" FontSize="12" Foreground="{StaticResource AppTextBrush}"
+                                                       VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CpuLevelCombo" Grid.Column="1" MinWidth="120"
+                                                      SelectionChanged="CpuLevelCombo_SelectionChanged"
+                                                      AutomationProperties.Name="引擎线程量">
+                                                <ComboBoxItem Content="低"/>
+                                                <ComboBoxItem Content="中"/>
+                                                <ComboBoxItem Content="高"/>
+                                            </ComboBox>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                                <!-- 系统流畅优先 -->
+                                <Grid Padding="18,13" ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="系统流畅优先" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                        <TextBlock Text="降低处理进程优先级，保留系统前台流畅" Style="{StaticResource SettingsRowDescStyle}"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="LowPriToggle" Grid.Column="1"
+                                                  Style="{StaticResource SettingsToggleStyle}"
+                                                  Toggled="LowPriToggle_Toggled"
+                                                  AutomationProperties.Name="系统流畅优先"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                                <!-- 长时间处理自动休息降温 -->
+                                <StackPanel>
+                                    <Grid Padding="18,13" ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <TextBlock Text="长时间处理自动休息降温" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                            <TextBlock Text="连续满载到设定时长后暂停降温" Style="{StaticResource SettingsRowDescStyle}"/>
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="RestToggle" Grid.Column="1"
+                                                      Style="{StaticResource SettingsToggleStyle}"
+                                                      Toggled="RestToggle_Toggled"
+                                                      AutomationProperties.Name="长时间处理时自动休息降温"/>
+                                    </Grid>
+                                    <StackPanel x:Name="RestDetailRow" Orientation="Horizontal" Spacing="10"
+                                                Margin="18,0,18,14" Visibility="Collapsed">
+                                        <TextBlock Text="连续处理" FontSize="12" Foreground="{StaticResource AppSubTextBrush}"
+                                                   VerticalAlignment="Center"/>
+                                        <ComboBox x:Name="RestIntervalCombo" MinWidth="112"
+                                                  SelectionChanged="RestIntervalCombo_SelectionChanged"
+                                                  AutomationProperties.Name="连续处理时长">
+                                            <ComboBoxItem Content="30 分钟" Tag="30"/>
+                                            <ComboBoxItem Content="1 小时" Tag="60"/>
+                                        </ComboBox>
+                                        <TextBlock Text="每次休息" FontSize="12" Foreground="{StaticResource AppSubTextBrush}"
+                                                   VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                        <ComboBox x:Name="RestDurationCombo" MinWidth="112"
+                                                  SelectionChanged="RestDurationCombo_SelectionChanged"
+                                                  AutomationProperties.Name="每次休息时长">
+                                            <ComboBoxItem Content="10 分钟" Tag="10"/>
+                                            <ComboBoxItem Content="15 分钟" Tag="15"/>
+                                            <ComboBoxItem Content="30 分钟" Tag="30"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                                <!-- 显卡过热自动暂停 -->
+                                <Grid Padding="18,13" ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="显卡过热自动暂停（85°C）" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                        <TextBlock x:Name="TempWallDescText" Text="N 卡有效，降温至 70°C 自动恢复"
+                                                   Style="{StaticResource SettingsRowDescStyle}"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="TempWallToggle" Grid.Column="1"
+                                                  Style="{StaticResource SettingsToggleStyle}"
+                                                  Toggled="TempWallToggle_Toggled"
+                                                  AutomationProperties.Name="显卡过热时自动暂停降温"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- ==================== Tab 3: 缓存与排查 ==================== -->
+                <StackPanel x:Name="CacheTabPanel" Spacing="20" Visibility="Collapsed">
+                    <!-- 卡片：临时缓存目录 -->
+                    <StackPanel>
+                        <TextBlock Text="临时缓存目录" Style="{StaticResource SettingsGroupLabelStyle}"/>
+                        <Border Style="{StaticResource SettingsCardStyle}">
+                            <Grid Padding="18,14" ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="处理缓存位置" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                    <TextBlock x:Name="TempPathText" Text="自动 · 读取中"
+                                               Style="{StaticResource SettingsRowDescStyle}"/>
+                                    <TextBlock Text="视频超分已默认零落盘，缓存仅用于兼容模式与少量临时任务"
+                                               Style="{StaticResource SettingsRowDescStyle}" Margin="0,1,0,0"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button x:Name="TempPickBtn" Content="更改目录"
+                                            Style="{StaticResource SettingsActionBtnStyle}"
+                                            Click="TempPickBtn_Click"/>
+                                    <Button x:Name="TempAutoBtn" Content="恢复自动"
+                                            Style="{StaticResource SettingsActionBtnStyle}"
+                                            Click="TempAutoBtn_Click" Visibility="Collapsed"/>
+                                    <Button x:Name="TempCleanBtn" Content="清理残留"
+                                            Style="{StaticResource SettingsActionBtnStyle}"
+                                            Click="TempCleanBtn_Click"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 卡片：日志与排查工具（已移除重复导出诊断包按钮及日志天数/MB 手动下拉） -->
+                    <StackPanel>
+                        <TextBlock Text="日志与排查工具" Style="{StaticResource SettingsGroupLabelStyle}"/>
+                        <Border Style="{StaticResource SettingsCardStyle}">
+                            <StackPanel>
+                                <Grid Padding="18,14" ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="运行日志与目录" Style="{StaticResource SettingsRowTitleStyle}"/>
+                                        <TextBlock x:Name="LogSummaryText" Text="自动滚动清理旧日志 · 当前占用 0.0 MB"
+                                                   Style="{StaticResource SettingsRowDescStyle}"/>
+                                        <TextBlock Text="如需反馈问题，可点击左下角「导出诊断包」一键打包"
+                                                   Style="{StaticResource SettingsRowDescStyle}" Margin="0,1,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Button Content="打开日志" Style="{StaticResource SettingsActionBtnStyle}"
+                                                Click="OpenLogBtn_Click"/>
+                                        <Button Content="日志目录" Style="{StaticResource SettingsActionBtnStyle}"
+                                                Click="OpenLogDirBtn_Click"/>
+                                        <Button Content="引擎目录" Style="{StaticResource SettingsActionBtnStyle}"
+                                                Click="OpenEngDirBtn_Click"/>
+                                        <Button x:Name="CleanLogBtn" Content="清理日志"
+                                                Style="{StaticResource SettingsActionBtnStyle}"
+                                                Click="CleanLogBtn_Click"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- 仅管理员权限运行时显示 -->
+                                <StackPanel x:Name="ElevatedRowPanel" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SettingsDividerStyle}"/>
+                                    <Grid Padding="18,13" ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <TextBlock Text="当前为管理员权限" Style="{StaticResource SettingsRowTitleStyle}"
+                                                       Foreground="{StaticResource AppWarnBrush}"/>
+                                            <TextBlock Text="系统会拦截从资源管理器拖入的文件，可降权重启修复"
+                                                       Style="{StaticResource SettingsRowDescStyle}"/>
+                                        </StackPanel>
+                                        <Button x:Name="FixDropBtn" Grid.Column="1" Content="以普通权限重启"
+                                                Style="{StaticResource SettingsActionBtnStyle}"
+                                                Click="FixDropBtn_Click"/>
+                                    </Grid>
+                                </StackPanel>
+
+                                <Border Style="{StaticResource SettingsDividerStyle}"/>
+
+                                <!-- 技术详情折叠区 -->
+                                <StackPanel Padding="18,10,18,12" Spacing="10">
+                                    <Button x:Name="TechToggleBtn" Content="▸ 查看技术详情"
+                                            Background="Transparent" BorderThickness="0"
+                                            Foreground="{StaticResource AppSubTextBrush}"
+                                            FontSize="12" Padding="2,4"
+                                            HorizontalAlignment="Left"
+                                            Click="TechToggleBtn_Click"
+                                            AutomationProperties.Name="展开或收起技术详情"/>
+                                    <Border x:Name="TechPanel" Background="#12151C"
+                                            BorderBrush="{StaticResource AppBorderBrush}" BorderThickness="1"
+                                            CornerRadius="6" Padding="14,12" Visibility="Collapsed">
+                                        <TextBlock x:Name="ReportText" FontSize="11.5"
+                                                   FontFamily="Consolas, Microsoft YaHei UI"
+                                                   Foreground="{StaticResource AppSubTextBrush}"
+                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

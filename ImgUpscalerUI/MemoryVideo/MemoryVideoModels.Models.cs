@@ -1,6 +1,9 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -14,9 +17,10 @@ internal sealed class RifeMemoryInterpolator : IMemoryFrameInterpolator
 {
     private readonly NcnnNet _net;
     private readonly MemoryVideoModelOptions _options;
-    private float[] _timePlane = Array.Empty<float>();
-    private float[] _tensor = Array.Empty<float>();
-    private float[] _output = Array.Empty<float>();
+    private NcnnMat? _cachedTimeMat;
+    private int _cachedTimeW;
+    private int _cachedTimeH;
+    private float _cachedTimeVal = float.NaN;
     private bool _disposed;
 
     internal RifeMemoryInterpolator(MemoryModelProbe probe, MemoryVideoModelOptions options)
@@ -68,30 +72,37 @@ internal sealed class RifeMemoryInterpolator : IMemoryFrameInterpolator
         int tensorH = MemoryModelMath.AlignUp(height, 64);
         using NcnnMat m0 = _net.CreateMat3D(tensorW, tensorH, 3);
         using NcnnMat m1 = _net.CreateMat3D(tensorW, tensorH, 3);
-        // 时间步 in2 必须是“与图像同尺寸的 1 通道平面”，不能只给 1x1 标量：
-        // · rife-v4.6 的 param 第 9 行 Concat(cat_0) 把 in0/in1/in2 三个 bottom 按通道拼接，
-        //   ncnn 的 Concat 会按 w*h 逐通道 memcpy；in2 若只有 1 个 float，就会读穿到池里相邻内存，
-        //   表现为「同一输入重复推理结果漂移」（CPU/GPU 都漂，实测重复 MAE≈0.13）且 t 近乎失效；
-        // · rife-v4.13 的 `BinaryOp mul_2` 广播 1x1 标量，全尺寸平面同样合法且数值等价。
-        // 1x1 标量的旧写法只对 v4.13 偶然成立，对 v4.6 是越界读，故统一改为全尺寸时间平面。
-        int timeLen = checked(tensorW * tensorH);
-        if (_timePlane.Length < timeLen)
-        {
-            _timePlane = new float[timeLen];
-        }
+        // 时间步 in2 必须是“与图像同尺寸的 1 通道平面”，不能只给 1x1 标量（v4.6 Concat 按 w*h 读）。
+        // 复用尺寸与值相同的原生时间平面 Mat，免去每帧重复分配与填充。
         float tv = Math.Clamp(time, 0f, 1f);
-        Array.Fill(_timePlane, tv, 0, timeLen);
-        using NcnnMat ts = _net.CreateMat3D(tensorW, tensorH, 1);
-        m0.WriteNchw(MemoryModelMath.BuildImageTensor(ref _tensor, rgb0, width, height, 0, 0, width, height, 0, 0, tensorW, tensorH));
-        m1.WriteNchw(MemoryModelMath.BuildImageTensor(ref _tensor, rgb1, width, height, 0, 0, width, height, 0, 0, tensorW, tensorH));
-        ts.WriteNchw(_timePlane.AsSpan(0, timeLen));
-
-        float[] output = _net.Run(new[] { m0, m1, ts }, _options.CancellationToken, ref _output, out int ow, out int oh, out int oc);
-        if (oc != 3 || ow < width || oh < height)
+        if (_cachedTimeMat == null || _cachedTimeW != tensorW || _cachedTimeH != tensorH)
         {
-            throw new InvalidOperationException($"RIFE 输出尺寸异常 {ow}x{oh}x{oc}（期望至少 {width}x{height}x3）");
+            _cachedTimeMat?.Dispose();
+            _cachedTimeMat = _net.CreateMat3D(tensorW, tensorH, 1);
+            _cachedTimeW = tensorW;
+            _cachedTimeH = tensorH;
+            _cachedTimeVal = float.NaN;
         }
-        MemoryModelMath.CropToRgb(output, ow, oh, 0, 0, width, height, rgbOut, width, 0, 0);
+        if (_cachedTimeVal != tv)
+        {
+            _cachedTimeMat.Fill(tv);
+            _cachedTimeVal = tv;
+        }
+        m0.WriteRgbTile(rgb0, width, height, 0, 0, width, height, 0, 0);
+        m1.WriteRgbTile(rgb1, width, height, 0, 0, width, height, 0, 0);
+
+        _net.RunAndConsume(new[] { m0, m1, _cachedTimeMat }, _options.CancellationToken,
+            (dataPtr, ow, oh, oc, cstep) =>
+            {
+                if (oc != 3 || ow < width || oh < height)
+                {
+                    throw new InvalidOperationException($"RIFE 输出尺寸异常 {ow}x{oh}x{oc}（期望至少 {width}x{height}x3）");
+                }
+                unsafe
+                {
+                    MemoryModelMath.CropPtrToRgb((float*)dataPtr, ow, oh, cstep, 0, 0, width, height, rgbOut, width, 0, 0);
+                }
+            });
     }
 
     public void Dispose()
@@ -101,6 +112,8 @@ internal sealed class RifeMemoryInterpolator : IMemoryFrameInterpolator
             return;
         }
         _disposed = true;
+        _cachedTimeMat?.Dispose();
+        _cachedTimeMat = null;
         _net.Dispose();
     }
 
@@ -120,8 +133,8 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
 
     protected readonly MemoryVideoModelOptions Options;
 
-    private float[] _tensor = Array.Empty<float>();
-    private float[] _output = Array.Empty<float>();
+    private volatile int _runtimeTileCap;
+    private volatile int _runtimeParallelCap;
     private bool _disposed;
 
     protected NcnnUpscalerBase(MemoryModelProbe probe, MemoryVideoModelOptions options)
@@ -194,28 +207,83 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
 
         int outW = checked(width * TargetScale);
         int outH = checked(height * TargetScale);
-        int tile = ResolveTile(width, height);
-        if (tile <= 0)
+        while (true)
         {
-            RunTile(rgbIn, width, height, 0, 0, width, height, rgbOut, outW, outH, 0, 0, width, height);
-            return;
-        }
-
-        int overlap = ResolveOverlap(tile);
-        int core = Math.Max(16, tile - 2 * overlap);
-        for (int vy = 0; vy < height; vy += core)
-        {
-            int validY1 = Math.Min(height, vy + core);
-            for (int vx = 0; vx < width; vx += core)
+            int tile = ResolveTile(width, height);
+            int requestedPar = UsesVulkan ? Math.Clamp(Options.ParallelTiles, 1, 4) : 1;
+            int par = _runtimeParallelCap > 0 ? Math.Min(requestedPar, _runtimeParallelCap) : requestedPar;
+            try
             {
-                Options.CancellationToken.ThrowIfCancellationRequested();
-                int validX1 = Math.Min(width, vx + core);
-                int x0 = Math.Max(0, vx - overlap);
-                int y0 = Math.Max(0, vy - overlap);
-                int x1 = Math.Min(width, validX1 + overlap);
-                int y1 = Math.Min(height, validY1 + overlap);
-                RunTile(rgbIn, width, height, x0, y0, x1 - x0, y1 - y0, rgbOut, outW, outH,
-                    vx, vy, validX1, validY1);
+                if (tile <= 0)
+                {
+                    RunTile(rgbIn, width, height, 0, 0, width, height, rgbOut, outW, outH, 0, 0, width, height, allowInnerParallel: true);
+                    return;
+                }
+
+                int overlap = ResolveOverlap(tile);
+                int core = Math.Max(16, tile - 2 * overlap);
+                var tiles = new List<(int x0, int y0, int tileW, int tileH, int vx, int vy, int validX1, int validY1)>();
+                for (int vy = 0; vy < height; vy += core)
+                {
+                    int validY1 = Math.Min(height, vy + core);
+                    for (int vx = 0; vx < width; vx += core)
+                    {
+                        int validX1 = Math.Min(width, vx + core);
+                        int x0 = Math.Max(0, vx - overlap);
+                        int y0 = Math.Max(0, vy - overlap);
+                        int x1 = Math.Min(width, validX1 + overlap);
+                        int y1 = Math.Min(height, validY1 + overlap);
+                        tiles.Add((x0, y0, x1 - x0, y1 - y0, vx, vy, validX1, validY1));
+                    }
+                }
+
+                if (par <= 1 || tiles.Count <= 1)
+                {
+                    for (int i = 0; i < tiles.Count; i++)
+                    {
+                        Options.CancellationToken.ThrowIfCancellationRequested();
+                        var t = tiles[i];
+                        RunTile(rgbIn, width, height, t.x0, t.y0, t.tileW, t.tileH, rgbOut, outW, outH,
+                            t.vx, t.vy, t.validX1, t.validY1, allowInnerParallel: true);
+                    }
+                }
+                else
+                {
+                    Parallel.For(0, tiles.Count,
+                        new ParallelOptions { MaxDegreeOfParallelism = par, CancellationToken = Options.CancellationToken },
+                        i =>
+                        {
+                            var t = tiles[i];
+                            RunTile(rgbIn, width, height, t.x0, t.y0, t.tileW, t.tileH, rgbOut, outW, outH,
+                                t.vx, t.vy, t.validX1, t.validY1, allowInnerParallel: false);
+                        });
+                }
+                return;
+            }
+            catch (Exception ex)
+            {
+                Exception root = ex is AggregateException agg ? agg.Flatten() : ex;
+                if (root is OperationCanceledException || root is ObjectDisposedException || Options.CancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                if (root is AggregateException flatAgg && flatAgg.InnerExceptions.Any(e => e is OperationCanceledException or ObjectDisposedException))
+                {
+                    throw;
+                }
+                // 并行分块失败时先降级为单线程，再按分块减半保底 128 重试（应对小显存卡 OOM）。
+                if (par > 1 && tile > 0)
+                {
+                    _runtimeParallelCap = 1;
+                    Options.Log?.Invoke($"[内存模型] {Engine}/{Model} 并行分块({par}T)推理失败（{root.Message}），降级为单线程重试");
+                    continue;
+                }
+                int nextTile = tile <= 0 ? 512 : tile / 2;
+                if (tile > 0 && tile <= 128) throw;
+                if (nextTile < 128) nextTile = 128;
+                if (tile > 0 && nextTile >= tile) throw;
+                _runtimeTileCap = nextTile;
+                Options.Log?.Invoke($"[内存模型] {Engine}/{Model} 分块 {(tile <= 0 ? "整帧" : tile.ToString())} 推理失败（{root.Message}），自动收缩分块至 {nextTile} 重试");
             }
         }
     }
@@ -224,7 +292,8 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
         byte[] rgbIn, int fullW, int fullH,
         int x0, int y0, int tileW, int tileH,
         byte[] rgbOut, int outW, int outH,
-        int validX0, int validY0, int validX1, int validY1)
+        int validX0, int validY0, int validX1, int validY1,
+        bool allowInnerParallel = true)
     {
         var layout = Layout(tileW, tileH);
         if (layout.TensorW < tileW || layout.TensorH < tileH || layout.PadLeft < 0 || layout.PadTop < 0)
@@ -232,18 +301,8 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
             throw new InvalidOperationException($"分块布局异常 {tileW}x{tileH} -> {layout.TensorW}x{layout.TensorH}");
         }
 
-        float[] tensor = MemoryModelMath.BuildImageTensor(ref _tensor, rgbIn, fullW, fullH, x0, y0, tileW, tileH,
-            layout.PadLeft, layout.PadTop, layout.TensorW, layout.TensorH);
         using NcnnMat mat = Net.CreateMat3D(layout.TensorW, layout.TensorH, 3);
-        mat.WriteNchw(tensor);
-
-        float[] output = Net.Run(new[] { mat }, Options.CancellationToken, ref _output, out int ow, out int oh, out int oc);
-        (int expectedW, int expectedH) = ExpectedOutputSize(tileW, tileH, layout);
-        if (oc != 3 || ow != expectedW || oh != expectedH)
-        {
-            throw new InvalidOperationException(
-                $"{Engine}/{Model} 输出尺寸异常 {ow}x{oh}x{oc}（期望 {expectedW}x{expectedH}x3）");
-        }
+        mat.WriteRgbTile(rgbIn, fullW, fullH, x0, y0, tileW, tileH, layout.PadLeft, layout.PadTop, allowInnerParallel);
 
         int validW = validX1 - validX0;
         int validH = validY1 - validY0;
@@ -254,59 +313,73 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
         srcX = checked(srcX + (validX0 - x0) * NativeScale);
         srcY = checked(srcY + (validY0 - y0) * NativeScale);
 
-        // 原生倍率直接写进最终帧。4x 模型选 2x 时在浮点输出上缩回，省掉一整块 4x RGB 往返。
-        if (this is RealEsrganMemoryUpscaler)
+        Net.RunAndConsume(new[] { mat }, Options.CancellationToken, (dataPtr, ow, oh, oc, cstep) =>
         {
-            if (NativeScale == TargetScale)
+            (int expectedW, int expectedH) = ExpectedOutputSize(tileW, tileH, layout);
+            if (oc != 3 || ow != expectedW || oh != expectedH)
             {
-                MemoryModelMath.CropToRgb(output, ow, oh, srcX, srcY, nativeW, nativeH,
-                    rgbOut, outW, validX0 * TargetScale, validY0 * TargetScale);
-                return;
+                throw new InvalidOperationException(
+                    $"{Engine}/{Model} 输出尺寸异常 {ow}x{oh}x{oc}（期望 {expectedW}x{expectedH}x3）");
             }
-            if (NativeScale == 4 && TargetScale == 2)
+
+            unsafe
             {
-                MemoryModelMath.HalfSizeToRgb(output, ow, oh, srcX, srcY, nativeW, nativeH,
-                    rgbOut, outW, validX0 * TargetScale, validY0 * TargetScale);
-                return;
+                float* outputPtr = (float*)dataPtr;
+                // 原生倍率直接写进最终帧。4x 模型选 2x 时在浮点输出指针上直接缩回，零托管 float[] 往返。
+                if (this is RealEsrganMemoryUpscaler)
+                {
+                    if (NativeScale == TargetScale)
+                    {
+                        MemoryModelMath.CropPtrToRgb(outputPtr, ow, oh, cstep, srcX, srcY, nativeW, nativeH,
+                            rgbOut, outW, validX0 * TargetScale, validY0 * TargetScale, allowInnerParallel);
+                        return;
+                    }
+                    if (NativeScale == 4 && TargetScale == 2)
+                    {
+                        MemoryModelMath.HalfSizePtrToRgb(outputPtr, ow, oh, cstep, srcX, srcY, nativeW, nativeH,
+                            rgbOut, outW, validX0 * TargetScale, validY0 * TargetScale, allowInnerParallel);
+                        return;
+                    }
+                }
+                int nativeBytes = checked(nativeW * nativeH * 3);
+                byte[] native = ArrayPool<byte>.Shared.Rent(nativeBytes);
+                try
+                {
+                    WriteNativeRgbPtr(outputPtr, ow, oh, cstep, srcX, srcY, rgbIn, fullW, x0, y0, tileW, tileH,
+                        validX0, validY0, validW, validH, native, nativeW, allowInnerParallel);
+                    if (TargetScale == NativeScale)
+                    {
+                        MemoryModelMath.CopyRgbRect(native, nativeW, nativeW, nativeH, rgbOut, outW,
+                            checked(validX0 * TargetScale), checked(validY0 * TargetScale));
+                    }
+                    else
+                    {
+                        MemoryModelMath.ResizeRgb24ToRect(native, nativeW, nativeH, rgbOut, outW,
+                            checked(validX0 * TargetScale), checked(validY0 * TargetScale),
+                            checked(validW * TargetScale), checked(validH * TargetScale));
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(native);
+                }
             }
-        }
-        int nativeBytes = checked(nativeW * nativeH * 3);
-        byte[] native = ArrayPool<byte>.Shared.Rent(nativeBytes);
-        try
-        {
-            WriteNativeRgb(output, ow, oh, srcX, srcY, rgbIn, fullW, x0, y0, tileW, tileH,
-                validX0, validY0, validW, validH, native, nativeW);
-            if (TargetScale == NativeScale)
-            {
-                MemoryModelMath.CopyRgbRect(native, nativeW, nativeW, nativeH, rgbOut, outW,
-                    checked(validX0 * TargetScale), checked(validY0 * TargetScale));
-            }
-            else
-            {
-                MemoryModelMath.ResizeRgb24ToRect(native, nativeW, nativeH, rgbOut, outW,
-                    checked(validX0 * TargetScale), checked(validY0 * TargetScale),
-                    checked(validW * TargetScale), checked(validH * TargetScale));
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(native);
-        }
+        });
     }
 
     /// <summary>
-    /// 把模型原生输出写成 RGB24 的 validW×validH 内容。默认直接裁剪；
-    /// Real-CUGAN 4x 这类“残差输出”模型会覆盖此方法做残差合成。
+    /// 直接从原生 float* 输出指针合成 RGB24 的 validW×validH 内容。默认直接按需并行裁剪；
+    /// Real-CUGAN 4x 残差模型会覆盖此方法做按需并行残差合成。
     /// </summary>
-    protected virtual void WriteNativeRgb(
-        float[] output, int ow, int oh, int srcX, int srcY,
+    protected virtual unsafe void WriteNativeRgbPtr(
+        float* output, int ow, int oh, long cstep, int srcX, int srcY,
         byte[] rgbIn, int fullW, int x0, int y0, int tileW, int tileH,
         int validX0, int validY0, int validW, int validH,
-        byte[] native, int nativeStride)
+        byte[] native, int nativeStride, bool allowParallel = true)
     {
-        MemoryModelMath.CropToRgb(output, ow, oh, srcX, srcY,
+        MemoryModelMath.CropPtrToRgb(output, ow, oh, cstep, srcX, srcY,
             checked(validW * NativeScale), checked(validH * NativeScale),
-            native, nativeStride, 0, 0);
+            native, nativeStride, 0, 0, allowParallel);
     }
 
     protected int ResolveTile(int width, int height)
@@ -317,10 +390,18 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
             long pixels = (long)width * height;
             if (pixels <= 1_200_000)
             {
-                return 0;
+                tile = 0;
             }
-            tile = NativeScale >= 4 ? 256 : 320;
+            else
+            {
+                tile = NativeScale >= 4 ? 256 : 320;
+            }
         }
+        if (_runtimeTileCap > 0)
+        {
+            tile = tile <= 0 ? _runtimeTileCap : Math.Min(tile, _runtimeTileCap);
+        }
+        if (tile <= 0) return 0;
         tile = Math.Clamp(tile, 32, 2048);
         return width <= tile && height <= tile ? 0 : tile;
     }
@@ -383,48 +464,65 @@ internal sealed class RealCuganMemoryUpscaler : NcnnUpscalerBase
 
     protected override bool PaddingIsCompensated => true;
 
-    protected override void WriteNativeRgb(
-        float[] output, int ow, int oh, int srcX, int srcY,
+    protected override unsafe void WriteNativeRgbPtr(
+        float* output, int ow, int oh, long cstep, int srcX, int srcY,
         byte[] rgbIn, int fullW, int x0, int y0, int tileW, int tileH,
         int validX0, int validY0, int validW, int validH,
-        byte[] native, int nativeStride)
+        byte[] native, int nativeStride, bool allowParallel = true)
     {
         if (NativeScale != 4)
         {
-            base.WriteNativeRgb(output, ow, oh, srcX, srcY, rgbIn, fullW, x0, y0, tileW, tileH,
-                validX0, validY0, validW, validH, native, nativeStride);
+            base.WriteNativeRgbPtr(output, ow, oh, cstep, srcX, srcY, rgbIn, fullW, x0, y0, tileW, tileH,
+                validX0, validY0, validW, validH, native, nativeStride, allowParallel);
             return;
         }
 
         // 实测：up4x 权重输出的是 0.5×残差（常量输入时输出≈0），必须叠加到输入的双线性 4x 底座上。
-        // 2x/3x 是直接图像输出，不走上图；这一差异只由 NativeScale==4 触发，不做模型名猜测。
         int nativeW = checked(validW * 4);
         int nativeH = checked(validH * 4);
-        long plane = (long)ow * oh;
         int tileLocalX = validX0 - x0;
         int tileLocalY = validY0 - y0;
-        for (int y = 0; y < nativeH; y++)
+        float* c0 = output;
+        float* c1 = output + cstep;
+        float* c2 = output + cstep * 2;
+        int bad = 0;
+
+        fixed (byte* nativeBase = native)
         {
-            float v = tileLocalY + (y + 0.5f) / 4f - 0.5f;
-            int dRow = y * nativeStride * 3;
-            for (int x = 0; x < nativeW; x++)
+            byte* nPtr = nativeBase;
+            void ProcessRow(int y)
             {
-                int si = (srcY + y) * ow + srcX + x;
-                float rr = output[si];
-                float gg = output[(int)plane + si];
-                float bb = output[(int)plane * 2 + si];
-                if (!float.IsFinite(rr) || !float.IsFinite(gg) || !float.IsFinite(bb))
+                if (Volatile.Read(ref bad) != 0) return;
+                float v = tileLocalY + (y + 0.5f) / 4f - 0.5f;
+                int sRow = (srcY + y) * ow + srcX;
+                byte* dRow = nPtr + (long)y * nativeStride * 3;
+                for (int x = 0; x < nativeW; x++)
                 {
-                    throw new InvalidOperationException("Real-CUGAN 4x 残差含 NaN/Inf，拒绝输出坏帧");
+                    int si = sRow + x;
+                    float rr = c0[si];
+                    float gg = c1[si];
+                    float bb = c2[si];
+                    if (!float.IsFinite(rr) || !float.IsFinite(gg) || !float.IsFinite(bb))
+                    {
+                        Volatile.Write(ref bad, 1);
+                        return;
+                    }
+                    float u = tileLocalX + (x + 0.5f) / 4f - 0.5f;
+                    MemoryModelMath.SampleRgbBilinear(rgbIn, fullW, x0, y0, tileW, tileH, u, v,
+                        out float br, out float bg, out float bl);
+                    byte* dp = dRow + x * 3;
+                    dp[0] = MemoryModelMath.ToByte(Cugan4ResidualScale * rr + br);
+                    dp[1] = MemoryModelMath.ToByte(Cugan4ResidualScale * gg + bg);
+                    dp[2] = MemoryModelMath.ToByte(Cugan4ResidualScale * bb + bl);
                 }
-                float u = tileLocalX + (x + 0.5f) / 4f - 0.5f;
-                MemoryModelMath.SampleRgbBilinear(rgbIn, fullW, x0, y0, tileW, tileH, u, v,
-                    out float br, out float bg, out float bl);
-                int di = dRow + x * 3;
-                native[di] = MemoryModelMath.ToByte(Cugan4ResidualScale * rr + br);
-                native[di + 1] = MemoryModelMath.ToByte(Cugan4ResidualScale * gg + bg);
-                native[di + 2] = MemoryModelMath.ToByte(Cugan4ResidualScale * bb + bl);
             }
+
+            if (allowParallel && nativeH >= 128) Parallel.For(0, nativeH, ProcessRow);
+            else for (int y = 0; y < nativeH; y++) ProcessRow(y);
+        }
+        if (bad != 0)
+        {
+            throw new InvalidOperationException("Real-CUGAN 4x 残差含 NaN/Inf，拒绝输出坏帧");
         }
     }
 
@@ -535,6 +633,142 @@ internal static class MemoryModelMath
             }
         }
         return dst;
+    }
+
+    /// <summary>直接从原生 float* 输出指针并行向量化裁剪并写出 RGB24（含 NaN/Inf 校验）。</summary>
+    internal static unsafe void CropPtrToRgb(
+        float* src, int srcW, int srcH, long cstep,
+        int srcX, int srcY, int copyW, int copyH,
+        byte[] dst, int dstStridePixels, int dstX, int dstY, bool allowParallel = true)
+    {
+        if (src == null) throw new ArgumentNullException(nameof(src));
+        long plane = (long)srcW * srcH;
+        if (cstep < plane) throw new InvalidOperationException($"输出通道步长异常 cstep={cstep}, plane={plane}");
+        if (srcX < 0 || srcY < 0 || copyW <= 0 || copyH <= 0 ||
+            srcX + copyW > srcW || srcY + copyH > srcH)
+        {
+            throw new ArgumentOutOfRangeException(nameof(copyW),
+                $"裁剪越界 src={srcW}x{srcH}, rect=({srcX},{srcY},{copyW},{copyH})");
+        }
+        float* c0 = src;
+        float* c1 = src + cstep;
+        float* c2 = src + cstep * 2;
+        int bad = 0;
+        int vecSize = Vector<float>.Count;
+        var vZero = Vector<float>.Zero;
+        var vOne = Vector<float>.One;
+        var v255 = new Vector<float>(255f);
+        var vHalf = new Vector<float>(0.5f);
+
+        fixed (byte* dstBase = dst)
+        {
+            byte* dBase = dstBase;
+            void ProcessRow(int y)
+            {
+                if (Volatile.Read(ref bad) != 0) return;
+                int sOff = (srcY + y) * srcW + srcX;
+                float* rPtr = c0 + sOff;
+                float* gPtr = c1 + sOff;
+                float* bPtr = c2 + sOff;
+                byte* dp = dBase + ((long)(dstY + y) * dstStridePixels + dstX) * 3;
+                int x = 0;
+                if (Vector.IsHardwareAccelerated && copyW >= vecSize)
+                {
+                    int vecEnd = copyW - vecSize;
+                    for (; x <= vecEnd; x += vecSize)
+                    {
+                        var vr = *(Vector<float>*)(rPtr + x);
+                        var vg = *(Vector<float>*)(gPtr + x);
+                        var vb = *(Vector<float>*)(bPtr + x);
+                        var sum = vr + vg + vb;
+                        if (!Vector.EqualsAll(sum - sum, vZero))
+                        {
+                            Volatile.Write(ref bad, 1);
+                            return;
+                        }
+                        var qr = Vector.Min(Vector.Max(vr, vZero), vOne) * v255 + vHalf;
+                        var qg = Vector.Min(Vector.Max(vg, vZero), vOne) * v255 + vHalf;
+                        var qb = Vector.Min(Vector.Max(vb, vZero), vOne) * v255 + vHalf;
+                        for (int k = 0; k < vecSize; k++, dp += 3)
+                        {
+                            dp[0] = (byte)qr[k];
+                            dp[1] = (byte)qg[k];
+                            dp[2] = (byte)qb[k];
+                        }
+                    }
+                }
+                for (; x < copyW; x++, dp += 3)
+                {
+                    float r = rPtr[x];
+                    float g = gPtr[x];
+                    float b = bPtr[x];
+                    if (!float.IsFinite(r) || !float.IsFinite(g) || !float.IsFinite(b))
+                    {
+                        Volatile.Write(ref bad, 1);
+                        return;
+                    }
+                    dp[0] = ToByte(r);
+                    dp[1] = ToByte(g);
+                    dp[2] = ToByte(b);
+                }
+            }
+
+            if (allowParallel && copyH >= 128) Parallel.For(0, copyH, ProcessRow);
+            else for (int y = 0; y < copyH; y++) ProcessRow(y);
+        }
+        if (bad != 0)
+        {
+            throw new InvalidOperationException("模型输出含 NaN/Inf，拒绝把坏帧写入成片");
+        }
+    }
+
+    /// <summary>直接从原生 float* 输出指针并行做 2×2 均值缩回并写出 RGB24（含 NaN/Inf 校验）。</summary>
+    internal static unsafe void HalfSizePtrToRgb(
+        float* src, int w, int h, long cstep,
+        int sx, int sy, int width, int height,
+        byte[] dst, int stride, int dx, int dy, bool allowParallel = true)
+    {
+        if (src == null) throw new ArgumentNullException(nameof(src));
+        if (sx < 0 || sy < 0 || sx + width > w || sy + height > h || ((width | height) & 1) != 0)
+            throw new InvalidOperationException("模型缩回范围不合法");
+        float* c0 = src;
+        float* c1 = src + cstep;
+        float* c2 = src + cstep * 2;
+        int outH = height / 2;
+        int outW = width / 2;
+        int bad = 0;
+
+        fixed (byte* dstBase = dst)
+        {
+            byte* dBase = dstBase;
+            void ProcessRow(int y)
+            {
+                if (Volatile.Read(ref bad) != 0) return;
+                int s = (sy + 2 * y) * w + sx;
+                byte* dp = dBase + ((long)(dy + y) * stride + dx) * 3;
+                for (int x = 0; x < outW; x++, s += 2, dp += 3)
+                {
+                    float r = (c0[s] + c0[s + 1] + c0[s + w] + c0[s + w + 1]) * 0.25f;
+                    float g = (c1[s] + c1[s + 1] + c1[s + w] + c1[s + w + 1]) * 0.25f;
+                    float b = (c2[s] + c2[s + 1] + c2[s + w] + c2[s + w + 1]) * 0.25f;
+                    if (!float.IsFinite(r) || !float.IsFinite(g) || !float.IsFinite(b))
+                    {
+                        Volatile.Write(ref bad, 1);
+                        return;
+                    }
+                    dp[0] = ToByte(r);
+                    dp[1] = ToByte(g);
+                    dp[2] = ToByte(b);
+                }
+            }
+
+            if (allowParallel && outH >= 128) Parallel.For(0, outH, ProcessRow);
+            else for (int y = 0; y < outH; y++) ProcessRow(y);
+        }
+        if (bad != 0)
+        {
+            throw new InvalidOperationException("模型输出含 NaN/Inf，拒绝把坏帧写入成片");
+        }
     }
 
     internal static void HalfSizeToRgb(float[] src, int w, int h, int sx, int sy, int width, int height,
@@ -694,7 +928,7 @@ internal static class MemoryModelMath
             return;
         }
 
-        for (int y = 0; y < dstH; y++)
+        void ResizeRow(int y)
         {
             float sy = (y + 0.5f) * srcH / dstH - 0.5f;
             if (sy < 0f) sy = 0f;
@@ -731,6 +965,8 @@ internal static class MemoryModelMath
                 }
             }
         }
+        if (dstH >= 128) Parallel.For(0, dstH, ResizeRow);
+        else for (int y = 0; y < dstH; y++) ResizeRow(y);
     }
 
     internal static byte ToByte(float value)

@@ -126,7 +126,7 @@ public class TempCleanupAndInterpProgressTests
     [Fact]
     public void Manual_cleanup_says_so_when_it_skips()
     {
-        var mp = ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
+        var mp = ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
         Assert.Contains("var (dirs, files, bytes, skipped) = App.CleanupTempDirs();", mp);
         Assert.Contains("Title = skipped ? \"已跳过清理\" : \"清理完成\",", mp);
     }
@@ -163,7 +163,7 @@ public class TempCleanupAndInterpProgressTests
         // 保留了几个要如实记账(不然用户只看到"清了 0 个、盘没变小")
         Assert.Contains("保留 {keptLive} 个最近还在写的临时目录", app);
         Assert.Contains("LastKeptLiveDirs = keptLive;", app);
-        var mp = ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
+        var mp = ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
         Assert.Contains("App.LastKeptLiveDirs", mp);   // 弹窗里要说清"有几个没清、为什么"
     }
 
@@ -194,7 +194,7 @@ public class TempCleanupAndInterpProgressTests
 
         // 留下了几个文件要如实记账(与目录同一句"没清为什么")
         Assert.Contains("LastKeptLiveFiles = keptFiles;", code);
-        Assert.Contains("App.LastKeptLiveFiles", ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
+        Assert.Contains("App.LastKeptLiveFiles", ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs"));
     }
 
     // ===================== 三、补帧段级进度:不许把"正在重算"演成"长时间无响应" =====================

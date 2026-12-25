@@ -82,10 +82,123 @@ public static partial class VideoService
         }
     }
 
-    private sealed record MemoryAnalysis(MemoryFramePlan Plan, HashSet<int> Cuts, int SourceCount, long LastDurationUs, long OriginUs);
+    private sealed record MemoryAnalysis(MemoryFramePlan Plan, HashSet<int> Cuts, int SourceCount, long LastDurationUs, long OriginUs, bool FastProbed = false);
 
-    private static async Task<MemoryAnalysis> AnalyzeMemoryAsync(MemoryJob j, CancellationToken ct)
+    private static bool IsNeutralAnalysisFilter(string filter)
     {
+        if (string.IsNullOrWhiteSpace(filter)) return true;
+        // 仅允许标准偶数化缩放滤镜，任何会改变帧数/帧率的滤镜（fps/select/mpdecimate/tonemap 等以外未知项）均走精确扫描
+        string trimmed = filter.Trim();
+        return trimmed == "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+    }
+
+    private static async Task<MemoryAnalysis?> TryFastProbeMemoryAnalysisAsync(MemoryJob j, CancellationToken ct)
+    {
+        if (j.Dedup.Mode != 0 || j.Dedup.BeforeScale.Length != 0) return null;
+        if (j.Interpolate && j.Scene != null) return null;
+        if (j.Vfr || j.Trimmed) return null;
+        if (!IsNeutralAnalysisFilter(j.AnalysisFilter)) return null;
+        string? ffDir = Path.GetDirectoryName(j.Ffmpeg);
+        string? ffprobe = ffDir == null ? null : Path.Combine(ffDir, "ffprobe.exe");
+        if (ffprobe == null || !File.Exists(ffprobe)) return null;
+
+        try
+        {
+            var psi = AudioService.NewFfmpegPsi(ffprobe,
+                $"-v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets,r_frame_rate,avg_frame_rate,duration,start_time:format=duration,start_time -of default=noprint_wrappers=0 \"{j.Input}\"");
+            var res = await RunProbeAsync(psi, 45000, ct).ConfigureAwait(false);
+            if (res.Code != 0 || string.IsNullOrWhiteSpace(res.Output)) return null;
+
+            long nbPackets = 0;
+            double? rFps = null, avgFps = null, streamDur = null, formatDur = null, streamStart = null, formatStart = null;
+            string section = "";
+            foreach (var rawLine in res.Output.Split('\n'))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0) continue;
+                if (line.StartsWith('[') && line.EndsWith(']'))
+                {
+                    section = line.ToUpperInvariant();
+                    continue;
+                }
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = line[..eq];
+                string val = line[(eq + 1)..];
+                if (section == "[FORMAT]")
+                {
+                    if (key == "duration" && double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double fd) && double.IsFinite(fd) && fd > 0)
+                        formatDur = fd;
+                    else if (key == "start_time" && double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double fst) && double.IsFinite(fst))
+                        formatStart = fst;
+                    continue;
+                }
+                switch (key)
+                {
+                    case "nb_read_packets":
+                        long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out nbPackets);
+                        break;
+                    case "r_frame_rate":
+                        if (double.TryParse(FfprobeFps.Parse(val), NumberStyles.Float, CultureInfo.InvariantCulture, out double rf) && double.IsFinite(rf) && rf > 0)
+                            rFps = rf;
+                        break;
+                    case "avg_frame_rate":
+                        if (double.TryParse(FfprobeFps.Parse(val), NumberStyles.Float, CultureInfo.InvariantCulture, out double af) && double.IsFinite(af) && af > 0)
+                            avgFps = af;
+                        break;
+                    case "duration":
+                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double dur) && double.IsFinite(dur) && dur > 0)
+                            streamDur = dur;
+                        break;
+                    case "start_time":
+                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double st) && double.IsFinite(st))
+                            streamStart = st;
+                        break;
+                }
+            }
+
+            double? durationSec = streamDur ?? formatDur;
+            double? startTimeSec = streamStart ?? formatStart;
+            if (nbPackets < 2 || nbPackets > MemoryFramePlan.MaxInputFrames) return null;
+            if (rFps is not > 0 || avgFps is not > 0) return null;
+            // r_frame_rate 与 avg_frame_rate 必须一致（< 0.5% 偏差），排除隐性 VFR
+            if (Math.Abs(rFps.Value - avgFps.Value) / Math.Max(rFps.Value, avgFps.Value) >= 0.005) return null;
+            if (Math.Abs(j.InRate - rFps.Value) / rFps.Value >= 0.005) return null;
+            if (durationSec is not > 0) return null;
+            double expectedDur = nbPackets / j.InRate;
+            if (Math.Abs(durationSec.Value - expectedDur) > Math.Max(0.15, 2.5 / j.InRate)) return null;
+            // 允许常见 B 帧/音轨微偏移（[-0.001, 0.25]s）并透传 originUs 以保持音频对齐；更大偏移回退精确扫描
+            if (!startTimeSec.HasValue || startTimeSec.Value < -0.001 || startTimeSec.Value > 0.25) return null;
+            long originUs = Math.Abs(startTimeSec.Value) <= 0.001 ? 0 : (long)Math.Round(startTimeSec.Value * 1_000_000d);
+
+            int n = (int)nbPackets;
+            var pts = new List<long>(n);
+            var kept = new List<int>(n);
+            for (int i = 0; i < n; i++)
+            {
+                pts.Add((long)Math.Round(i * 1_000_000d / j.InRate));
+                kept.Add(i);
+            }
+            long endUs = (long)Math.Round(n * 1_000_000d / j.InRate);
+            if (endUs <= pts[^1]) endUs = pts[^1] + Math.Max(1, (long)Math.Round(1_000_000d / j.InRate));
+            long lastDurationUs = endUs - pts[^1];
+            var plan = new MemoryFramePlan(pts, kept, endUs, j.InRate, j.Interpolate,
+                j.Multiplier, j.Target, false);
+            if (plan.Timed) return null;
+            AppLogger.Info($"内存处理 · 快速时间轴探测完成（跳过二次解码）：{n} 帧 · {j.InRate:0.###} fps · {endUs / 1e6:0.###}s · 起点偏移 {originUs / 1e3:0.#}ms");
+            return new MemoryAnalysis(plan, new HashSet<int>(), n, lastDurationUs, originUs, FastProbed: true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    private static async Task<MemoryAnalysis> AnalyzeMemoryAsync(MemoryJob j, CancellationToken ct, bool allowFastProbe = true)
+    {
+        if (allowFastProbe)
+        {
+            var fast = await TryFastProbeMemoryAnalysisAsync(j, ct).ConfigureAwait(false);
+            if (fast != null) return fast;
+        }
         var d = j.Dedup;
         var clock = new MemoryClock();
         var history = d.History();

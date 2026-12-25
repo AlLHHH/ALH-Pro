@@ -49,8 +49,8 @@ public class UiPolishAndAvatarContractTests
     {
         string code = RepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
         string row = Slice(code,
-            "private static UIElement CreateDeviceCheckRow(AlhPro.Core.DeviceCheckLine line)",
-            "private string ComposeDeviceCheckTechnicalText()");
+            "internal static UIElement CreateDeviceCheckRow(AlhPro.Core.DeviceCheckLine line)",
+            "internal string ComposeDeviceCheckTechnicalText()");
         Assert.Contains("line.Tone == AlhPro.Core.DeviceCheckTone.Neutral ? \"○\" : \"●\"", row);
         Assert.Contains("Foreground = SafeBrush(\"AppTextBrush\")", row);
 
@@ -156,7 +156,7 @@ public class UiPolishAndAvatarContractTests
 
         string xaml = RepoFile("ImgUpscalerUI", "Views", "MainPage.xaml");
         string bottom = Slice(xaml, "<StackPanel Grid.Row=\"2\"", "<!-- ============ 左栏底部");
-        Assert.Equal(6, Regex.Matches(bottom, "<Button Content=\"").Count);
+        Assert.Equal(6, Regex.Matches(bottom, "<Button [^>]*Content=\"").Count);
         Assert.Equal(6, Regex.Matches(bottom, "Style=\"\\{StaticResource SidebarEntryButtonStyle\\}\"").Count);
         string afterSettings = Slice(bottom, "Content=\"设置\"", "Content=\"关于\"");
         Assert.Contains("Content=\"导出诊断包\"", afterSettings);
@@ -167,43 +167,26 @@ public class UiPolishAndAvatarContractTests
     }
 
     [Fact]
-    public void Settings_top_export_button_reuses_shared_guarded_export_method()
+    public void Settings_page_removes_duplicate_export_buttons_and_keeps_guarded_sidebar_export()
     {
         string code = RepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
-        string settings = Slice(code,
-            "private void Settings_Click(object sender, RoutedEventArgs e)",
-            "private void CoffeeCard_Click");
+        string settingsXaml = RepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml");
+        string settingsCs = RepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
 
-        int topIdx = settings.IndexOf("var topExportBtn = new Button", StringComparison.Ordinal);
-        int firstSectionIdx = settings.IndexOf("content.Children.Add(SectionTitle(\"默认打开应用时界面\"));", StringComparison.Ordinal);
-        Assert.True(topIdx >= 0, "找不到顶部导出诊断包按钮");
-        Assert.True(firstSectionIdx > topIdx, "顶部导出诊断包按钮必须在『默认打开应用时界面』之前");
-
-        string topBlock = Slice(settings, "var topExportBtn = new Button", "// ================= 常用：默认打开应用时界面");
-        Assert.Contains("Content = \"导出诊断包\"", topBlock);
-        Assert.Contains("HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left", topBlock);
-        Assert.Contains("ToolTipService.SetToolTip(topExportBtn", topBlock);
-        Assert.Contains("content.Children.Add(topExportBtn);", topBlock);
-        Assert.Contains("content.Children.Add(Divider());", topBlock);
-        Assert.DoesNotContain("AccentButtonStyle", topBlock);
+        // 已大刀阔斧精简：设置页内不再保留重复的导出诊断包按钮及手动日志天数/MB 下拉，仅保留左下角唯一入口。
+        Assert.DoesNotContain("topExportBtn", settingsXaml + settingsCs + code);
+        Assert.DoesNotContain("ExportDiagnosticPackageAsync", settingsCs);
+        Assert.DoesNotContain("daysCombo", settingsXaml + settingsCs);
+        Assert.DoesNotContain("mbCombo", settingsXaml + settingsCs);
+        Assert.Contains("如需反馈问题，可点击左下角「导出诊断包」一键打包", settingsXaml);
 
         string fn = Slice(code, "private async void ExportDiagnostic_Click", "private void Settings_Click");
         Assert.Contains("await ExportDiagnosticPackageAsync();", fn);
         Assert.Contains("if (_diagExporting) return;", fn);
         Assert.Contains("_diagExporting = true;", fn);
         Assert.Contains("SidebarDiagnosticButton.IsEnabled = false;", fn);
-        Assert.Contains("topExportBtn.IsEnabled = false;", fn);
-        Assert.Contains("exportBtn.IsEnabled = false;", fn);
         Assert.Contains("_diagExporting = false;", fn);
         Assert.Contains("SidebarDiagnosticButton.IsEnabled = true;", fn);
-        Assert.Contains("topExportBtn.IsEnabled = true;", fn);
-        Assert.Contains("exportBtn.IsEnabled = true;", fn);
-        Assert.Contains("topExportBtn.Click += async (_, _) => await ExportDiagnosticPackageAsync(topExportBtn, exportBtn);", settings);
-        Assert.Contains("exportBtn.Click += async (_, _) => await ExportDiagnosticPackageAsync(topExportBtn, exportBtn);", settings);
-
-        // 原有底部按钮保留，提示串不变(DeviceCheckUiRegressionTests 也钉住)。
-        Assert.Contains("var exportBtn = new Button { Content = \"导出诊断包(zip)\"", settings);
-        Assert.Contains("排查问题可导出诊断包(zip)，重新检测只查显卡与组件，不探测视频硬编码。", settings);
     }
 
     [Fact]

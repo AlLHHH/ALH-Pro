@@ -60,7 +60,7 @@ public class TempDirAndOutputKeepTests
     [Fact]
     public void 设置页选临时目录_必须过准入闸门_不许挑到就写进设置()
     {
-        string mp = StripLineComments(ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
+        string mp = StripLineComments(ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs"));
         Assert.Contains("AlhPro.Core.CustomTempRoot.Check(", mp);
         Assert.Contains("AlhPro.Core.CustomTempRoot.MarkerFileName", mp);
         Assert.Contains("AlhPro.Core.CustomTempRoot.SuggestedSubDirName", mp);

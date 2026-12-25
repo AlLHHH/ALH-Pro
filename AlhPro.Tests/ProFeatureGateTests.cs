@@ -38,9 +38,12 @@ public class ProFeatureGateTests
         Assert.Contains("HideProFeatures = d.HideProFeatures;", settings);
         Assert.Contains("HideProFeatures = HideProFeatures,", settings);
         var main = Read("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
-        Assert.Contains("Content = \"隐藏专业版功能\"", main);
-        Assert.Contains("IsChecked = AppSettings.HideProFeatures", main);
-        Assert.Matches(@"AppSettings.HideProFeatures = hidePro.IsChecked == true;\s*AppSettings.Save\(\);", main);
+        var settingsXaml = Read("ImgUpscalerUI", "Views", "SettingsView.xaml");
+        var settingsCs = Read("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
+        Assert.Contains("Text=\"隐藏专业版功能\"", settingsXaml);
+        Assert.Contains("HideProToggle.IsOn = AppSettings.HideProFeatures;", settingsCs);
+        Assert.Matches(@"AppSettings\.HideProFeatures = HideProToggle\.IsOn;\s*AppSettings\.Save\(\);", settingsCs);
+        Assert.Contains("_host.RefreshAllProVisibility();", settingsCs);
         foreach (var field in new[] { "_videoView", "_upView", "_cutView", "_audioView" })
         {
             Assert.Contains(field + "?.RefreshProVisibility();", main);
@@ -169,6 +172,8 @@ public class ProFeatureGateTests
         string cutoutXaml = Read("ImgUpscalerUI", "Views", "CutoutView.xaml");
         string cutoutCs = Read("ImgUpscalerUI", "Views", "CutoutView.xaml.cs");
         string mainCs = Read("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
+        string settingsUi = Read("ImgUpscalerUI", "Views", "SettingsView.xaml")
+            + Read("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
 
         // 视频超分展示项由统一列表构建；XAML 保留补帧的 5 个专业版模型项，
         // 以及 2 个专业版导出码率项和去重的“更多”（帧率/8x 及以上保持免费）。
@@ -205,18 +210,18 @@ public class ProFeatureGateTests
         Assert.DoesNotContain("ProBrushFixBtn", cutoutXaml + cutoutCs);
 
         // 设置页非模型独立专业版占位（外观/TensorRT）已移除，保留默认关闭的 CPU 软编开关。
-        Assert.DoesNotContain("appearanceProBtn", mainCs);
-        Assert.DoesNotContain("外观与语言", mainCs);
-        Assert.DoesNotContain("启用 NVIDIA TensorRT-RTX 加速", mainCs);
-        Assert.DoesNotContain("TensorRT", mainCs);
-        Assert.Contains("无硬件编码器时允许 CPU 软编导出（较慢）", mainCs);
-        Assert.Contains("AppSettings.AllowCpuVideoEncode", mainCs);
-        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(true)", mainCs);
+        Assert.DoesNotContain("appearanceProBtn", mainCs + settingsUi);
+        Assert.DoesNotContain("外观与语言", mainCs + settingsUi);
+        Assert.DoesNotContain("启用 NVIDIA TensorRT-RTX 加速", mainCs + settingsUi);
+        Assert.DoesNotContain("TensorRT", mainCs + settingsUi);
+        Assert.Contains("无硬件编码器时允许 CPU 软编导出（较慢）", settingsUi);
+        Assert.Contains("AppSettings.AllowCpuVideoEncode", settingsUi);
+        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(on)", settingsUi);
 
         // 红线：免费版绝不带入 Max 独有底层文件
         Assert.False(File.Exists(Path.Combine(RepoRoot(), "ImgUpscalerUI", "ZeroDiskPipeline.cs")));
         Assert.False(File.Exists(Path.Combine(RepoRoot(), "ImgUpscalerUI", "TensorRtRtxEp.cs")));
-        Assert.Contains("<Version>1.5.0</Version>", Read("ImgUpscalerUI", "ImgUpscalerUI.csproj"));
+        Assert.Contains("<Version>1.5.1</Version>", Read("ImgUpscalerUI", "ImgUpscalerUI.csproj"));
 
         // 新版视频对比预览 UI 已迁移到免费版
         Assert.Contains("x:Name=\"PreviewSegHost\"", videoXaml);

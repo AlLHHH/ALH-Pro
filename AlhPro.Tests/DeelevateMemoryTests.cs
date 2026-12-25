@@ -80,12 +80,10 @@ public class DeelevateMemoryTests
     [Fact]
     public void Settings_offers_a_one_click_fix_when_the_process_is_elevated()
     {
-        string page = Read("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
-        Assert.Contains("修复拖放(以普通权限重启)", page);
-        int idx = page.IndexOf("修复拖放(以普通权限重启)", StringComparison.Ordinal);
-        Assert.True(idx > 0);
-        string near = page.Substring(Math.Max(0, idx - 600), Math.Min(1200, page.Length - Math.Max(0, idx - 600)));
-        Assert.Contains("DeElevate.IsElevated()", near);            // 只对提权进程显示
-        Assert.Contains("TryRelaunchAsMediumIntegrity()", near);     // 走的是能把令牌降级的那条路
+        string page = Read("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
+        string xaml = Read("ImgUpscalerUI", "Views", "SettingsView.xaml");
+        Assert.Contains("以普通权限重启", xaml);
+        Assert.Contains("DeElevate.IsElevated()", page);            // 只对提权进程显示
+        Assert.Contains("TryRelaunchAsMediumIntegrity()", page);     // 走的是能把令牌降级的那条路
     }
 }

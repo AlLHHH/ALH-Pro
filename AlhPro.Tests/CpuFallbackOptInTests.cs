@@ -163,11 +163,12 @@ public class CpuFallbackOptInTests
         Assert.Contains("public bool AllowCpuVideoEncode { get; set; }", settings);
         Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(AllowCpuVideoEncode)", settings);
 
-        string ui = ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
+        string ui = ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml")
+            + ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
         Assert.Contains("无硬件编码器时允许 CPU 软编导出（较慢）", ui);
-        Assert.Contains("默认关闭（防误落 CPU 变慢）", ui);
+        Assert.Contains("默认关闭防误变慢", ui);
         Assert.Contains("AppSettings.AllowCpuVideoEncode", ui);
-        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(true)", ui);
+        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(on)", ui);
 
         // 接线:无硬编闸门/硬编预检全败/编码阶段失败都只在显式开启时回退 CPU
         string vs = ReadRepoFile("ImgUpscalerUI", "VideoService.cs");

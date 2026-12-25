@@ -44,4 +44,66 @@ public class MemoryVideoLimitsTests
     [InlineData("Failed to initialise encoder", false)]
     public void OnlyStorageFailuresSuppressCompatibilityRetry(string line, bool permanent)
         => Assert.Equal(permanent, MemoryVideoLimits.IsStorageFailure(line));
+
+    [Theory]
+    [InlineData("realesr-animevideov3", 2, 512, 6.0, 256, 10, 4)]
+    [InlineData("realesr-animevideov3", 3, 512, 4.0, 256, 10, 2)]
+    [InlineData("realesr-animevideov3", 2, 384, 3.0, 256, 10, 1)]
+    [InlineData("realesr-animevideov3", 2, 160, 3.0, 192, 10, 1)]
+    [InlineData("realesrgan-x4plus", 4, 512, 6.0, 256, 12, 2)]
+    [InlineData("realesrgan-x4plus-anime", 4, 512, 8.0, 256, 12, 2)]
+    [InlineData("realesrgan-x4plus", 4, 512, 3.0, 256, 12, 1)]
+    [InlineData("models-se:-1", 2, 512, 6.0, 256, 12, 2)]
+    public void ResolveTilePlanUsesL2FriendlyTilesAndSafeConcurrency(
+        string model, int nativeScale, int baseTile, double vramGb, int expectedTile, int expectedOverlap, int expectedParallel)
+    {
+        var plan = MemoryVideoLimits.ResolveTilePlan(
+            1920, 1080, "realesrgan", model, nativeScale, baseTile, vramGb);
+        Assert.Equal(expectedTile, plan.TileSize);
+        Assert.Equal(expectedOverlap, plan.TileOverlap);
+        Assert.Equal(expectedParallel, plan.ParallelTiles);
+
+        var (tile, overlap) = MemoryVideoLimits.ResolveTileAndOverlap(
+            1920, 1080, "realesrgan", model, nativeScale, baseTile, vramGb);
+        Assert.Equal(expectedTile, tile);
+        Assert.Equal(expectedOverlap, overlap);
+    }
+
+    [Theory]
+    [InlineData(2, 96, 48)]
+    [InlineData(4, 96, 24)]
+    [InlineData(8, 96, 12)]
+    [InlineData(12, 96, 8)]
+    [InlineData(16, 96, 6)]
+    public void MicroWindowSourceFramesCapsOutputFramesAndKeepsAtLeastTwo(int multiplier, int cap, int expectedSources)
+    {
+        int sources = MemoryVideoLimits.PlanMicroWindowSourceFrames(multiplier, cap);
+        Assert.Equal(expectedSources, sources);
+        Assert.True(sources >= 2);
+        Assert.True((sources - 1) * multiplier + 1 <= cap);
+    }
+
+    private sealed class MemoryVideoOutputException(string message) : System.IO.IOException(message);
+
+    [Fact]
+    public void ResolveTilePlanCapsConcurrencyOnNonNvidiaAdapters()
+    {
+        var nv = MemoryVideoLimits.ResolveTilePlan(1920, 1080, "realesrgan", "realesr-animevideov3", 2, 512, 6.0, preferHighConcurrency: true);
+        var other = MemoryVideoLimits.ResolveTilePlan(1920, 1080, "realesrgan", "realesr-animevideov3", 2, 512, 6.0, preferHighConcurrency: false);
+        Assert.Equal((256, 10, 4), nv);
+        Assert.Equal((256, 10, 2), other);
+    }
+
+    [Fact]
+    public void PickPipelineExceptionPrioritizesRootCauseOverCascadedCancellation()
+    {
+        var cancel = new OperationCanceledException("decode canceled");
+        var ioErr = new System.IO.IOException("generic io");
+        var diskFull = new MemoryVideoOutputException("disk full");
+
+        Assert.Same(diskFull, MemoryVideoLimits.PickPipelineException(new Exception[] { cancel, ioErr, diskFull }, outerCanceled: false));
+        Assert.Same(ioErr, MemoryVideoLimits.PickPipelineException(new Exception[] { cancel, ioErr }, outerCanceled: false));
+        Assert.Same(cancel, MemoryVideoLimits.PickPipelineException(new Exception[] { diskFull, cancel }, outerCanceled: true));
+        Assert.Null(MemoryVideoLimits.PickPipelineException(Array.Empty<Exception>(), outerCanceled: false));
+    }
 }

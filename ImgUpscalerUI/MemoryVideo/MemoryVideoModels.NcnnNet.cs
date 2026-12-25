@@ -27,8 +27,8 @@ internal sealed class NcnnNet : IDisposable
 
 	private readonly nint _opt;
 
-	// 构造、加载与推理共用同一个 gate。构造完成前不允许退出线程销毁 net。
-	private readonly SemaphoreSlim _gate = new SemaphoreSlim(0, 1);
+	// 构造、加载与销毁独占写锁；多线程并发 Tile 推理共享读锁（允许同一 Net 并行执行多个 Extractor）。
+	private readonly ReaderWriterLockSlim _gate = new ReaderWriterLockSlim(LockRecursionPolicy.NoRecursion);
 
 	private readonly List<nint> _nativeStrings = new List<nint>();
 
@@ -102,6 +102,7 @@ internal sealed class NcnnNet : IDisposable
 		{
 			throw new InvalidOperationException("ncnn_net_create 返回空指针");
 		}
+		_gate.EnterWriteLock();
 		try
 		{
 			_opt = lib.NetGetOption(_net);
@@ -127,6 +128,11 @@ internal sealed class NcnnNet : IDisposable
 			if (options.UseVulkan)
 			{
 				EnableVulkanOrFallback(options);
+				if (UsesVulkan)
+				{
+					// 启用本地池分配器，实测可减少分块与整帧切换时的 Vulkan 分配开销
+					_lib.OptionSetUseLocalPoolAllocator?.Invoke(_opt, 1);
+				}
 			}
 			else
 			{
@@ -162,7 +168,7 @@ internal sealed class NcnnNet : IDisposable
 			RequestDispose();
 			throw;
 		}
-		finally { EndUse(); }
+		finally { EndWriteUse(); }
 	}
 
 	/// <summary>
@@ -307,13 +313,13 @@ internal sealed class NcnnNet : IDisposable
 
 	private void LoadModel(byte[] param, byte[] bin)
 	{
-		_gate.Wait();
+		_gate.EnterWriteLock();
 		try
 		{
 			ThrowIfDisposed();
 			LoadModelCore(param, bin);
 		}
-		finally { EndUse(); }
+		finally { EndWriteUse(); }
 	}
 
 	private void LoadModelCore(byte[] param, byte[] bin)
@@ -356,9 +362,36 @@ internal sealed class NcnnNet : IDisposable
 
 	internal float[] Run(IReadOnlyList<NcnnMat> inputs, CancellationToken ct, ref float[] array, out int outW, out int outH, out int outC)
 	{
-		outW = 0;
-		outH = 0;
-		outC = 0;
+		int capW = 0, capH = 0, capC = 0;
+		float[] result = array;
+		RunAndConsume(inputs, ct, (dataPtr, w, h, c, cstep) =>
+		{
+			long plane = (long)w * h;
+			if (result.Length < plane * c) result = new float[checked((int)(plane * c))];
+			for (int j = 0; j < c; j++)
+			{
+				checked
+				{
+					Marshal.Copy(IntPtr.Add(dataPtr, (int)(j * cstep * 4)), result, (int)(j * plane), (int)plane);
+				}
+			}
+			capW = w;
+			capH = h;
+			capC = c;
+		});
+		array = result;
+		outW = capW;
+		outH = capH;
+		outC = capC;
+		return array;
+	}
+
+	/// <summary>
+	/// 执行推理并在释放原生输出 Mat 前把 (dataPtr, w, h, c, cstep) 直接交给消费回调，
+	/// 避免高分辨率下逐帧高达数十 MB 的 Marshal.Copy 托管数组往返。
+	/// </summary>
+	internal void RunAndConsume(IReadOnlyList<NcnnMat> inputs, CancellationToken ct, Action<nint, int, int, int, long> consume)
+	{
 		ThrowIfDisposed();
 		if (_inputNames.Length == 0)
 		{
@@ -368,7 +401,7 @@ internal sealed class NcnnNet : IDisposable
 		{
 			throw new InvalidOperationException($"输入数量不匹配：模型需要 {_inputNames.Length} 个，实际 {inputs.Count} 个");
 		}
-		_gate.Wait(ct);
+		EnterReadUse(ct);
 		nint zero = IntPtr.Zero;
 		nint mat = IntPtr.Zero;
 		nint dst = IntPtr.Zero;
@@ -376,9 +409,7 @@ internal sealed class NcnnNet : IDisposable
 		{
 			ThrowIfDisposed();
 			ct.ThrowIfCancellationRequested();
-			// 每次推理新建 extractor：缓存 extractor 会复用上一次的 blob，导致 RIFE 不同 t
-			// 输出完全相同、IFRNet t=1 端点失真。输入 Mat 在 Run 返回前一直由调用方持有，
-			// 不需要 clone；权重由 _binPin 保活，避免二次推理读到被 GC 搬移的地址。
+			// 每次推理新建 extractor：缓存 extractor 会复用上一次的 blob，导致 RIFE 不同 t 输出相同。
 			zero = _lib.ExtractorCreate(_net);
 			if (zero == IntPtr.Zero)
 			{
@@ -436,18 +467,7 @@ internal sealed class NcnnNet : IDisposable
 			{
 				throw new InvalidOperationException($"输出过大 {num6}x{num7}x{num8}");
 			}
-			if (array.Length < num10 * num8) array = new float[checked((int)(num10 * num8))];
-			for (int j = 0; j < num8; j++)
-			{
-				checked
-				{
-					Marshal.Copy(IntPtr.Add(num11, (int)(j * num9 * 4)), array, (int)(j * num10), (int)num10);
-				}
-			}
-			outW = num6;
-			outH = num7;
-			outC = num8;
-			return array;
+			consume(num11, num6, num7, num8, num9);
 		}
 		finally
 		{
@@ -481,7 +501,7 @@ internal sealed class NcnnNet : IDisposable
 				{
 				}
 			}
-			EndUse();
+			EndReadUse();
 		}
 	}
 
@@ -533,9 +553,24 @@ internal sealed class NcnnNet : IDisposable
 
 	private void RequestDispose() => Interlocked.Exchange(ref _disposeState, 1);
 
-	private void EndUse()
+	private void EnterReadUse(CancellationToken ct)
 	{
-		_gate.Release();
+		while (!_gate.TryEnterReadLock(50))
+		{
+			ct.ThrowIfCancellationRequested();
+			ThrowIfDisposed();
+		}
+	}
+
+	private void EndReadUse()
+	{
+		_gate.ExitReadLock();
+		if (Volatile.Read(ref _disposeState) != 0) TryDispose(TimeSpan.Zero);
+	}
+
+	private void EndWriteUse()
+	{
+		_gate.ExitWriteLock();
 		if (Volatile.Read(ref _disposeState) != 0) TryDispose(TimeSpan.Zero);
 	}
 
@@ -549,7 +584,7 @@ internal sealed class NcnnNet : IDisposable
 	private bool TryDispose(TimeSpan remaining)
 	{
 		if (_disposed) return true;
-		if (!_gate.Wait(remaining)) return false;
+		if (!_gate.TryEnterWriteLock(remaining)) return false;
 		try
 		{
 			if (_disposed) return true;
@@ -586,8 +621,8 @@ internal sealed class NcnnNet : IDisposable
 		}
 		finally
 		{
-			// 排队中的调用仍须取得 gate 并检查停止标记，不能提前 Dispose 信号量。
-			_gate.Release();
+			// 排队中的调用仍须取得锁并检查停止标记，不能提前 Dispose 读写锁。
+			_gate.ExitWriteLock();
 		}
 	}
 }
@@ -658,6 +693,127 @@ internal sealed class NcnnMat : IDisposable
 				new Span<byte>(ptr, checked((int)(num2 * 4))).Clear();
 				Buffer.MemoryCopy(ptr2 + i * num, ptr, num * 4, num * 4);
 			}
+		}
+	}
+
+	/// <summary>直接将 RGB24 分块写入原生 3 通道 NCHW Mat（零托管 float[] 中转、零预清零，按需启用行并行）。</summary>
+	internal unsafe void WriteRgbTile(byte[] rgb, int fullW, int fullH, int x0, int y0, int tileW, int tileH, int padLeft, int padTop, bool allowParallel = true)
+	{
+		if (Channels != 3)
+		{
+			throw new InvalidOperationException($"WriteRgbTile 仅支持 3 通道 Mat，实际 {Channels}");
+		}
+		if (Width < tileW + padLeft || Height < tileH + padTop)
+		{
+			throw new ArgumentException($"tensor {Width}x{Height} 小于块 {tileW}x{tileH}+pad({padLeft},{padTop})");
+		}
+		long cstep = (long)_lib.MatGetCStep(Ptr);
+		long plane = (long)Width * Height;
+		if (cstep < plane)
+		{
+			throw new InvalidOperationException($"输入通道步长异常 cstep={cstep}, plane={plane}");
+		}
+		nint p0 = _lib.MatGetChannelData(Ptr, 0);
+		nint p1 = _lib.MatGetChannelData(Ptr, 1);
+		nint p2 = _lib.MatGetChannelData(Ptr, 2);
+		if (p0 == IntPtr.Zero || p1 == IntPtr.Zero || p2 == IntPtr.Zero)
+		{
+			throw new InvalidOperationException("输入 Mat 通道指针为空");
+		}
+		int maxX = x0 + tileW - 1;
+		int maxY = y0 + tileH - 1;
+		int innerStartX = padLeft;
+		int innerEndX = padLeft + tileW;
+		int w = Width;
+		int h = Height;
+		const float inv255 = 1f / 255f;
+
+		fixed (byte* rgbBase = rgb)
+		{
+			byte* srcBase = rgbBase;
+			float* c0Base = (float*)p0;
+			float* c1Base = (float*)p1;
+			float* c2Base = (float*)p2;
+
+			void WriteRow(int ty)
+			{
+				int sy = y0 + ty - padTop;
+				if (sy < y0) sy = y0; else if (sy > maxY) sy = maxY;
+				byte* srcRow = srcBase + (long)sy * fullW * 3;
+				int dstOff = ty * w;
+				float* rPtr = c0Base + dstOff;
+				float* gPtr = c1Base + dstOff;
+				float* bPtr = c2Base + dstOff;
+
+				int tx = 0;
+				// 左侧 padding：按 x0 边缘复制
+				if (innerStartX > 0)
+				{
+					byte* edge = srcRow + x0 * 3;
+					float er = edge[0] * inv255;
+					float eg = edge[1] * inv255;
+					float eb = edge[2] * inv255;
+					for (; tx < innerStartX; tx++)
+					{
+						rPtr[tx] = er;
+						gPtr[tx] = eg;
+						bPtr[tx] = eb;
+					}
+				}
+				// 中间有效像素：无分支连续读取
+				byte* p = srcRow + x0 * 3;
+				for (; tx < innerEndX; tx++, p += 3)
+				{
+					rPtr[tx] = p[0] * inv255;
+					gPtr[tx] = p[1] * inv255;
+					bPtr[tx] = p[2] * inv255;
+				}
+				// 右侧 padding：按 maxX 边缘复制
+				if (tx < w)
+				{
+					byte* edge = srcRow + maxX * 3;
+					float er = edge[0] * inv255;
+					float eg = edge[1] * inv255;
+					float eb = edge[2] * inv255;
+					for (; tx < w; tx++)
+					{
+						rPtr[tx] = er;
+						gPtr[tx] = eg;
+						bPtr[tx] = eb;
+					}
+				}
+			}
+
+			if (allowParallel && h >= 128)
+			{
+				System.Threading.Tasks.Parallel.For(0, h, WriteRow);
+			}
+			else
+			{
+				for (int ty = 0; ty < h; ty++) WriteRow(ty);
+			}
+		}
+	}
+
+	/// <summary>快速填充全部元素为同一浮点值（优先调用 ncnn_mat_fill_float，无导出时回退 Span.Fill）。</summary>
+	internal unsafe void Fill(float value)
+	{
+		if (_lib.MatFillFloat != null)
+		{
+			_lib.MatFillFloat(Ptr, value);
+			return;
+		}
+		long cstep = (long)_lib.MatGetCStep(Ptr);
+		long plane = (long)Width * Height;
+		if (cstep < plane)
+		{
+			throw new InvalidOperationException($"填充步长异常 cstep={cstep}, plane={plane}");
+		}
+		for (int i = 0; i < Channels; i++)
+		{
+			nint ptr = _lib.MatGetChannelData(Ptr, i);
+			if (ptr == IntPtr.Zero) throw new InvalidOperationException($"Mat 通道 {i} 取不到数据指针");
+			new Span<float>((void*)ptr, checked((int)plane)).Fill(value);
 		}
 	}
 

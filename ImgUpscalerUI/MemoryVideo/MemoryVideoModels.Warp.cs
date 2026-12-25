@@ -211,18 +211,28 @@ internal static unsafe class NcnnWarpLayer
                 return -1;
             }
 
-            if (plane >= 262144 && c > 1)
+            if (plane >= 65536)
             {
-                Parallel.For(0, c, q => WarpChannel(
-                    (float*)imgPtrs[q], (float*)fxPtr, (float*)fyPtr,
-                    outBase + q * cstep, w, h));
+                int bands = Math.Clamp(Environment.ProcessorCount, 2, 16);
+                int rowsPerBand = Math.Max(8, (h + bands - 1) / bands);
+                int bandCount = (h + rowsPerBand - 1) / rowsPerBand;
+                int totalTasks = c * bandCount;
+                Parallel.For(0, totalTasks, taskIdx =>
+                {
+                    int q = taskIdx / bandCount;
+                    int b = taskIdx % bandCount;
+                    int yStart = b * rowsPerBand;
+                    int yEnd = Math.Min(h, yStart + rowsPerBand);
+                    WarpChannelRows((float*)imgPtrs[q], (float*)fxPtr, (float*)fyPtr,
+                        outBase + q * cstep, w, h, yStart, yEnd);
+                });
             }
             else
             {
                 for (int q = 0; q < c; q++)
                 {
-                    WarpChannel((float*)imgPtrs[q], (float*)fxPtr, (float*)fyPtr,
-                        outBase + q * cstep, w, h);
+                    WarpChannelRows((float*)imgPtrs[q], (float*)fxPtr, (float*)fyPtr,
+                        outBase + q * cstep, w, h, 0, h);
                 }
             }
 
@@ -246,35 +256,37 @@ internal static unsafe class NcnnWarpLayer
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static int OnForwardInplaceN(IntPtr layer, IntPtr bottomTops, int n, IntPtr opt) => -1;
 
-    private static void WarpChannel(float* image, float* fx, float* fy, float* output, int w, int h)
+    private static void WarpChannelRows(float* image, float* fx, float* fy, float* output, int w, int h, int yStart, int yEnd)
     {
-        int idx = 0;
-        for (int y = 0; y < h; y++)
+        int maxX = w - 1;
+        int maxY = h - 1;
+        for (int y = yStart; y < yEnd; y++)
         {
-            for (int x = 0; x < w; x++, idx++)
+            int rowOff = y * w;
+            for (int x = 0; x < w; x++)
             {
-                float flowX = fx[idx];
-                float flowY = fy[idx];
-                float sampleX = x + flowX;
-                float sampleY = y + flowY;
+                int idx = rowOff + x;
+                float sampleX = x + fx[idx];
+                float sampleY = y + fy[idx];
 
-                int x0 = (int)MathF.Floor(sampleX);
-                int y0 = (int)MathF.Floor(sampleY);
-                int x1 = x0 + 1;
-                int y1 = y0 + 1;
-                if (x0 < 0) x0 = 0; else if (x0 > w - 1) x0 = w - 1;
-                if (y0 < 0) y0 = 0; else if (y0 > h - 1) y0 = h - 1;
-                if (x1 < 0) x1 = 0; else if (x1 > w - 1) x1 = w - 1;
-                if (y1 < 0) y1 = 0; else if (y1 > h - 1) y1 = h - 1;
-
+                int x0 = (int)sampleX;
+                if (sampleX < x0) x0--;
+                int y0 = (int)sampleY;
+                if (sampleY < y0) y0--;
                 float alpha = sampleX - x0;
                 float beta = sampleY - y0;
-                int i00 = y0 * w + x0;
-                int i01 = y0 * w + x1;
-                int i10 = y1 * w + x0;
-                int i11 = y1 * w + x1;
-                float v0 = image[i00] * (1f - alpha) + image[i01] * alpha;
-                float v1 = image[i10] * (1f - alpha) + image[i11] * alpha;
+
+                int cx0 = x0 < 0 ? 0 : (x0 > maxX ? maxX : x0);
+                int cy0 = y0 < 0 ? 0 : (y0 > maxY ? maxY : y0);
+                int x1 = x0 + 1;
+                int y1 = y0 + 1;
+                int cx1 = x1 < 0 ? 0 : (x1 > maxX ? maxX : x1);
+                int cy1 = y1 < 0 ? 0 : (y1 > maxY ? maxY : y1);
+
+                int r0 = cy0 * w;
+                int r1 = cy1 * w;
+                float v0 = image[r0 + cx0] * (1f - alpha) + image[r0 + cx1] * alpha;
+                float v1 = image[r1 + cx0] * (1f - alpha) + image[r1 + cx1] * alpha;
                 output[idx] = v0 * (1f - beta) + v1 * beta;
             }
         }

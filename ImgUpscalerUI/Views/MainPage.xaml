@@ -130,7 +130,7 @@
                     <!-- 与左上角那块同一个目的地(都走 MainPage.xaml.cs 的 OpenWebsite → WebsiteUrl) -->
                     <Button Content="官方网站" Click="Website_Click" Style="{StaticResource SidebarEntryButtonStyle}"
                             ToolTipService.ToolTip="ALH Pro 官方网站:下载最新版 / 更新公告 / 常见问题(alhpro.cn)"/>
-                    <Button Content="设置" Click="Settings_Click" Style="{StaticResource SidebarEntryButtonStyle}"
+                    <Button x:Name="SidebarSettingsButton" Content="设置" Click="Settings_Click" Style="{StaticResource SidebarEntryButtonStyle}"
                             ToolTipService.ToolTip="设置:默认页面、计算设备、安全渲染、诊断日志等"/>
                     <Button Content="导出诊断包" x:Name="SidebarDiagnosticButton" Click="ExportDiagnostic_Click"
                             Style="{StaticResource SidebarEntryButtonStyle}"

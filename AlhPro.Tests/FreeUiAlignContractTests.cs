@@ -99,9 +99,9 @@ public class FreeUiAlignContractTests
         // 品牌图标保留。
         Assert.Contains("x:Name=\"NavLogoIcon\"", xaml);
 
-        // 6 个纯文字底栏入口。
+        // 6 个纯文字底栏入口（Settings 按钮补了 x:Name 供选中态高亮）。
         var bottom = Slice(xaml, "<StackPanel Grid.Row=\"2\"", "<!-- ============ 左栏底部");
-        Assert.Equal(6, Regex.Matches(bottom, "<Button Content=\"").Count);
+        Assert.Equal(6, Regex.Matches(bottom, "<Button [^>]*Content=\"").Count);
         foreach (var label in new[] { "赞助作者", "官方Q群", "官方网站", "设置", "导出诊断包", "关于" })
             Assert.Contains($"Content=\"{label}\"", bottom);
 
@@ -114,18 +114,19 @@ public class FreeUiAlignContractTests
     public void MainPage_settings_removes_non_model_pro_placeholders_and_keeps_cpu_fallback_switch()
     {
         var code = RepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs");
+        var settingsUi = RepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml")
+            + RepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs");
 
         // 主人裁决「全收紧」：设置页只保留免费设置与模型相关金标，非模型独立专业版占位必须彻底移除。
-        Assert.DoesNotContain("appearanceProBtn", code);
-        Assert.DoesNotContain("外观与语言", code);
-        Assert.DoesNotContain("启用 NVIDIA TensorRT-RTX 加速", code);
-        Assert.DoesNotContain("TensorRT", code);
+        Assert.DoesNotContain("appearanceProBtn", code + settingsUi);
+        Assert.DoesNotContain("外观与语言", code + settingsUi);
+        Assert.DoesNotContain("启用 NVIDIA TensorRT-RTX 加速", code + settingsUi);
+        Assert.DoesNotContain("TensorRT", code + settingsUi);
 
         // 视频页默认关闭的 CPU 软编开关仍保留，并继续同步到 CpuFallbackPolicy。
-        Assert.Contains("Content = \"无硬件编码器时允许 CPU 软编导出（较慢）\"", code);
-        Assert.Contains("AppSettings.AllowCpuVideoEncode", code);
-        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(true)", code);
-        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(false)", code);
+        Assert.Contains("Text=\"无硬件编码器时允许 CPU 软编导出（较慢）\"", settingsUi);
+        Assert.Contains("AppSettings.AllowCpuVideoEncode", settingsUi);
+        Assert.Contains("CpuFallbackPolicy.SetCpuFallbackAllowed(on)", settingsUi);
     }
 
     // ---------- 2) 四页视觉通顶与 322 宽左栏（与 Max 对齐）----------
@@ -497,10 +498,10 @@ public class FreeUiAlignContractTests
     // ---------- 版本契约 ----------
 
     [Fact]
-    public void Project_version_stays_1_5_0()
+    public void Project_version_stays_1_5_1()
     {
         var csproj = RepoFile("ImgUpscalerUI", "ImgUpscalerUI.csproj");
-        Assert.Contains("<Version>1.5.0</Version>", csproj);
+        Assert.Contains("<Version>1.5.1</Version>", csproj);
     }
 
     // ---------- 数据与断言辅助 ----------

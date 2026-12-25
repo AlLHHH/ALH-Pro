@@ -424,6 +424,9 @@ internal sealed class MemoryVideoModelOptions
     /// <summary>分块重叠（输入像素）。0=按块大小自动。</summary>
     public int TileOverlap { get; init; }
 
+    /// <summary>Vulkan 超分时的同网络并行分块线程数（1..4，默认 1；CPU 模式固定为 1）。</summary>
+    public int ParallelTiles { get; init; } = 1;
+
     public Action<string>? Log { get; init; }
 
     public CancellationToken CancellationToken { get; init; }

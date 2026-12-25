@@ -4,7 +4,7 @@
 
 所有处理在本机完成，不上传文件、不收集数据。界面为中文。
 
-当前版本 **v1.5.0**。官网 https://alhpro.cn ｜ 常见问题 https://alhpro.cn/faq.html ｜ 更新日志 https://alhpro.cn/changelog.html
+当前版本 **v1.5.1**。官网 https://alhpro.cn ｜ 常见问题 https://alhpro.cn/faq.html ｜ 更新日志 https://alhpro.cn/changelog.html
 
 版权声明见 `COPYRIGHT.txt`，许可全文见 `LICENSE`（GNU GPL v3），第三方组件许可见 `THIRD_PARTY_NOTICES.txt`。
 
@@ -56,7 +56,7 @@
 1. 安装后打开程序，左侧选择功能页，添加素材，调整参数，点开始处理。
 2. 动漫素材的常用组合是：启用去除重复帧（智能检测或动漫模式），再补帧（Real-RIFE v4.13）。
 
-v1.5.0 只需下载一个完整版安装包 `ALHPro_v1.5.0_Setup.exe`，内置全部免费引擎与模型。可从 [GitHub Releases](https://github.com/AlLHHH/ALH-Pro/releases/tag/v1.5.0) 下载，并按发布页提供的文件大小和 SHA-256 校验。
+v1.5.1 只需下载一个完整版安装包 `ALHPro_v1.5.1_Setup.exe`，内置全部免费引擎与模型。可从 [GitHub Releases](https://github.com/AlLHHH/ALH-Pro/releases/tag/v1.5.1) 下载，并按发布页提供的文件大小和 SHA-256 校验。
 
 安装包未做代码签名，首次运行时 Windows SmartScreen 会提示，点「更多信息」再点「仍要运行」。完整版体积较大，首次打开时安全软件会完整扫描一遍，双击后短暂没有反应属于正常。
 
@@ -79,7 +79,7 @@ v1.5.0 只需下载一个完整版安装包 `ALHPro_v1.5.0_Setup.exe`，内置�
 
 ### 抠图模型缺失怎么办
 
-抠图模型（`birefnet-lite.onnx`、`birefnet.onnx`、`isnet-general-use.onnx`、`u2net.onnx`、`u2netp.onnx`）已内置在安装包中，正常情况下不需要手动放置。若文件缺失或被安全软件隔离/误删，请重新运行 `ALHPro_v1.5.0_Setup.exe` 覆盖安装修复（不会丢失设置与输出文件）；若确认被安全软件隔离，请先从隔离区恢复或将程序目录加入信任后再覆盖安装。装好后打开 AI 抠图页，顶部不再出现「未找到抠图模型」的提示即为正常。
+抠图模型（`birefnet-lite.onnx`、`birefnet.onnx`、`isnet-general-use.onnx`、`u2net.onnx`、`u2netp.onnx`）已内置在安装包中，正常情况下不需要手动放置。若文件缺失或被安全软件隔离/误删，请重新运行 `ALHPro_v1.5.1_Setup.exe` 覆盖安装修复（不会丢失设置与输出文件）；若确认被安全软件隔离，请先从隔离区恢复或将程序目录加入信任后再覆盖安装。装好后打开 AI 抠图页，顶部不再出现「未找到抠图模型」的提示即为正常。
 
 ### 显卡说明
 

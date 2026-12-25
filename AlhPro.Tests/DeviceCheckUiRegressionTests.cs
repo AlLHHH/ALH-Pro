@@ -95,7 +95,7 @@ public class DeviceCheckUiRegressionTests
         Assert.DoesNotContain("recheckInProgress", code);
         Assert.DoesNotContain("OnVulkanRecheckDone", code);
 
-        string start = Slice(code, "private Task StartDeviceRecheckHostFlow()",
+        string start = Slice(code, "internal Task StartDeviceRecheckHostFlow()",
             "private async Task RunDeviceRecheckHostAsync(long generation)");
         string run = Slice(code, "private async Task RunDeviceRecheckHostAsync(long generation)",
             "private enum CheckFeatureKind");
@@ -119,25 +119,23 @@ public class DeviceCheckUiRegressionTests
     public void Settings_view_registers_and_unregisters_one_listener_and_guards_late_callbacks()
     {
         string code = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
-        string settings = Slice(code, "private void Settings_Click(object sender, RoutedEventArgs e)",
-            "private void CoffeeCard_Click");
-        Assert.Contains("Action hostRecheckListener = OnHostRecheckStateChanged;", settings);
-        Assert.Contains("RegisterSettingsRecheckListener(hostRecheckListener);", settings);
-        Assert.Contains("UnregisterSettingsRecheckListener(hostRecheckListener);", settings);
-        Assert.Contains("if (popupClosed) return;", settings);
-        Assert.Contains("void ApplyRecheckUiState()", settings);
-        Assert.Contains("recheckBtn.IsEnabled = !running;", settings);
-        Assert.Contains("检测中（显卡与组件）…", settings);
+        string settings = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs"));
+        Assert.Contains("_hostRecheckListener = OnHostRecheckStateChanged;", settings);
+        Assert.Contains("_host.RegisterSettingsRecheckListener(_hostRecheckListener);", settings);
+        Assert.Contains("_host.UnregisterSettingsRecheckListener(_hostRecheckListener);", settings);
+        Assert.Contains("if (_isUnloaded) return;", settings);
+        Assert.Contains("private void ApplyRecheckUiState()", settings);
+        Assert.Contains("RecheckBtn.IsEnabled = !running;", settings);
+        Assert.Contains("检测中…", settings);
         Assert.Contains("ReloadGpuChoices(running);", settings);
         Assert.Contains("RenderDeviceSummary(running);", settings);
-        Assert.Contains("StartDeviceRecheckHostFlow();", settings);
-        // 旧视图的晚到回调在 popupClosed 后直接返回；宿主通知走界面线程调度且处理失败结果。
+        Assert.Contains("_host.StartDeviceRecheckHostFlow();", settings);
         string notify = Slice(code, "private void NotifySettingsRecheckListeners()",
-            "private Task StartDeviceRecheckHostFlow()");
+            "internal Task StartDeviceRecheckHostFlow()");
         Assert.Contains("if (!dq.TryEnqueue(", notify);
         Assert.Contains("状态已复位", notify);
         Assert.Contains("catch (Exception ex)", notify);
-        string listeners = Slice(code, "private void RegisterSettingsRecheckListener(Action listener)",
+        string listeners = Slice(code, "internal void RegisterSettingsRecheckListener(Action listener)",
             "private void NotifySettingsRecheckListeners()");
         Assert.Contains("_settingsRecheckListeners.Add(listener)", listeners);
         Assert.Contains("_settingsRecheckListeners.Remove(listener)", listeners);
@@ -147,8 +145,8 @@ public class DeviceCheckUiRegressionTests
     public void Recheck_ui_shows_checking_and_never_exposes_old_card_names_or_registry_guesses()
     {
         string code = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
-        string build = Slice(code, "private System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
-            "private static UIElement CreateDeviceCheckRow(");
+        string build = Slice(code, "internal System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
+            "internal static UIElement CreateDeviceCheckRow(");
         Assert.Contains("bool checking = gpuChecking || recheck.Running;", build);
         Assert.Contains("string? gpuName = checking ? null : ResolveSelectedGpuName();", build);
         Assert.Contains("if (!checking)", build);
@@ -156,19 +154,18 @@ public class DeviceCheckUiRegressionTests
         Assert.Contains("new AlhPro.Core.DeviceCheckLine(\"模型与组件\", \"检测中\", AlhPro.Core.DeviceCheckTone.Neutral)", build);
 
         string choices = Slice(code,
-            "private static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()",
+            "internal static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()",
             "private static (System.Collections.Generic.List<string> labels, int recommended, System.Collections.Generic.List<int> ids) BuildGpuLabels()");
         Assert.Contains("if (ALHPro.VulkanCheck.IsRechecking) return (items, recommendedId);", choices);
         Assert.Contains("if (ALHPro.VulkanCheck.ProbeConcluded || ALHPro.VulkanCheck.Done) return (items, recommendedId);", choices);
 
-        string settings = Slice(code, "private void Settings_Click(object sender, RoutedEventArgs e)",
-            "private void CoffeeCard_Click");
-        Assert.Contains("gpuCombo.Items.Add(new ComboBoxItem { Content = \"检测中…\" });", settings);
-        Assert.Contains("gpuCombo.IsEnabled = false;", settings);
+        string settings = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs"));
+        Assert.Contains("GpuCombo.Items.Add(new ComboBoxItem { Content = \"检测中…\" });", settings);
+        Assert.Contains("GpuCombo.IsEnabled = false;", settings);
         Assert.Contains("return;", settings);
-        string gpuReload = Slice(settings, "void ReloadGpuChoices(bool checking)", "gpuCombo.SelectionChanged");
+        string gpuReload = Slice(settings, "private void ReloadGpuChoices(bool checking)", "private void GpuCombo_SelectionChanged");
         Assert.Contains("if (checking)", gpuReload);
-        Assert.Contains("gpuCombo.Items.Clear();", gpuReload);
+        Assert.Contains("GpuCombo.Items.Clear();", gpuReload);
         Assert.True(gpuReload.IndexOf("if (checking)", StringComparison.Ordinal)
                     < gpuReload.IndexOf("BuildGpuChoices()", StringComparison.Ordinal),
             "检测中分支必须先于 BuildGpuChoices 的注册表回退");
@@ -184,18 +181,17 @@ public class DeviceCheckUiRegressionTests
         Assert.Contains("failure = \"显卡检测失败：\" + BriefErrorText(ex);", run);
         Assert.Contains("failure = \"组件检查或自检报告保存失败：\" + BriefErrorText(ex);", run);
         Assert.Contains("NotifySettingsRecheckListeners();", run);
-        string start = Slice(code, "private Task StartDeviceRecheckHostFlow()",
+        string start = Slice(code, "internal Task StartDeviceRecheckHostFlow()",
             "private async Task RunDeviceRecheckHostAsync(long generation)");
         Assert.Contains("catch (Exception ex)", start);
         Assert.Contains("_deviceRecheckRunning = false;", start);
         Assert.Contains("_deviceRecheckFailure = \"重新检测启动失败：\" + BriefErrorText(ex);", start);
         Assert.Contains("NotifySettingsRecheckListeners();", start);
-        string settings = Slice(code, "private void Settings_Click(object sender, RoutedEventArgs e)",
-            "private void CoffeeCard_Click");
-        string apply = Slice(settings, "void ApplyRecheckUiState()", "void OnHostRecheckStateChanged()");
-        Assert.Contains("recheckBtn.IsEnabled = !running;", apply);
+        string settings = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml.cs"));
+        string apply = Slice(settings, "private void ApplyRecheckUiState()", "private void OnHostRecheckStateChanged()");
+        Assert.Contains("RecheckBtn.IsEnabled = !running;", apply);
         Assert.Contains("catch (Exception ex)", apply);
-        Assert.Contains("try { recheckBtn.IsEnabled = !running; } catch { }", apply);
+        Assert.Contains("try { RecheckBtn.IsEnabled = !running; } catch { }", apply);
         Assert.DoesNotContain("DispatcherQueue.TryEnqueue(() =>\n                {\n                    recheckInProgress", settings);
     }
 
@@ -205,7 +201,7 @@ public class DeviceCheckUiRegressionTests
     public void Technical_details_and_diagnostic_package_use_the_live_report_or_explicit_failure()
     {
         string code = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
-        string compose = Slice(code, "private string ComposeDeviceCheckTechnicalText()",
+        string compose = Slice(code, "internal string ComposeDeviceCheckTechnicalText()",
             "private void AppendDiagnosticVulkanReport(System.Text.StringBuilder info)");
         Assert.Contains("重新检测进行中", compose);
         Assert.Contains("本次手动重检失败", compose);
@@ -261,7 +257,7 @@ public class DeviceCheckUiRegressionTests
     {
         string code = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
         string fn = Slice(code, "private static (string name, bool ok)[] CheckFunctionsCore(out bool complete)",
-            "private static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()");
+            "internal static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()");
         Assert.Contains("ALHPro.DeviceUpscaleAvailability.Detect()", fn);
         Assert.Contains("bool ff = VideoService.FfmpegPath != null;", fn);
         Assert.Contains("list.Add((\"图片放大\", upscale.Photo));", fn);
@@ -296,8 +292,8 @@ public class DeviceCheckUiRegressionTests
         Assert.Contains("private static string FormatEngineLine", kinds);
         Assert.Contains("private static string FormatFeatureLine", kinds);
 
-        string build = Slice(code, "private System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
-            "private static UIElement CreateDeviceCheckRow(");
+        string build = Slice(code, "internal System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
+            "internal static UIElement CreateDeviceCheckRow(");
         Assert.Contains("FeatureSummaryName(name)", build);
         Assert.Contains("onlyOptionalMissing", build);
         Assert.Contains("\"选装未装：\"", build);
@@ -325,8 +321,8 @@ public class DeviceCheckUiRegressionTests
     public void Display_vram_and_weak_device_come_from_measured_evidence_not_fallback_4gb()
     {
         string code = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
-        string build = Slice(code, "private System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
-            "private static UIElement CreateDeviceCheckRow(");
+        string build = Slice(code, "internal System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
+            "internal static UIElement CreateDeviceCheckRow(");
         Assert.Contains("SafeRender.MeasuredVramGB", build);
         Assert.Contains("SafeRender.IsWeakDeviceForDisplay", build);
         Assert.DoesNotContain("SafeRender.TotalVramGB", build);
@@ -334,7 +330,7 @@ public class DeviceCheckUiRegressionTests
         Assert.DoesNotContain("SafeRender.IsWeakDevice)", build);
 
         string measured = Slice(code, "private static string MeasuredVramGBText(bool includeFree)",
-            "private static string DeviceComboEmptyText");
+            "internal string DeviceComboEmptyText");
         Assert.Contains("SafeRender.MeasuredVramGB", measured);
         Assert.Contains("暂未识别（未实测）", measured);
         Assert.DoesNotContain("TotalVramGB", measured);
@@ -362,8 +358,8 @@ public class DeviceCheckUiRegressionTests
         Assert.Contains("private void InvalidateCheckFunctionsCache()", code);
 
         string build = Slice(code,
-            "private System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
-            "private static UIElement CreateDeviceCheckRow(");
+            "internal System.Collections.Generic.IReadOnlyList<AlhPro.Core.DeviceCheckLine> BuildDeviceCheckLines(bool gpuChecking = false)",
+            "internal static UIElement CreateDeviceCheckRow(");
         Assert.Contains("GetCheckFunctionsCached(out funcsComplete)", build);
         Assert.DoesNotContain("CheckFunctionsCore(", build);
 
@@ -377,7 +373,7 @@ public class DeviceCheckUiRegressionTests
         Assert.Contains("GetCheckFunctionsCached(out bool funcsComplete)", report);
         Assert.DoesNotContain("CheckFunctionsCore(", report);
 
-        string start = Slice(code, "private Task StartDeviceRecheckHostFlow()",
+        string start = Slice(code, "internal Task StartDeviceRecheckHostFlow()",
             "private async Task RunDeviceRecheckHostAsync(long generation)");
         Assert.Contains("InvalidateCheckFunctionsCache();", start);
         string run = Slice(code, "private async Task RunDeviceRecheckHostAsync(long generation)",
@@ -390,7 +386,7 @@ public class DeviceCheckUiRegressionTests
                     < run.IndexOf("BuildSelfCheckReport(enginesOk)", StringComparison.Ordinal),
             "组件快照必须先刷新再生成保存报告");
         string cached = Slice(code, "private (string name, bool ok)[] GetCheckFunctionsCached(out bool complete)",
-            "private static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()");
+            "internal static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()");
         Assert.Contains("if (_checkFunctionsCache is { } cached)", cached);
         Assert.Contains("complete = _checkFunctionsCacheComplete;", cached);
         string getCached = Slice(cached, "private (string name, bool ok)[] GetCheckFunctionsCached(out bool complete)",
@@ -405,7 +401,7 @@ public class DeviceCheckUiRegressionTests
         Assert.Contains("var funcs = CheckFunctionsCore(out complete);", refresh);
         Assert.Contains("if (version == _checkFunctionsCacheVersion)", refresh);
         string invalidate = Slice(code, "private void InvalidateCheckFunctionsCache()",
-            "private static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()");
+            "internal static (System.Collections.Generic.List<(int Id, string? Name, string Label)> Items, int RecommendedId) BuildGpuChoices()");
         Assert.Contains("_checkFunctionsCacheVersion++;", invalidate);
         Assert.Contains("_checkFunctionsCache = null;", invalidate);
         // 扫描必须在锁外：文件扫描调用不能出现在任何缓存锁块内。
@@ -432,11 +428,12 @@ public class DeviceCheckUiRegressionTests
     public void Plain_summary_and_hints_fit_short_copy_budget()
     {
         string code = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "MainPage.xaml.cs"));
-        const string settingsHint = "排查问题可导出诊断包(zip)，重新检测只查显卡与组件，不探测视频硬编码。";
+        string settingsXaml = ReadRepoFile("ImgUpscalerUI", "Views", "SettingsView.xaml");
+        const string settingsHint = "如需反馈问题，可点击左下角「导出诊断包」一键打包";
         const string selfCheckHint = "看不懂参数没关系：点「确定」后可在设置里导出诊断包发给作者。";
-        Assert.Contains(settingsHint, code);
+        Assert.Contains(settingsHint, settingsXaml);
         Assert.Contains(selfCheckHint, code);
-        Assert.DoesNotContain("需要排查时点「导出诊断包(zip)」发给作者即可", code);
+        Assert.DoesNotContain("需要排查时点「导出诊断包(zip)」发给作者即可", code + settingsXaml);
         Assert.DoesNotContain("需要排查时点下方「确定」", code);
         Assert.True(settingsHint.Length <= 40, $"设置页提示过长({settingsHint.Length})");
         Assert.True(selfCheckHint.Length <= 40, $"自检提示过长({selfCheckHint.Length})");

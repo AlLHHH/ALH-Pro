@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using AlhPro.Core;
 
@@ -18,7 +22,7 @@ public static partial class VideoService
     internal static bool MemoryVideoEnabled =>
         Environment.GetEnvironmentVariable("ALH_ZERO_DISK") != "0";
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string model, int gpu, int w, int h), bool>
+    private static readonly ConcurrentDictionary<(string model, int gpu, int w, int h), bool>
         RifeMemoryChecks = new();
 
     private static async Task<IMemoryFrameInterpolator?> OpenMemoryRifeAsync(MemoryJob j, MemoryVideoModelOptions options, CancellationToken ct)
@@ -72,8 +76,12 @@ public static partial class VideoService
             try
             {
                 ct.ThrowIfCancellationRequested();
-                int tile = Math.Clamp(SafeRender.GetVideoTileSize(), 128, 512);
                 int nativeScale = j.Upscale ? EngineScalePolicy.Decide(j.Engine, j.Model, j.Scale).EngineScale : 1;
+                bool isNvidia = GpuInfo.GetEngineDeviceName(j.Gpu).Contains("NVIDIA", StringComparison.OrdinalIgnoreCase);
+                var (tile, overlap, parallelTiles) = MemoryVideoLimits.ResolveTilePlan(
+                    j.W, j.H, j.Engine, j.Model, nativeScale, SafeRender.GetVideoTileSize(), SafeRender.EffectiveVramGB,
+                    preferHighConcurrency: isNvidia);
+                int threads = Math.Clamp(SafeRender.CpuCoreCount / 2, 2, 8);
                 long frameBytes = MemoryVideoLimits.EstimateBytes(j.W, j.H, j.Interpolate, j.Scale, nativeScale, tile);
                 long budget = MemoryVideoLimits.BudgetBytes(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes,
                     SafeRender.AvailableRamNowGB());
@@ -82,24 +90,74 @@ public static partial class VideoService
                 j.Progress?.Report((4, "内存处理 · 准备模型和时间轴"));
                 var options = new MemoryVideoModelOptions
                 {
-                    EnginesRoot = EngineService.EnginesDir, GpuId = j.Gpu,
-                    UseVulkan = true, RequireVulkan = true, Threads = 2,
+                    EnginesRoot = EngineService.EnginesDir,
+                    GpuId = j.Gpu,
+                    UseVulkan = true,
+                    RequireVulkan = true,
+                    Threads = threads,
                     TileSize = tile,
-                    TileOverlap = j.Model == "realesr-animevideov3" ? 20 : 32,
-                    Log = AppLogger.Info, CancellationToken = ct
+                    TileOverlap = overlap,
+                    ParallelTiles = parallelTiles,
+                    Log = AppLogger.Info,
+                    CancellationToken = ct
                 };
-                using var rife = await OpenMemoryRifeAsync(j, options, ct);
+                string? rifeExe = RifePath;
+                string rifeModelDir = "";
+                bool rifeGpuAvailable = j.Interpolate && !j.RifeFailedProbe &&
+                    MemoryRifeMicroWindow.CanUse(rifeExe, j.InterpModel, false, out rifeModelDir);
+                bool useMicroWindow = rifeGpuAvailable && !j.Target.HasValue && j.Multiplier >= 2 &&
+                    j.Dedup.Mode == 0 && !j.Vfr && !j.ContentRateBase &&
+                    (long)j.W * j.H <= 3840L * 2160L;
+
+                MemoryAnalysis a = await AnalyzeMemoryAsync(j, ct);
+                ct.ThrowIfCancellationRequested();
+
+                // 若满足微窗条件且时间轴计划为均匀整数倍率，则优先走原厂 RIFE GPU 微窗（避开 CPU Warp 瓶颈）
+                if (useMicroWindow && (a.Plan.Count < 8 || a.Plan.Timed || a.Plan.Kept.Count != a.Plan.Pts.Count))
+                    useMicroWindow = false;
+
+                // 非均匀补帧（指定帧率/去重/VFR/短片）不走进程内 CPU rife.Warp，直接交回传统分批 GPU rife-ncnn-vulkan
+                if (j.Interpolate && !useMicroWindow && rifeGpuAvailable)
+                {
+                    AppLogger.Info("内存处理 · 当前补帧为非均匀时间轴/指定帧率/去重组合，改用分批 GPU 补帧以避免进程内 CPU Warp 降速");
+                    return (null, default);
+                }
+
+                using var rife = useMicroWindow ? null : await OpenMemoryRifeAsync(j, options, ct);
                 IMemoryUpscaler? upscale = null;
                 if (j.Upscale && !MemoryVideoModels.TryCreateUpscaler(j.Engine, j.Model, j.Scale, options, out upscale, out var err))
                     throw new NotSupportedException(err);
                 using var sr = upscale;
-                AppLogger.Info($"内存处理 · 补帧 {rife?.Model ?? "关"} {rife?.BackendName}，超分 {sr?.Model ?? "关"} {sr?.BackendName}，帧缓冲 {frameBytes / 1048576d:0.#} MB，分块 {options.TileSize}，边缘 {options.TileOverlap}");
-                MemoryAnalysis a = await AnalyzeMemoryAsync(j, ct);
-                ct.ThrowIfCancellationRequested();
+                string rifeDesc = useMicroWindow ? $"{j.InterpModel} GPU 滚动微窗" : (rife?.Model ?? "关") + " " + rife?.BackendName;
+                AppLogger.Info($"内存处理 · 补帧 {rifeDesc}，超分 {sr?.Model ?? "关"} {sr?.BackendName}，帧缓冲 {frameBytes / 1048576d:0.#} MB，分块 {options.TileSize}，边缘 {options.TileOverlap}，并发分块 {options.ParallelTiles}，线程 {options.Threads}");
+
                 var streamTimer = System.Diagnostics.Stopwatch.StartNew();
-                await StreamMemoryAsync(j, a, rife, sr, tmp, ct);
+                try
+                {
+                    await StreamMemoryAsync(j, a, rife, useMicroWindow ? rifeExe : null, rifeModelDir, options, sr, tmp, ct);
+                }
+                catch (Exception ex) when (a.FastProbed && !ct.IsCancellationRequested &&
+                    ex is InvalidDataException or EndOfStreamException &&
+                    (ex.Message.Contains("解码提前结束", StringComparison.Ordinal) ||
+                     ex.Message.Contains("解码帧数超过时间表", StringComparison.Ordinal) ||
+                     ex.Message.Contains("编码帧数不符", StringComparison.Ordinal)))
+                {
+                    // 快速探测极少数情况下与实际解码帧数不符，自动回退一次精确扫描重跑
+                    AppLogger.Warn($"内存处理 · 快速时间轴探测与实际解码不一致（{ex.Message}），改用精确扫描重跑");
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    a = await AnalyzeMemoryAsync(j, ct, allowFastProbe: false);
+                    if (j.Interpolate && rifeGpuAvailable &&
+                        (!useMicroWindow || a.Plan.Count < 8 || a.Plan.Timed || a.Plan.Kept.Count != a.Plan.Pts.Count))
+                    {
+                        AppLogger.Info("内存处理 · 精确扫描确认补帧时间轴非均匀，改用分批 GPU 补帧以避免进程内 CPU Warp 降速");
+                        return (null, default);
+                    }
+                    streamTimer.Restart();
+                    await StreamMemoryAsync(j, a, rife, useMicroWindow ? rifeExe : null, rifeModelDir, options, sr, tmp, ct);
+                }
+
                 timing = new VideoRenderTiming(true, streamTimer.Elapsed.TotalSeconds, a.SourceCount, j.W, j.H);
-                AppLogger.Info($"内存流式处理（解码、推理和编码重叠）实测 {timing.Seconds:0.###} 秒");
+                AppLogger.Info($"内存流式处理（三段异步重叠）实测 {timing.Seconds:0.###} 秒");
                 if (!await ValidateVideoFileAsync(tmp, 1, ct)) throw new InvalidDataException("内存编码结果不能解码");
                 var size = await ProbeSizeAsync(tmp, ct);
                 if (size != (j.OutW, j.OutH)) throw new InvalidDataException($"输出尺寸异常 {size}");
@@ -116,7 +174,7 @@ public static partial class VideoService
                 }
                 LastFramePostProcSeconds = 0;
                 LastVideoEncoderInfo = $"{j.Encoder} ({(j.Encoder is "libx264" or "libx265" ? "CPU 软编" : "GPU 硬编")})";
-                AppLogger.Info($"内存处理完成 · {a.SourceCount}→{a.Plan.Count} 帧，{a.Plan.DurationUs / 1e6:0.######} 秒，{LastVideoEncoderInfo}，时间戳管道 {a.Plan.Timed}");
+                AppLogger.Info($"内存处理完成 · {a.SourceCount}→{a.Plan.Count} 帧，{a.Plan.DurationUs / 1e6:0.######} 秒，{LastVideoEncoderInfo}，时间戳管道 {a.Plan.Timed}，补帧模式 {(useMicroWindow ? "GPU微窗" : "全内存")}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not DedupTooStrongException
                 and not UnauthorizedAccessException and not OutOfMemoryException and not MemoryVideoOutputException)
@@ -151,8 +209,24 @@ public static partial class VideoService
         }
     }
 
-    private static async Task StreamMemoryAsync(MemoryJob j, MemoryAnalysis a, IMemoryFrameInterpolator? rife,
-        IMemoryUpscaler? sr, string tmp, CancellationToken ct)
+    private readonly record struct DecodedFrameItem(int KeptIndex, byte[] Buffer, bool HasCutBefore);
+    private readonly record struct EncodedFrameItem(byte[] Buffer, long PtsUs, bool IsSentinel);
+
+    private static bool IsUniformIntegerSlots(List<MemoryFramePlan.Slot> slots, int multiplier)
+    {
+        if (slots.Count != multiplier || multiplier < 2) return false;
+        for (int i = 0; i < multiplier; i++)
+        {
+            float expected = (float)i / multiplier;
+            if (MathF.Abs(slots[i].Fraction - expected) > 1e-3f) return false;
+        }
+        return true;
+    }
+
+    private static async Task StreamMemoryAsync(
+        MemoryJob j, MemoryAnalysis a,
+        IMemoryFrameInterpolator? rifeInProc, string? rifeMicroExe, string rifeModelDir,
+        MemoryVideoModelOptions options, IMemoryUpscaler? sr, string tmp, CancellationToken ct)
     {
         var plan = a.Plan;
         int factor = sr?.TargetScale ?? 1;
@@ -175,13 +249,18 @@ public static partial class VideoService
         if (audioShift.Length > 0) AppLogger.Info($"内存处理 · 按首帧对齐音频 {audioShift.Trim()}");
         string post = string.IsNullOrWhiteSpace(j.PostFilter) ? "" : j.PostFilter + ",";
         string matrix = _outputColorPlan.args.Contains("bt709", StringComparison.Ordinal) ? "bt709" : "bt601";
-        string vf = $"scale={j.OutW}:{j.OutH}:flags=lanczos:out_color_matrix={matrix},setsar={j.SampleAspect},{post}format=yuv420p";
+        // 输出宽高未变化时省掉昂贵的二维 Lanczos 重采样，仅保留色彩矩阵与格式转换
+        string scalePart = (w == j.OutW && h == j.OutH)
+            ? $"scale=out_color_matrix={matrix}"
+            : $"scale={j.OutW}:{j.OutH}:flags=lanczos:out_color_matrix={matrix}";
+        string vf = $"{scalePart},setsar={j.SampleAspect},{post}format=yuv420p";
         string timeBase = plan.Timed ? "-enc_time_base:v 1:1000000 -bf 0" : "";
         string duration = (plan.DurationUs / 1e6).ToString("0.######", CultureInfo.InvariantCulture);
         string enc = EncoderArgs(j.Encoder, j.Quality) + (IsPreviewOutput(j.Output) ? " -g 12" : "");
         string args = $"-v error -n -progress pipe:1 {raw} {audioShift}{j.Source} -map 0:v:0 -map_metadata 1 -map_chapters 1 " +
             $"{sound} {enc} -vf \"{vf}\" -fps_mode passthrough {timeBase} -metadata:s:v:0 rotate=0 " +
             $"-t {duration} {(fastStart ? "-movflags +faststart" : "")} \"{tmp}\"";
+
         await using var decoder = new MemoryVideoPipe(j.Ffmpeg,
             $"-v error {j.Source} -map 0:v:0 -an -sn -dn -vf \"{j.Dedup.BeforeScale}{j.Filter},format=rgb24\" -fps_mode passthrough -f rawvideo pipe:1", ct);
         var recipe = GetHwRecipe(j.Encoder);
@@ -193,68 +272,169 @@ public static partial class VideoService
             await encoder.WriteAsync(TimedVideoWire.BuildSyncPoint(0));
         }
 
-        byte[] left = new byte[checked(j.W * j.H * 3)], right = new byte[left.Length];
-        byte[] middle = rife == null ? Array.Empty<byte>() : new byte[left.Length];
-        byte[] scaled = sr == null ? Array.Empty<byte>() : new byte[checked(w * h * 3)];
-        int decoded = 0, emitted = 0, sentinels = 0;
-        async Task ReadToAsync(int index, byte[] dest)
+        int srcBytes = checked(j.W * j.H * 3);
+        int outBytes = checked(w * h * 3);
+        // 复用有界缓冲池：控制内存峰值同时让解码/推理/编码三段真正并行重叠
+        var srcPool = new ConcurrentBag<byte[]>();
+        var outPool = new ConcurrentBag<byte[]>();
+        byte[] RentSrc() => srcPool.TryTake(out var b) ? b : new byte[srcBytes];
+        void ReturnSrc(byte[] b) { if (srcPool.Count < 8) srcPool.Add(b); }
+        byte[] RentOut() => outPool.TryTake(out var b) ? b : new byte[outBytes];
+        void ReturnOut(byte[] b) { if (outPool.Count < 6) outPool.Add(b); }
+
+        var decodedCh = Channel.CreateBounded<DecodedFrameItem>(new BoundedChannelOptions(3)
         {
-            while (decoded <= index)
-            {
-                if (j.Pause != null) await j.Pause().WaitAsync(ct);
-                if (!await decoder.ReadFrameAsync(dest)) throw new EndOfStreamException($"解码提前结束 {decoded}/{plan.Pts.Count}");
-                decoded++;
-            }
-        }
-        await ReadToAsync(0, left);
-        long nextProgress = 0, nextRestCheck = Environment.TickCount64 + 30_000;
+            SingleWriter = true, SingleReader = true, FullMode = BoundedChannelFullMode.Wait
+        });
+        var encodeCh = Channel.CreateBounded<EncodedFrameItem>(new BoundedChannelOptions(3)
+        {
+            SingleWriter = true, SingleReader = true, FullMode = BoundedChannelFullMode.Wait
+        });
+
+        using var pipeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pToken = pipeCts.Token;
+        int emitted = 0, sentinels = 0;
         var interpTime = new System.Diagnostics.Stopwatch();
         var upscaleTime = new System.Diagnostics.Stopwatch();
-        for (int k = 0; k < plan.Kept.Count; k++)
+        long nextProgress = 0, nextRestCheck = Environment.TickCount64 + 30_000;
+
+        // 1) 解码任务：按 Kept 索引顺序从 ffmpeg 管道读出帧并推入 decodedCh
+        var decodeTask = Task.Run(async () =>
         {
-            bool last = k + 1 == plan.Kept.Count;
-            int next = last ? plan.Pts.Count - 1 : plan.Kept[k + 1];
-            await ReadToAsync(next, right);
-            bool cut = false;
-            if (a.Cuts.Count != 0)
-                for (int i = plan.Kept[k] + 1; i <= next; i++) if (a.Cuts.Contains(i)) { cut = true; break; }
-            foreach (var slot in plan.ForPair(k, emitted, cut))
+            byte[] discard = new byte[srcBytes];
+            int decoded = 0;
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                if (j.Pause != null) await j.Pause().WaitAsync(ct);
+                for (int k = 0; k < plan.Kept.Count; k++)
+                {
+                    int targetIdx = plan.Kept[k];
+                    bool hasCut = false;
+                    if (k > 0 && a.Cuts.Count != 0)
+                    {
+                        for (int i = plan.Kept[k - 1] + 1; i <= targetIdx; i++)
+                            if (a.Cuts.Contains(i)) { hasCut = true; break; }
+                    }
+                    while (decoded < targetIdx)
+                    {
+                        pToken.ThrowIfCancellationRequested();
+                        if (j.Pause != null) await j.Pause().WaitAsync(pToken).ConfigureAwait(false);
+                        if (!await decoder.ReadFrameAsync(discard).ConfigureAwait(false))
+                            throw new EndOfStreamException($"解码提前结束 {decoded}/{plan.Pts.Count}");
+                        decoded++;
+                    }
+                    pToken.ThrowIfCancellationRequested();
+                    if (j.Pause != null) await j.Pause().WaitAsync(pToken).ConfigureAwait(false);
+                    byte[] frameBuf = RentSrc();
+                    if (!await decoder.ReadFrameAsync(frameBuf).ConfigureAwait(false))
+                    {
+                        ReturnSrc(frameBuf);
+                        throw new EndOfStreamException($"解码提前结束 {decoded}/{plan.Pts.Count}");
+                    }
+                    decoded++;
+                    await decodedCh.Writer.WriteAsync(new DecodedFrameItem(k, frameBuf, hasCut), pToken).ConfigureAwait(false);
+                }
+                if (await decoder.ReadFrameAsync(discard).ConfigureAwait(false))
+                    throw new InvalidDataException("解码帧数超过时间表");
+                await decoder.FinishAsync().ConfigureAwait(false);
+                decodedCh.Writer.TryComplete();
+            }
+            catch (Exception ex)
+            {
+                decodedCh.Writer.TryComplete(ex);
+                pipeCts.Cancel();
+                throw;
+            }
+        }, pToken);
+
+        // 2) 编码任务：消费 encodeCh，按序写入 encoder 并立刻归还缓冲
+        var encodeTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var item in encodeCh.Reader.ReadAllAsync(pToken).ConfigureAwait(false))
+                {
+                    try
+                    {
+                        if (plan.Timed)
+                            await encoder.WriteAsync(TimedVideoWire.BuildFrameHeader(item.PtsUs, item.Buffer.Length)).ConfigureAwait(false);
+                        await encoder.WriteAsync(item.Buffer).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        if (outBytes == item.Buffer.Length && sr != null) ReturnOut(item.Buffer);
+                        else if (sr == null && srcBytes == item.Buffer.Length) ReturnSrc(item.Buffer);
+                    }
+                }
+                await encoder.FinishAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                pipeCts.Cancel();
+                throw;
+            }
+        }, pToken);
+
+        // 3) 推理任务：支持 RIFE GPU 滚动微窗与进程内全内存双路径，统一对接超分与 encodeCh
+        var inferTask = Task.Run(async () =>
+        {
+            IMemoryFrameInterpolator? fallbackRife = rifeInProc;
+            bool ownsFallbackRife = false;
+            using MemoryRifeMicroWindow? microWindow = !string.IsNullOrEmpty(rifeMicroExe)
+                ? new MemoryRifeMicroWindow(rifeMicroExe, rifeModelDir, j.Gpu)
+                : null;
+            byte[] middleBuf = new byte[srcBytes];
+            bool microActive = microWindow != null;
+
+            async ValueTask EmitFrameAsync(byte[] rgbFrame, long ptsUs, bool lastOfAll, bool callerKeepsBuffer)
+            {
+                pToken.ThrowIfCancellationRequested();
+                if (j.Pause != null) await j.Pause().WaitAsync(pToken).ConfigureAwait(false);
                 if (Environment.TickCount64 >= nextRestCheck)
                 {
-                    await SafeRender.RestIfDueAsync(7 + (int)(88L * emitted / plan.Count), j.Progress, ct);
+                    await SafeRender.RestIfDueAsync(7 + (int)(88L * emitted / plan.Count), j.Progress, pToken).ConfigureAwait(false);
                     nextRestCheck = Environment.TickCount64 + 30_000;
                 }
-                byte[] frame = left;
-                if (slot.Fraction > 0)
-                {
-                    interpTime.Start();
-                    rife!.Interpolate(left, right, j.W, j.H, slot.Fraction, middle);
-                    interpTime.Stop();
-                    frame = middle;
-                }
+                byte[] outFrame;
                 if (sr != null)
                 {
+                    outFrame = RentOut();
                     upscaleTime.Start();
-                    sr.Upscale(frame, j.W, j.H, scaled);
+                    sr.Upscale(rgbFrame, j.W, j.H, outFrame);
                     upscaleTime.Stop();
-                    frame = scaled;
                 }
-                if (plan.Timed) await encoder.WriteAsync(TimedVideoWire.BuildFrameHeader(slot.PtsUs, frame.Length));
-                await encoder.WriteAsync(frame);
-                emitted++;
-                if (plan.Timed && last)
+                else
                 {
-                    long tail = plan.DurationUs - slot.PtsUs;
-                    long nominal = TimedVideoWire.GuessFrameDurationMicros(rate);
-                    if (tail > nominal + 1000 && TimedVideoWire.PlanTailSentinelPts(slot.PtsUs, tail, nominal) is long sentinel)
+                    if (callerKeepsBuffer)
                     {
-                        await encoder.WriteAsync(TimedVideoWire.BuildFrameHeader(sentinel, frame.Length));
-                        await encoder.WriteAsync(frame);
-                        sentinels++;
+                        outFrame = RentSrc();
+                        Buffer.BlockCopy(rgbFrame, 0, outFrame, 0, srcBytes);
                     }
+                    else
+                    {
+                        outFrame = rgbFrame;
+                    }
+                }
+                long? sentinelPts = null;
+                if (plan.Timed && lastOfAll)
+                {
+                    long tail = plan.DurationUs - ptsUs;
+                    long nominal = TimedVideoWire.GuessFrameDurationMicros(rate);
+                    if (tail > nominal + 1000 && TimedVideoWire.PlanTailSentinelPts(ptsUs, tail, nominal) is long sp)
+                        sentinelPts = sp;
+                }
+                byte[]? copy = null;
+                if (sentinelPts.HasValue)
+                {
+                    // 先完成拷贝再入队 outFrame，避免 encodeTask 抢先归还并复用缓冲导致覆盖竞态
+                    copy = sr != null ? RentOut() : RentSrc();
+                    Buffer.BlockCopy(outFrame, 0, copy, 0, outFrame.Length);
+                }
+                await encodeCh.Writer.WriteAsync(new EncodedFrameItem(outFrame, ptsUs, false), pToken).ConfigureAwait(false);
+                emitted++;
+                if (sentinelPts.HasValue && copy != null)
+                {
+                    await encodeCh.Writer.WriteAsync(new EncodedFrameItem(copy, sentinelPts.Value, true), pToken).ConfigureAwait(false);
+                    sentinels++;
                 }
                 if (Environment.TickCount64 >= nextProgress || emitted == plan.Count)
                 {
@@ -262,11 +442,233 @@ public static partial class VideoService
                     nextProgress = Environment.TickCount64 + 250;
                 }
             }
-            (left, right) = (right, left);
+
+            async Task EnsureFallbackRifeAsync()
+            {
+                if (fallbackRife != null) return;
+                fallbackRife = await OpenMemoryRifeAsync(j, options, pToken).ConfigureAwait(false);
+                ownsFallbackRife = true;
+            }
+
+            async Task RunPairInProcAsync(byte[] left, byte[] right, List<MemoryFramePlan.Slot> slots, bool lastPair, bool cut)
+            {
+                for (int s = 0; s < slots.Count; s++)
+                {
+                    var slot = slots[s];
+                    byte[] src = left;
+                    bool keep = true;
+                    if (slot.Fraction > 0)
+                    {
+                        await EnsureFallbackRifeAsync().ConfigureAwait(false);
+                        interpTime.Start();
+                        fallbackRife!.Interpolate(left, right, j.W, j.H, slot.Fraction, middleBuf);
+                        interpTime.Stop();
+                        src = middleBuf;
+                    }
+                    bool isLast = lastPair && s + 1 == slots.Count;
+                    await EmitFrameAsync(src, slot.PtsUs, isLast, keep).ConfigureAwait(false);
+                }
+            }
+
+            try
+            {
+                if (!microActive)
+                {
+                    // 全内存模式（无补帧 / 变帧率 / 进程内补帧）
+                    if (!await decodedCh.Reader.WaitToReadAsync(pToken).ConfigureAwait(false) ||
+                        !decodedCh.Reader.TryRead(out var cur))
+                    {
+                        encodeCh.Writer.TryComplete();
+                        return;
+                    }
+                    var slotBuf = new List<MemoryFramePlan.Slot>(Math.Max(4, j.Multiplier + 2));
+                    for (int k = 0; k < plan.Kept.Count; k++)
+                    {
+                        bool last = k + 1 == plan.Kept.Count;
+                        DecodedFrameItem next = default;
+                        bool hasNext = !last;
+                        if (hasNext) next = await decodedCh.Reader.ReadAsync(pToken).ConfigureAwait(false);
+                        slotBuf.Clear();
+                        slotBuf.AddRange(plan.ForPair(k, emitted, hasNext && next.HasCutBefore));
+                        if (!j.Interpolate)
+                        {
+                            // 无补帧直接消费缓冲（若无超分则零拷贝移交编码队列）
+                            await EmitFrameAsync(cur.Buffer, slotBuf[0].PtsUs, last, callerKeepsBuffer: false).ConfigureAwait(false);
+                            if (sr != null) ReturnSrc(cur.Buffer);
+                        }
+                        else
+                        {
+                            await RunPairInProcAsync(cur.Buffer, hasNext ? next.Buffer : cur.Buffer, slotBuf, last, hasNext && next.HasCutBefore).ConfigureAwait(false);
+                            ReturnSrc(cur.Buffer);
+                        }
+                        cur = next;
+                    }
+                }
+                else
+                {
+                    // RIFE 原生 GPU 滚动微窗模式：每窗仅暂存少量源帧与输出帧（峰值 < 50MB），避开 CPU Warp 回读
+                    int winMax = MemoryVideoLimits.PlanMicroWindowSourceFrames(j.Multiplier);
+                    var winFrames = new byte[winMax][];
+                    var winCutAfter = new bool[winMax];
+                    var winSlots = new List<MemoryFramePlan.Slot>[winMax];
+                    for (int i = 0; i < winMax; i++) winSlots[i] = new List<MemoryFramePlan.Slot>(j.Multiplier + 1);
+                    int winCount = 0;
+                    int plannedEmitted = 0;
+                    int winBaseK = 0;
+
+                    if (!await decodedCh.Reader.WaitToReadAsync(pToken).ConfigureAwait(false) ||
+                        !decodedCh.Reader.TryRead(out var carry))
+                    {
+                        encodeCh.Writer.TryComplete();
+                        return;
+                    }
+                    winFrames[0] = carry.Buffer;
+                    winCount = 1;
+
+                    async Task FlushWindowAsync(bool isFinalWindow)
+                    {
+                        if (winCount <= 0) return;
+                        int pairCount = isFinalWindow ? winCount : winCount - 1;
+                        if (winCount >= 2)
+                        {
+                            // 计算窗口内每对帧的 Slot，检查是否全部为均匀整数倍率且无切镜
+                            bool allUniform = true;
+                            for (int p = 0; p < winCount - 1; p++)
+                            {
+                                winSlots[p].Clear();
+                                winSlots[p].AddRange(plan.ForPair(winBaseK + p, plannedEmitted, winCutAfter[p]));
+                                plannedEmitted += winSlots[p].Count;
+                                if (winCutAfter[p] || !IsUniformIntegerSlots(winSlots[p], j.Multiplier))
+                                    allUniform = false;
+                            }
+                            if (allUniform)
+                            {
+                                bool windowSucceeded = false;
+                                try
+                                {
+                                    interpTime.Start();
+                                    // 逐对流式回调：pair==p 时先发内存中无损左帧（step=0），再从微窗发 step=1..M-1 插值帧
+                                    int nextPairToEmitLeft = 0;
+                                    await microWindow!.RunWindowAsync(winFrames, winCount, j.W, j.H, j.Multiplier,
+                                        j.Pause, pToken, async (pair, step, interpBuf) =>
+                                        {
+                                            if (pair == nextPairToEmitLeft)
+                                            {
+                                                interpTime.Stop();
+                                                await EmitFrameAsync(winFrames[pair], winSlots[pair][0].PtsUs, false, callerKeepsBuffer: true).ConfigureAwait(false);
+                                                interpTime.Start();
+                                                nextPairToEmitLeft++;
+                                            }
+                                            interpTime.Stop();
+                                            await EmitFrameAsync(interpBuf, winSlots[pair][step].PtsUs, false, callerKeepsBuffer: true).ConfigureAwait(false);
+                                            interpTime.Start();
+                                        }).ConfigureAwait(false);
+                                    interpTime.Stop();
+                                    windowSucceeded = true;
+                                }
+                                catch (Exception ex) when (ex is not OperationCanceledException && !pToken.IsCancellationRequested)
+                                {
+                                    if (interpTime.IsRunning) interpTime.Stop();
+                                    AppLogger.Warn($"内存处理 · RIFE GPU 微窗失败，将改用常规处理重试：{ex.Message}");
+                                    microActive = false;
+                                    // 当前窗可能已发出部分帧，抛出让上层干净回退兼容性路径（避免输出错位）
+                                    throw;
+                                }
+                                if (windowSucceeded)
+                                {
+                                    // 归还窗口内非锚点源帧（末帧留给下一窗做首帧）
+                                    for (int i = 0; i < winCount - 1; i++) ReturnSrc(winFrames[i]);
+                                }
+                            }
+                            else
+                            {
+                                // 含切镜或非均匀时间槽：本窗逐对走进程内补帧（避免跨切镜误插）
+                                for (int p = 0; p < winCount - 1; p++)
+                                {
+                                    await RunPairInProcAsync(winFrames[p], winFrames[p + 1], winSlots[p], false, winCutAfter[p]).ConfigureAwait(false);
+                                    ReturnSrc(winFrames[p]);
+                                }
+                            }
+                        }
+
+                        if (isFinalWindow)
+                        {
+                            var lastSlots = plan.ForPair(winBaseK + winCount - 1, plannedEmitted, false);
+                            var list = lastSlots.ToList();
+                            plannedEmitted += list.Count;
+                            await RunPairInProcAsync(winFrames[winCount - 1], winFrames[winCount - 1], list, true, false).ConfigureAwait(false);
+                            ReturnSrc(winFrames[winCount - 1]);
+                            winCount = 0;
+                        }
+                        else
+                        {
+                            winFrames[0] = winFrames[winCount - 1];
+                            winBaseK += winCount - 1;
+                            winCount = 1;
+                            Array.Clear(winCutAfter, 0, winCutAfter.Length);
+                        }
+                        _ = pairCount;
+                    }
+
+                    for (int k = 1; k < plan.Kept.Count; k++)
+                    {
+                        var item = await decodedCh.Reader.ReadAsync(pToken).ConfigureAwait(false);
+                        if (item.HasCutBefore)
+                        {
+                            if (winCount >= 2)
+                                await FlushWindowAsync(isFinalWindow: false).ConfigureAwait(false);
+                            var cutSlots = plan.ForPair(winBaseK, plannedEmitted, cut: true).ToList();
+                            plannedEmitted += cutSlots.Count;
+                            await RunPairInProcAsync(winFrames[0], item.Buffer, cutSlots, lastPair: false, cut: true).ConfigureAwait(false);
+                            ReturnSrc(winFrames[0]);
+                            winFrames[0] = item.Buffer;
+                            winBaseK += 1;
+                            winCount = 1;
+                            Array.Clear(winCutAfter, 0, winCutAfter.Length);
+                        }
+                        else
+                        {
+                            winCutAfter[winCount - 1] = false;
+                            winFrames[winCount] = item.Buffer;
+                            winCount++;
+                            if (winCount == winMax)
+                                await FlushWindowAsync(isFinalWindow: false).ConfigureAwait(false);
+                        }
+                    }
+                    await FlushWindowAsync(isFinalWindow: true).ConfigureAwait(false);
+                }
+                encodeCh.Writer.TryComplete();
+            }
+            catch (Exception ex)
+            {
+                encodeCh.Writer.TryComplete(ex);
+                pipeCts.Cancel();
+                throw;
+            }
+            finally
+            {
+                if (ownsFallbackRife) fallbackRife?.Dispose();
+            }
+        }, pToken);
+
+        var allTasks = Task.WhenAll(decodeTask, inferTask, encodeTask);
+        try
+        {
+            await allTasks.ConfigureAwait(false);
         }
-        if (await decoder.ReadFrameAsync(left)) throw new InvalidDataException("解码帧数超过时间表");
-        await decoder.FinishAsync();
-        await encoder.FinishAsync();
+        catch
+        {
+            var errors = new List<Exception>();
+            foreach (var t in new[] { encodeTask, inferTask, decodeTask })
+            {
+                if (t.IsFaulted && t.Exception != null) errors.AddRange(t.Exception.Flatten().InnerExceptions);
+                else if (t.IsCanceled) errors.Add(new OperationCanceledException(ct));
+            }
+            if (ct.IsCancellationRequested) ct.ThrowIfCancellationRequested();
+            var root = MemoryVideoLimits.PickPipelineException(errors, outerCanceled: false);
+            if (root != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(root).Throw();
+            throw;
+        }
         AppLogger.Info($"内存处理耗时 · 补帧 {interpTime.Elapsed.TotalSeconds:0.###}s，超分含缩回 {upscaleTime.Elapsed.TotalSeconds:0.###}s，输出 {emitted} 帧");
         if (emitted != plan.Count || encoder.EncodedFrames != emitted + sentinels)
             throw new InvalidDataException($"编码帧数不符，计划 {plan.Count}，管道 {emitted}，实际 {encoder.EncodedFrames}");

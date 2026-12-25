@@ -50,6 +50,12 @@ internal sealed class NcnnLibrary
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 	internal delegate void OptionSetUseVulkanFn(nint opt, int enable);
 
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	internal delegate void OptionSetUseLocalPoolAllocatorFn(nint opt, int enable);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	internal delegate void MatFillFloatFn(nint mat, float value);
+
 	// ncnn_net_set_vulkan_device 在官方 C API 里是 void（已对照 ncnn c_api.h），
 	// 设备索引是否真实生效只能靠「GPU 计数 + 绑定后再推理」来验证。
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -184,6 +190,10 @@ internal sealed class NcnnLibrary
 
 	internal readonly OptionSetUseVulkanFn OptionSetUseVulkan;
 
+	internal readonly OptionSetUseLocalPoolAllocatorFn? OptionSetUseLocalPoolAllocator;
+
+	internal readonly MatFillFloatFn? MatFillFloat;
+
 	// 以下 Vulkan 相关导出在官方 20240820 C API 里属于「可选」：缺失时 Vulkan 直接不可用，
 	// 但 CPU 路径必须照常工作。由 Bind 在构造后补齐，避免把可插拔能力写进构造函数签名。
 	internal NetSetVulkanDeviceFn? NetSetVulkanDevice;
@@ -252,7 +262,7 @@ internal sealed class NcnnLibrary
 
 	internal readonly ExtractorExtractFn ExtractorExtract;
 
-	private NcnnLibrary(nint handle, string path, string version, NetCreateFn netCreate, NetDestroyFn netDestroy, NetGetOptionFn netGetOption, NetSetOptionFn netSetOption, NetLoadParamMemoryFn netLoadParamMemory, NetLoadModelMemoryFn netLoadModelMemory, NetClearFn? netClear, NetGetInputCountFn netGetInputCount, NetGetInputNameFn netGetInputName, NetGetOutputCountFn netGetOutputCount, NetGetOutputNameFn netGetOutputName, NetRegisterCustomLayerFn netRegisterCustomLayer, OptionSetNumThreadsFn optionSetNumThreads, OptionSetUseVulkanFn optionSetUseVulkan, OptionSetUseFp16PackedFn? optionSetUseFp16Packed, OptionSetUseFp16StorageFn? optionSetUseFp16Storage, OptionSetUseFp16ArithmeticFn? optionSetUseFp16Arithmetic, AllocatorCreatePoolFn? allocatorCreatePool, OptionSetBlobAllocatorFn? optionSetBlobAllocator, OptionSetWorkspaceAllocatorFn? optionSetWorkspaceAllocator, LayerCreateFn layerCreate, LayerDestroyFn layerDestroy, MatCreate1D createMat1D, MatCreate3D createMat3D, MatDestroyFn matDestroy, MatGetDataFn matGetData, MatGetChannelDataFn matGetChannelData, MatGetWFn matGetW, MatGetHFn matGetH, MatGetCFn matGetC, MatGetCStepFn matGetCStep, MatGetElemPackFn matGetElemPack, MatGetElemSizeFn matGetElemSize, MatConvertPackingFn matConvertPacking, ExtractorCreateFn extractorCreate, ExtractorDestroyFn extractorDestroy, ExtractorInputFn extractorInput, ExtractorExtractFn extractorExtract)
+	private NcnnLibrary(nint handle, string path, string version, NetCreateFn netCreate, NetDestroyFn netDestroy, NetGetOptionFn netGetOption, NetSetOptionFn netSetOption, NetLoadParamMemoryFn netLoadParamMemory, NetLoadModelMemoryFn netLoadModelMemory, NetClearFn? netClear, NetGetInputCountFn netGetInputCount, NetGetInputNameFn netGetInputName, NetGetOutputCountFn netGetOutputCount, NetGetOutputNameFn netGetOutputName, NetRegisterCustomLayerFn netRegisterCustomLayer, OptionSetNumThreadsFn optionSetNumThreads, OptionSetUseVulkanFn optionSetUseVulkan, OptionSetUseLocalPoolAllocatorFn? optionSetUseLocalPoolAllocator, OptionSetUseFp16PackedFn? optionSetUseFp16Packed, OptionSetUseFp16StorageFn? optionSetUseFp16Storage, OptionSetUseFp16ArithmeticFn? optionSetUseFp16Arithmetic, AllocatorCreatePoolFn? allocatorCreatePool, OptionSetBlobAllocatorFn? optionSetBlobAllocator, OptionSetWorkspaceAllocatorFn? optionSetWorkspaceAllocator, LayerCreateFn layerCreate, LayerDestroyFn layerDestroy, MatCreate1D createMat1D, MatCreate3D createMat3D, MatDestroyFn matDestroy, MatGetDataFn matGetData, MatGetChannelDataFn matGetChannelData, MatGetWFn matGetW, MatGetHFn matGetH, MatGetCFn matGetC, MatGetCStepFn matGetCStep, MatGetElemPackFn matGetElemPack, MatGetElemSizeFn matGetElemSize, MatConvertPackingFn matConvertPacking, MatFillFloatFn? matFillFloat, ExtractorCreateFn extractorCreate, ExtractorDestroyFn extractorDestroy, ExtractorInputFn extractorInput, ExtractorExtractFn extractorExtract)
 	{
 		Handle = handle;
 		LibraryPath = path;
@@ -271,6 +281,7 @@ internal sealed class NcnnLibrary
 		NetRegisterCustomLayer = netRegisterCustomLayer;
 		OptionSetNumThreads = optionSetNumThreads;
 		OptionSetUseVulkan = optionSetUseVulkan;
+		OptionSetUseLocalPoolAllocator = optionSetUseLocalPoolAllocator;
 		OptionSetUseFp16Packed = optionSetUseFp16Packed;
 		OptionSetUseFp16Storage = optionSetUseFp16Storage;
 		OptionSetUseFp16Arithmetic = optionSetUseFp16Arithmetic;
@@ -293,6 +304,7 @@ internal sealed class NcnnLibrary
 		MatGetElemPack = matGetElemPack;
 		MatGetElemSize = matGetElemSize;
 		MatConvertPacking = matConvertPacking;
+		MatFillFloat = matFillFloat;
 		ExtractorCreate = extractorCreate;
 		ExtractorDestroy = extractorDestroy;
 		ExtractorInput = extractorInput;
@@ -603,6 +615,7 @@ internal sealed class NcnnLibrary
 		NetRegisterCustomLayerFn netRegisterCustomLayer = Get<NetRegisterCustomLayerFn>("ncnn_net_register_custom_layer_by_type");
 		OptionSetNumThreadsFn optionSetNumThreads = Get<OptionSetNumThreadsFn>("ncnn_option_set_num_threads");
 		OptionSetUseVulkanFn optionSetUseVulkan = Get<OptionSetUseVulkanFn>("ncnn_option_set_use_vulkan_compute");
+		OptionSetUseLocalPoolAllocatorFn optionSetUseLocalPoolAllocator = Get<OptionSetUseLocalPoolAllocatorFn>("ncnn_option_set_use_local_pool_allocator", required: false);
 		NetSetVulkanDeviceFn netSetVulkanDevice = Get<NetSetVulkanDeviceFn>("ncnn_net_set_vulkan_device", required: false);
 		OptionGetUseVulkanFn optionGetUseVulkan = Get<OptionGetUseVulkanFn>("ncnn_option_get_use_vulkan_compute", required: false);
 		OptionSetUseFp16PackedFn optionSetUseFp16Packed = Get<OptionSetUseFp16PackedFn>("ncnn_option_set_use_fp16_packed", required: false);
@@ -625,6 +638,7 @@ internal sealed class NcnnLibrary
 		MatGetElemPackFn matGetElemPack = Get<MatGetElemPackFn>("ncnn_mat_get_elempack");
 		MatGetElemSizeFn matGetElemSize = Get<MatGetElemSizeFn>("ncnn_mat_get_elemsize");
 		MatConvertPackingFn matConvertPacking = Get<MatConvertPackingFn>("ncnn_convert_packing");
+		MatFillFloatFn matFillFloat = Get<MatFillFloatFn>("ncnn_mat_fill_float", required: false);
 		ExtractorCreateFn extractorCreate = Get<ExtractorCreateFn>("ncnn_extractor_create");
 		ExtractorDestroyFn extractorDestroy = Get<ExtractorDestroyFn>("ncnn_extractor_destroy");
 		ExtractorInputFn extractorInput = Get<ExtractorInputFn>("ncnn_extractor_input");
@@ -645,7 +659,7 @@ internal sealed class NcnnLibrary
 				version = "unknown";
 			}
 		}
-		NcnnLibrary library = new NcnnLibrary(handle, path, version, netCreate, netDestroy, netGetOption, netSetOption, netLoadParamMemory, netLoadModelMemory, netClear, netGetInputCount, netGetInputName, netGetOutputCount, netGetOutputName, netRegisterCustomLayer, optionSetNumThreads, optionSetUseVulkan, optionSetUseFp16Packed, optionSetUseFp16Storage, optionSetUseFp16Arithmetic, allocatorCreatePool, optionSetBlobAllocator, optionSetWorkspaceAllocator, layerCreate, layerDestroy, createMat1D, createMat3D, matDestroy, matGetData, matGetChannelData, matGetW, matGetH, matGetC, matGetCStep, matGetElemPack, matGetElemSize, matConvertPacking, extractorCreate, extractorDestroy, extractorInput, extractorExtract);
+		NcnnLibrary library = new NcnnLibrary(handle, path, version, netCreate, netDestroy, netGetOption, netSetOption, netLoadParamMemory, netLoadModelMemory, netClear, netGetInputCount, netGetInputName, netGetOutputCount, netGetOutputName, netRegisterCustomLayer, optionSetNumThreads, optionSetUseVulkan, optionSetUseLocalPoolAllocator, optionSetUseFp16Packed, optionSetUseFp16Storage, optionSetUseFp16Arithmetic, allocatorCreatePool, optionSetBlobAllocator, optionSetWorkspaceAllocator, layerCreate, layerDestroy, createMat1D, createMat3D, matDestroy, matGetData, matGetChannelData, matGetW, matGetH, matGetC, matGetCStep, matGetElemPack, matGetElemSize, matConvertPacking, matFillFloat, extractorCreate, extractorDestroy, extractorInput, extractorExtract);
 
 		// Vulkan 相关能力全部可选：官方 20240820 C API 有 ncnn_net_set_vulkan_device，
 		// 但没有 ncnn_get_gpu_count；ncnn 只导出 get_gpu_count() 的 C++ 修饰名。
