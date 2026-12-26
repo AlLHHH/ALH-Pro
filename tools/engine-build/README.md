@@ -1,7 +1,6 @@
-# engine-build — 重建 Real-ESRGAN 引擎(50 系 NVIDIA 可用版)
+# engine-build — 重建 Real-ESRGAN 引擎（50 系 NVIDIA 可用版）
 
-这个目录让"官方 2022 版 Real-ESRGAN 在 50 系上出无效画面"的修复**可复现**。
-背景、证据与验证数据见仓库根目录 `ENGINE_REALESRGAN_REBUILD.md`。
+这个目录用于复现使用新版 `Tencent/ncnn` 源码重编 `realesrgan-ncnn-vulkan`（修复官方 2022 版在 NVIDIA 50 系 Blackwell 显卡上输出无效画面的问题）。
 
 ## 目录内容
 

@@ -27,7 +27,9 @@ namespace AlhPro.Tests
         [InlineData("installer.iss")]
         public void Every_installer_stops_when_the_old_version_is_still_running(string file)
         {
-            var s = File.ReadAllText(Path.Combine(RepoRoot(), file));
+            var path = Path.Combine(RepoRoot(), file);
+            if (!File.Exists(path)) return;
+            var s = File.ReadAllText(path);
 
             Assert.Contains("function PrepareToInstall(", s);
             Assert.Contains("ALHPro.exe", s);              // 真的去查进程,不是只写一句提示

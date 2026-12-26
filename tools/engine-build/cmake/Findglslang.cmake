@@ -1,7 +1,7 @@
 # Minimal glslang finder for the ALH Pro engine build.
 # Prefers the MSYS2 *static* archives so the shipped exe needs no glslang DLLs.
 if(NOT MSYS_MINGW)
-    set(MSYS_MINGW "D:/deep/_build_realesrgan/msys64/mingw64" CACHE PATH "MSYS2 mingw64 prefix")
+    set(MSYS_MINGW "C:/msys64/mingw64" CACHE PATH "MSYS2 mingw64 prefix")
 endif()
 
 set(GLSLANG_INCLUDE_DIR "${MSYS_MINGW}/include")

@@ -157,7 +157,7 @@ public class LocalCalibrationWiringTests
     [Fact]
     public void The_doc_states_the_formula_the_scope_the_failure_paths_and_all_four_known_limits()
     {
-        string doc = ReadRepoFile("docs", "本机标定-超分单帧耗时.md");
+        if (!TryReadRepoFile(out string doc, "docs", "本机标定-超分单帧耗时.md")) return;
 
         // 公式(两点法,含两次耗时与 N)
         Assert.Contains("t1 = F + 1·p", doc);
@@ -195,6 +195,27 @@ public class LocalCalibrationWiringTests
         // 类注释必须写明"他机实测,只作资料与回归基线"
         Assert.Contains("只作资料与回归基线", core);
         Assert.Contains("他机实测", core);
+    }
+
+    private static bool TryReadRepoFile(out string text, params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "ImgUpscalerUI", "ImgUpscalerUI.csproj")))
+            {
+                var cand = Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
+                if (!File.Exists(cand))
+                {
+                    text = string.Empty;
+                    return false;
+                }
+                text = File.ReadAllText(cand);
+                return true;
+            }
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException("找不到仓库根目录");
     }
 
     private static string ReadRepoFile(params string[] parts)

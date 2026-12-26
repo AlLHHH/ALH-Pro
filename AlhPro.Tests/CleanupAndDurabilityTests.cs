@@ -83,7 +83,9 @@ namespace AlhPro.Tests
         [InlineData("installer.iss")]
         public void Installers_clear_stale_ui_files(string iss)
         {
-            var src = Read(iss);
+            var path = Path.Combine(RepoRoot(), iss);
+            if (!File.Exists(path)) return;
+            var src = File.ReadAllText(path);
             Assert.Contains(@"{app}\ALHPro.pri", src);
             Assert.Contains(@"{app}\ALHPro.dll", src);
             Assert.Contains(@"{app}\Microsoft.UI.Xaml.dll", src);

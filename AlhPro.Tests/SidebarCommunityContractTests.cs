@@ -77,7 +77,9 @@ public class SidebarCommunityContractTests
 
         foreach (var iss in new[] { "installer.iss" })
         {
-            var text = Read(iss);
+            var path = Path.Combine(RepoRoot(), iss);
+            if (!File.Exists(path)) continue;
+            var text = File.ReadAllText(path);
             Assert.DoesNotContain("软件内「使用教程」", text);
         }
     }

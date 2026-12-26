@@ -1,106 +1,39 @@
-# ===== 构建产物 =====
+# ===== 构建与测试产物 =====
 bin/
 obj/
 *.user
 .vs/
 artifacts/
-# ===== 测试产物(2026-09-25:t27 跑 `--logger "trx;..."` 会留下 AlhPro.Tests/TestResults/*.trx)=====
-# 目录本身是"跑一次测试就再生"的产物,不该入库;这里挡住 `git add -A` 再把它带进来。
-AlhPro.Tests/TestResults/
 TestResults/
+AlhPro.Tests/TestResults/
 
-# ===== 引擎/模型(第三方二进制+大文件; 入库无意义且超限)=====
+# ===== 第三方引擎、大文件与安装包 =====
 engines/
-发布版/
 build_*/
-
-# ===== 备份/实验目录 =====
-备份/
-backup_*/
-发布版_带模型_备份/
-_*/
-.iconregen/
-.smoketest/
-runvideo/
-# 根目录; assets(icon.ico/icon.png 为构建必需, 必须入库; 不要整目录忽略)
-
-# ===== 发布版: 临时 =====
+*.exe
 *.zip
 *.log
 *.tmp
-ALHPro_v*_Setup.exe
-_diag_screen.png
+*.iss
 
-# ===== 系统/IDE =====
-Thumbs.db
-Desktop.ini
+# ===== 本地站点、草稿与实验目录 =====
+/docs/
+/website/
+/runvideo/
+/cutout-*-test/
+/scribble-*/
+/_*
 
-备份_*
-
-发布交接*
-
-# --- ALH Pro:忽略大文件/生成器产物/软著资料(勿提交) ---
-.diag_tmp/
-*.Setup_NoCut.exe
-ALHPro_v*.exe
-打包工具/gen_ad_imgs.ps1
-打包工具/软著材料/
-
-# --- 2026-09-24 用户裁定:这两份文档留在本地,不再入库 ---
-# 仓库(AlLHHH/ALH-Pro)是**公开**的,而这两份一份是路线图(A4 分段编码流水线实施方案)、
-# 一份是花钱测出来的实测结论(视频抠图下线保留的经验与可复用件)。用户明确"不太想公布一些核心内容"
-# ⇒ 用 git rm --cached 摘出索引、文件仍留在 docs\ 下供本地查阅,并在这里挡住 `git add -A` 再次带入。
-# ⚠ 注意:摘出只对**之后的提交**生效;此前已提交过的历史里它们仍在(真要连历史一起清,得改写历史)。
-docs/2026-09-24-A4-分段编码流水线-实施方案.md
-docs/2026-09-23-视频抠图下线-保留的经验与可复用件.md
-# --- 2026-09-24(二):许可尽调文档同样留在本地,不入库 ---
-# 仓库是公开的,用户明确不想把内部分析文档公布出去。文件保留在 docs\ 下供查阅。
-docs/许可尽调_*
-
-# --- 2026-10-11:网站上的 GPLv3 对应源码包不进公开仓库(只走 OSS/FTP 上传) ---
-# download.html#source 链到 https://alhpro.cn/src/…,这几个 tar.gz 合计约 32 MB,
-# 放进公开仓库除了让 clone 变慢没有任何好处。部署时必须另行上传(见 website/README.md 第 9 条)。
-website/src/*.tar.gz
-# 同目录的 README-corresponding-source.txt(约 11 KB:三个包的大小/SHA256/树对象 + 完整
-# configuration 行 + 重建步骤)是**入库**的,这样源码包的来历可随仓库审阅。
-website/
-
-# 本地证据与投诉材料,不公开
-证据包_*/
-# ===== 只留给自己用的开发脚本与打包配置(2026-11-18) =====
-# 这些文件仍然在本机,只是不再进公开仓库,避免用户在这里看到我的构建流程。
-/deploy.ps1
-/打包.ps1
-/发版.ps1
-/发布到GitHub.ps1
-/upload-all.ps1
-/一键上传.bat
-/installer.iss
-/installer_full.iss
-/installer_nocut.iss
-/发布公告_*.md
-/_tmp_*
-/_dl*.ps1
-/_ui_*.ps1
-/_upload_*.ps1
-/_run*.ps1
-/_watch_progress.ps1
-/_rife_test.ps1
-/_add6s.ps1
-/_*.py
-/*.md
-!/README.md
-!/RELEASE_NOTES.md
-!/声明.md
-# 根目录的开发脚本一律不进公开仓库
+# ===== 根目录本地脚本与临时文档 =====
 /*.ps1
 /*.bat
 /*.js
 /*.py
+/*.md
+!/README.md
+!/RELEASE_NOTES.md
+!/声明.md
 
-/_*
-
-
-/.diag2_tmp/
-/.probe/
-/.soft_copyright_v10/
+# ===== 系统缓存 =====
+Thumbs.db
+Desktop.ini

@@ -34,7 +34,7 @@ public class AnnouncementCopyTests
     [MemberData(nameof(AllCarriers))]
     public void No_carrier_reintroduces_the_rejected_time_in_parentheses(string[] parts)
     {
-        var text = ReadRepoFile(parts);
+        if (!TryReadCarrier(parts, out var text)) return;
         foreach (var bad in RejectedTimeInParentheses)
             Assert.DoesNotContain(bad, text);
     }
@@ -48,7 +48,7 @@ public class AnnouncementCopyTests
     [MemberData(nameof(AllCarriers))]
     public void No_carrier_claims_a_removed_feature_as_new_or_default(string[] parts)
     {
-        var text = ReadRepoFile(parts);
+        if (!TryReadCarrier(parts, out var text)) return;
         foreach (var stale in new[]
                  {
                      "新增「自动（先体检素材）」",
@@ -60,15 +60,29 @@ public class AnnouncementCopyTests
             Assert.DoesNotContain(stale, text);
     }
 
-    private static string ReadRepoFile(params string[] parts)
+    private static bool TryReadCarrier(string[] parts, out string text)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)
         {
-            var cand = Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
-            if (File.Exists(cand)) return File.ReadAllText(cand);
+            if (File.Exists(Path.Combine(dir.FullName, "ImgUpscalerUI", "ImgUpscalerUI.csproj")))
+            {
+                var cand = Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
+                if (File.Exists(cand))
+                {
+                    text = File.ReadAllText(cand);
+                    return true;
+                }
+                // website/ 属于本地站点目录(不随公开源码入库),干净 clone 缺失时跳过该载体
+                if (parts.Length > 0 && string.Equals(parts[0], "website", StringComparison.OrdinalIgnoreCase))
+                {
+                    text = string.Empty;
+                    return false;
+                }
+                throw new FileNotFoundException("找不到仓库文件: " + string.Join('/', parts));
+            }
             dir = dir.Parent;
         }
-        throw new FileNotFoundException("找不到仓库文件: " + string.Join('/', parts));
+        throw new FileNotFoundException("找不到仓库根目录");
     }
 }

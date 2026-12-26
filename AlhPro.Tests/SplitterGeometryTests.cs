@@ -17,7 +17,7 @@ namespace AlhPro.Tests
 		private static string Read(params string[] parts)
 		{
 			var dir = new DirectoryInfo(AppContext.BaseDirectory);
-			while (dir != null && !File.Exists(Path.Combine(dir.FullName, "ALH_PRO_HANDOVER.md")))
+			while (dir != null && !File.Exists(Path.Combine(dir.FullName, "ImgUpscalerUI", "ImgUpscalerUI.csproj")))
 				dir = dir.Parent;
 			Assert.NotNull(dir);
 			return File.ReadAllText(Path.Combine(dir!.FullName, Path.Combine(parts)));

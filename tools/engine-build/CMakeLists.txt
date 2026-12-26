@@ -14,8 +14,11 @@ endif()
 # that the Vulkan backend carries the VK_EXT_robustness2 / VK_KHR_robustness2
 # handling that the 2022 official binary lacks (broken output on Blackwell).
 # ---------------------------------------------------------------------------
-set(NCNN_SOURCE_DIR "D:/deep/_research/downloads/ncnn-master-src/ncnn-master" CACHE PATH "ncnn source tree")
-set(MSYS_MINGW "D:/deep/_build_realesrgan/msys64/mingw64" CACHE PATH "MSYS2 mingw64 prefix")
+set(NCNN_SOURCE_DIR "" CACHE PATH "Path to Tencent/ncnn source tree (e.g. -DNCNN_SOURCE_DIR=/path/to/ncnn)")
+set(MSYS_MINGW "C:/msys64/mingw64" CACHE PATH "MSYS2 mingw64 prefix")
+if(NOT NCNN_SOURCE_DIR OR NOT EXISTS "${NCNN_SOURCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "NCNN_SOURCE_DIR must point to a valid Tencent/ncnn source tree (-DNCNN_SOURCE_DIR=...).")
+endif()
 
 # use our own static-library finders instead of the MSYS2 shared-library configs
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")

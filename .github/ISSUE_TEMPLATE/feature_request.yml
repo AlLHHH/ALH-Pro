@@ -1,0 +1,41 @@
+name: 功能建议（Feature Request）
+description: 提出新功能想法、体验改进或新模型支持建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议！请尽量说明你的实际使用场景，便于评估优先级与实现方式。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 相关模块
+      options:
+        - 视频处理（超分 / 补帧 / 去重 / 预览）
+        - 图片放大
+        - AI 抠图
+        - 音频处理
+        - 批量队列 / 预设 / 设置 / 界面体验
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你的使用场景或痛点是什么？
+      description: 描述目前使用中遇到什么不便，或者希望解决什么问题
+      placeholder: 例如：批量处理动漫剧集时，希望能够...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的实现方式
+      description: 你理想中的交互或效果是怎样的？（如涉及新开源模型，可附上项目仓库地址与开源协议）
+      placeholder: 描述你期望的行为、选项或界面表现...
+    validations:
+      required: true

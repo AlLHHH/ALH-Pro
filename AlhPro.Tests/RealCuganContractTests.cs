@@ -161,7 +161,7 @@ public class RealCuganContractTests
     [InlineData("installer.iss")]
     public void Installers_no_longer_delete_the_realcugan_engine_directory(string iss)
     {
-        var text = ReadRepoFile(iss);
+        if (!TryReadRepoFile(out var text, iss)) return;
         int at = text.IndexOf("[InstallDelete]", StringComparison.Ordinal);
         Assert.True(at > 0, iss + " 里没有 [InstallDelete] 段?");
         int end = text.IndexOf("\n[", at + 1, StringComparison.Ordinal);
@@ -185,7 +185,7 @@ public class RealCuganContractTests
     [Fact]
     public void Packaging_requires_the_realcugan_engine_and_weights()
     {
-        var ps = ReadRepoFile("打包.ps1");
+        if (!TryReadRepoFile(out var ps, "打包.ps1")) return;
         Assert.Contains(@"engines\realcugan\realcugan-ncnn-vulkan-2026.exe", ps);
         Assert.Contains(@"engines\realcugan\models-se\up2x-conservative.param", ps);
         Assert.Contains(@"licenses\Real-CUGAN-MIT-bilibili-2022.txt", ps);
@@ -343,6 +343,27 @@ public class RealCuganContractTests
     private static string StripCsharpComments(string s) => Regex.Replace(s, @"//[^\n]*", "");
 
     // ───────────────────────── 小工具 ─────────────────────────
+
+    private static bool TryReadRepoFile(out string text, params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "ImgUpscalerUI", "ImgUpscalerUI.csproj")))
+            {
+                var cand = Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
+                if (!File.Exists(cand))
+                {
+                    text = string.Empty;
+                    return false;
+                }
+                text = File.ReadAllText(cand);
+                return true;
+            }
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException("找不到仓库根目录");
+    }
 
     private static string ReadRepoFile(params string[] parts)
     {

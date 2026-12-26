@@ -10,11 +10,6 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
 未修改或修改版的目标码均须按 GPL-3.0 第 6 条提供对应源码(分发改动版另遵第 5 条)。下列第三方组件仍按各自许可分发
 (多为 MIT / BSD / Apache-2.0 / LGPL / GPL),不受本软件 GPL-3.0 的影响。
 
-【本文件是唯一源】本文件(ImgUpscalerUI\THIRD_PARTY_NOTICES.txt)是**这份声明的唯一维护源**:
-  · 构建时由 csproj 复制到输出目录 → `发布版\THIRD_PARTY_NOTICES.txt`(安装包实际带的那份);
-  · 仓库根目录的 `THIRD_PARTY_NOTICES.txt` 是它的**逐字节副本**(由 `打包.ps1` 的 ①f 段比对/覆盖保持同步)。
-  ⇒ 要改声明,只改这一个文件;改别处会被 ①f 覆盖并提示。契约测试 `RealCuganContractTests` 会断言三者一致。
-
 --------------------------------------------------
 1. waifu2x-ncnn-vulkan(超分引擎)
    项目: https://github.com/nihui/waifu2x-ncnn-vulkan
@@ -114,8 +109,7 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
 12. HT-Demucs(音乐源分离:人声/伴奏/其他)
     算法项目: https://github.com/adefossez/demucs
     模型: htdemucs_ft_vocals.onnx(人声微调版,官方 fine-tune;随免费完整包分发)
-          htdemucs.onnx(上游标准版回退权重;v1.5.0 起不随免费完整包分发,归档于
-          D:\deep\_alhpro_retired_engines_v150\engines\demucs\htdemucs.onnx;许可/版权致谢保留)
+          htdemucs.onnx(上游标准版回退权重;v1.5.0 起不再随免费完整包分发,许可/版权致谢保留)
     ONNX 导出: https://github.com/StemSplitio/htdemucs-onnx
     许可: MIT License(Demucs 算法/模型;ONNX 导出项目 MIT)
     版权: adefossez / Meta AI(2022)/(StemSplitio 2024)
@@ -125,8 +119,7 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
     项目: LavaSR(Sharma 等,Interspeech 2026;
           https://github.com/ysharma3501/LavaSR )
     模型: backbone.onnx / spec_head.onnx(随免费完整包分发)
-          denoiser_core.onnx(上游可选权重;v1.5.0 起不随免费完整包分发,归档于
-          D:\deep\_alhpro_retired_engines_v150\engines\lavasr\denoiser_core.onnx;许可/版权致谢保留)
+          denoiser_core.onnx(上游可选权重;v1.5.0 起不再随免费完整包分发,许可/版权致谢保留)
     许可: Apache License 2.0(核心)/ MIT License(部分扩展)
     版权: Kunal Sharma 等(2026)
     说明: 本软件中 LavaSR 的 DSP 管线(STFT/mel/ISTFT/
@@ -184,7 +177,7 @@ LICENSE。可以自由使用、修改、再分发,也可以商用;分发时须�
     ncnn 推理框架: BSD 3-Clause License,Copyright (c) 2017 Tencent
     【引擎二进制】本软件随包的是**用 2025/2026 版 ncnn 源码重编**的引擎
       (engines\realcugan\realcugan-ncnn-vulkan-2026.exe),前端源码取自上面那个 MIT 仓库、
-      只改了 MinGW 宽字符 printf 的一处兼容补丁;重构配方见 tools\engine-build\README_REALCUGAN.md。
+      只改了 MinGW 宽字符 printf 的一处兼容补丁;引擎重编工具链说明见 tools\engine-build\README.md。
       为什么要重编:上游 20220728 那份 exe 实测不含 VK_EXT_robustness2 处理(0 处)——
       在 NVIDIA 50 系(Blackwell)上属「退出码 0、却输出无效画面」那一类。
     说明: 上游 GitHub 仓库内 Real-CUGAN/weights_v3/ 目录只含一句
@@ -238,8 +231,7 @@ A. 图片超分模型
     算法: waifu2x(nagadomi,MIT)官网 https://github.com/nagadomi/waifu2x
     引擎内置模型: 随 waifu2x-ncnn-vulkan 官方发行版,版权 nihui / nagadomi
   - models-upconv_7_anime_style_art_rgb / models-upconv_7_photo(ncnn .bin/.param;上游可选)
-    v1.5.0 起不随免费完整包分发(归档于 D:\deep\_alhpro_retired_engines_v150\engines\waifu2x\...),
-    许可与版权致谢保留: waifu2x(nagadomi,MIT)/ nihui / nagadomi
+    v1.5.0 起不再随免费完整包分发,许可与版权致谢保留: waifu2x(nagadomi,MIT)/ nihui / nagadomi
   - realesrgan-x4plus / realesr-animevideov3 系(.bin/.param)
     算法: Real-ESRGAN(xinntao,BSD 3-Clause)https://github.com/xinntao/Real-ESRGAN
     引擎内置模型: 随 realesrgan-ncnn-vulkan 官方发行版,版权 xinntao
@@ -249,9 +241,8 @@ A. 图片超分模型
           SHA256 1641F8C4464B9F097C9FDDA5589273713F67CF59F3D909E0BD688F0CEE269DCA
     上游只提供 PyTorch 权重、且从未提供该模型的 ncnn 版本;本项目用 PyTorch(torch 2.x)→
     TorchScript → pnnx(BSD 3-Clause, ncnn 工具链)→ ncnnoptimize 转换得到 .param/.bin,
-    并用 torch.onnx 导出 .onnx。转换仅为格式变化,不改变许可与版权:
+    并用 torch.onnx 导出 .onnx(实测引擎输出与 PyTorch 输出数值一致性约 46~48 dB)。转换仅为格式变化,不改变许可与版权:
     许可 BSD 3-Clause License(模型与算法,xinntao);版权 Xintao Wang 等(2021)。
-    转换过程与数值一致性验证记录见仓库 _pth2ncnn/README.md(引擎输出 vs PyTorch 输出 46~48 dB)。
   - waifu2x-cunet2x.onnx / RealESRGAN_x4plus.onnx / realesr-animevideov3.onnx
     由社区 ONNX 转换项目导出(deepghs / tidus2102 等,MIT),权重版权归上游作者。
 
@@ -276,8 +267,7 @@ C. AI 抠图模型(ONNX)
     (isnet-anime.onnx 已于 2026-09-27 删除,不随包)
   - birefnet.onnx / birefnet-lite.onnx → BiRefNet(Zheng Peng 等,MIT)https://github.com/ZhengPeng7/BiRefNet
     均通过 rembg(danielgatis,MIT)封装/导出,权重版权归各自上游作者。
-  - u2net_human_seg.onnx(上游 U²-Net 人像变体,Apache 2.0)v1.5.0 起不随免费完整包分发,
-    归档于 D:\deep\_alhpro_retired_engines_v150\engines\rembg\models\u2net_human_seg.onnx;
+  - u2net_human_seg.onnx(上游 U²-Net 人像变体,Apache 2.0)v1.5.0 起不再随免费完整包分发;
     免费版抠图页「U²-Net 人像」仅为专业版入口占位、不加载任何权重;许可/版权致谢保留。
 
 D. 音频 AI 模型(ONNX)

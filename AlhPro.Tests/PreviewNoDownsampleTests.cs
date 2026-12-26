@@ -274,7 +274,7 @@ public class PreviewNoDownsampleTests
     [Fact]
     public void The_repo_convention_document_exists_and_states_the_rule()
     {
-        var doc = ReadRepoFile("docs", "预览清晰度-不得降采样.md");
+        if (!TryReadRepoFile(out var doc, "docs", "预览清晰度-不得降采样.md")) return;
         Assert.Contains("预览只要是有关处理后的都不要降采样", doc);
         Assert.Contains("看处理效果", doc);
         Assert.Contains("MaxCompareCompositeWidth", doc);
@@ -314,6 +314,27 @@ public class PreviewNoDownsampleTests
 
     private static string StripXmlComments(string s)
         => Regex.Replace(s, @"<!--.*?-->", " ", RegexOptions.Singleline);
+
+    private static bool TryReadRepoFile(out string text, params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "ImgUpscalerUI", "ImgUpscalerUI.csproj")))
+            {
+                var cand = Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
+                if (!File.Exists(cand))
+                {
+                    text = string.Empty;
+                    return false;
+                }
+                text = File.ReadAllText(cand);
+                return true;
+            }
+            dir = dir.Parent;
+        }
+        throw new FileNotFoundException("找不到仓库根目录");
+    }
 
     private static string ReadRepoFile(params string[] parts)
     {

@@ -1,0 +1,74 @@
+name: 问题反馈（Bug Report）
+description: 反馈闪退、处理失败、画面异常、声音不同步或界面问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先确认已在 [Releases](https://github.com/AlLHHH/ALH-Pro/releases/latest) 更新到最新版本，并查看 [常见问题 FAQ](https://alhpro.cn/faq.html)。
+        **强烈建议附上诊断包**（程序左下角「导出诊断包」，若无法启动可运行 `启动诊断/启动问题诊断.bat`），定位速度会快很多。
+
+  - type: input
+    id: version
+    attributes:
+      label: ALH Pro 版本号
+      description: 可在左下角「关于」或安装包文件名中查看
+      placeholder: 例如：v1.5.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 问题所属模块
+      options:
+        - 视频超分 / 补帧 / 去重
+        - 视频预览
+        - 图片放大
+        - AI 抠图
+        - 音频升采样 / 增强 / 分离
+        - 安装 / 启动 / 界面 / 设置
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 系统与显卡环境
+      description: 请写明 Windows 版本、显卡型号与大概驱动情况
+      placeholder: 例如：Windows 11 24H2 / RTX 4060 8GB / 32GB 内存
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 清晰描述你做了什么操作、选了哪些参数、实际发生了什么、预期结果是什么
+      placeholder: |
+        1. 导入一个 1080p MP4 视频...
+        2. 勾选超分（Real-ESRGAN animevideov3 2x）与补帧（2x）...
+        3. 点击开始处理后报错 / 画面出现...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断包 / 日志 / 截图
+      description: 可直接把「导出诊断包」生成的 zip、报错截图或日志片段拖到下方输入框（请留意遮挡个人路径隐私）
+      placeholder: 直接拖拽诊断包 .zip 或截图到这里...
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已确认在最新正式版（GitHub Releases / 官网）上可复现此问题
+          required: false
+        - label: 若为升级后异常，我安装前已完全退出托盘中的 ALH Pro
+          required: false

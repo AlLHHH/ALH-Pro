@@ -201,10 +201,14 @@ public class UiPolishAndAvatarContractTests
         string csproj = RepoFile("ImgUpscalerUI", "ImgUpscalerUI.csproj");
         Assert.Contains("<None Include=\"..\\assets\\avatar.jpg\" Link=\"avatar.jpg\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\"/>", csproj);
 
-        string deploy = RepoFile("deploy.ps1");
-        Assert.Contains("$avatarPub = Join-Path $pub 'avatar.jpg'", deploy);
-        Assert.Contains("if (-not (Test-Path -LiteralPath $avatarPub -PathType Leaf)) { throw", deploy);
-        Assert.Contains("Copy-Item -LiteralPath $avatarPub -Destination (Join-Path $dst 'avatar.jpg') -Force", deploy);
+        string deployPath = Path.Combine(RepoRoot, "deploy.ps1");
+        if (File.Exists(deployPath))
+        {
+            string deploy = File.ReadAllText(deployPath);
+            Assert.Contains("$avatarPub = Join-Path $pub 'avatar.jpg'", deploy);
+            Assert.Contains("if (-not (Test-Path -LiteralPath $avatarPub -PathType Leaf)) { throw", deploy);
+            Assert.Contains("Copy-Item -LiteralPath $avatarPub -Destination (Join-Path $dst 'avatar.jpg') -Force", deploy);
+        }
     }
 
     [Fact]

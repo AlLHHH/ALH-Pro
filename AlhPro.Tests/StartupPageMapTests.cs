@@ -128,7 +128,9 @@ public class StartupPageMapTests
         Assert.True(File.Exists(RepoPath("AlhPro.Tests", "VideoMattingAlphaTests.cs")));
         Assert.True(File.Exists(RepoPath("AlhPro.Tests", "VideoMattingCompositeTests.cs")));
         Assert.True(File.Exists(RepoPath("AlhPro.Tests", "AlphaTemporalFilterTests.cs")));
-        Assert.True(File.Exists(RepoPath("docs", "2026-09-23-视频抠图下线-保留的经验与可复用件.md")));
+        var docsDir = RepoPath("docs");
+        if (Directory.Exists(docsDir))
+            Assert.True(File.Exists(RepoPath("docs", "2026-09-23-视频抠图下线-保留的经验与可复用件.md")));
         Assert.NotNull(typeof(AlhPro.Core.VideoMatting));
         Assert.NotNull(typeof(AlhPro.Core.AlphaTemporalFilter));
     }
@@ -138,8 +140,8 @@ public class StartupPageMapTests
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)
         {
-            var cand = Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
-            if (File.Exists(cand) || Directory.Exists(Path.GetDirectoryName(cand))) return cand;
+            if (File.Exists(Path.Combine(dir.FullName, "ImgUpscalerUI", "ImgUpscalerUI.csproj")))
+                return Path.Combine(new[] { dir.FullName }.Concat(parts).ToArray());
             dir = dir.Parent;
         }
         throw new DirectoryNotFoundException("找不到仓库根: " + string.Join('/', parts));

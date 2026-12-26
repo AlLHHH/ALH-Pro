@@ -72,7 +72,9 @@ public class LegacyFfmpegFallbackTests
     [Fact]
     public void The_installer_ships_the_old_ffmpeg()
     {
-        var iss = Read("installer.iss");
+        var path = Path.Combine(RepoRoot(), "installer.iss");
+        if (!File.Exists(path)) return;
+        var iss = File.ReadAllText(path);
 
         // v1.5.0 起 installer.iss 统一为单一 Source: "发布版\*" 递归打包,不再写 ffmpeg8/ffmpeg61 重复显式 Source;
         // 因此这里钉住:单一 Source 覆盖全部子目录,且 Excludes 里绝不许排除 ffmpeg61 / ffmpeg8。

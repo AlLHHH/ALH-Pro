@@ -1,6 +1,6 @@
 # Minimal WebP finder for the ALH Pro engine build (MSYS2 static archives).
 if(NOT MSYS_MINGW)
-    set(MSYS_MINGW "D:/deep/_build_realesrgan/msys64/mingw64" CACHE PATH "MSYS2 mingw64 prefix")
+    set(MSYS_MINGW "C:/msys64/mingw64" CACHE PATH "MSYS2 mingw64 prefix")
 endif()
 
 set(WebP_INCLUDE_DIR "${MSYS_MINGW}/include")

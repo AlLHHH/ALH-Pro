@@ -83,7 +83,9 @@ namespace AlhPro.Tests
         [InlineData("installer.iss")]
         public void Every_installer_deletes_a_stale_run_as_admin_marker(string iss)
         {
-            var text = Read(iss);
+            var path = Path.Combine(RepoRoot(), iss);
+            if (!File.Exists(path)) return;
+            var text = File.ReadAllText(path);
             Assert.Contains("[Registry]", text);
             Assert.Contains(@"AppCompatFlags\Layers", text);
             Assert.Contains(@"ValueName: ""{app}\ALHPro.exe""; Flags: dontcreatekey deletevalue", text);

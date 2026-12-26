@@ -1,0 +1,34 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ImgUpscalerUI", "ImgUpscalerUI\ImgUpscalerUI.csproj", "{C462D793-DB1D-48A8-B402-2849B08A5B5F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AlhPro.Core", "AlhPro.Core\AlhPro.Core.csproj", "{5A475E1E-9908-490F-A626-E790A1BA90C9}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AlhPro.Tests", "AlhPro.Tests\AlhPro.Tests.csproj", "{CC63388D-7E71-4182-B0CB-30C07A39C8D5}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{C462D793-DB1D-48A8-B402-2849B08A5B5F}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{C462D793-DB1D-48A8-B402-2849B08A5B5F}.Debug|Any CPU.Build.0 = Debug|x64
+		{C462D793-DB1D-48A8-B402-2849B08A5B5F}.Release|Any CPU.ActiveCfg = Release|x64
+		{C462D793-DB1D-48A8-B402-2849B08A5B5F}.Release|Any CPU.Build.0 = Release|x64
+		{5A475E1E-9908-490F-A626-E790A1BA90C9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5A475E1E-9908-490F-A626-E790A1BA90C9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5A475E1E-9908-490F-A626-E790A1BA90C9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5A475E1E-9908-490F-A626-E790A1BA90C9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{CC63388D-7E71-4182-B0CB-30C07A39C8D5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{CC63388D-7E71-4182-B0CB-30C07A39C8D5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{CC63388D-7E71-4182-B0CB-30C07A39C8D5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{CC63388D-7E71-4182-B0CB-30C07A39C8D5}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal
