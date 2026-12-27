@@ -1259,17 +1259,24 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     private void EnhanceResetBtn_Click(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("图片:点击「重置」增强参数");
-        // 重置为默认:锐化 0,保留细节 50,其余 0
-        SharpenSlider.Value = 0;
-        DetailSlider.Value = 50;
-        DetailEnhanceSlider.Value = 0;
-        ClaritySlider.Value = 0;
-        DeblurSlider.Value = 0;
-        UsmSlider.Value = 0;
-        EdgeSlider.Value = 0;
-        DenoiseSlider.Value = 0;
-        AaSlider.Value = 0;
-        DehazeSlider.Value = 0;
+        // 重置期间抑制 10 个滑杆逐一触发 SaveSettings，末尾统一落盘 1 次（避免 1 秒刷 10 次写盘日志）
+        _suppressEvents = true;
+        try
+        {
+            // 重置为默认:锐化 0,保留细节 50,其余 0
+            SharpenSlider.Value = 0;
+            DetailSlider.Value = 50;
+            DetailEnhanceSlider.Value = 0;
+            ClaritySlider.Value = 0;
+            DeblurSlider.Value = 0;
+            UsmSlider.Value = 0;
+            EdgeSlider.Value = 0;
+            DenoiseSlider.Value = 0;
+            AaSlider.Value = 0;
+            DehazeSlider.Value = 0;
+        }
+        finally { _suppressEvents = false; }
+        SaveSettings();
     }
 
     /// <summary>图片页「重置所有参数」:恢复全部默认(算法/模型/倍率/降噪/TTA/格式/增强/预处理降噪)。</summary>
@@ -2193,7 +2200,9 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                         // —— 抛出方(分块路径里的 HasBlackPng 判黑)已随"删掉事后全黑画面判断"整条删除(作者定案),
                         // 这个分支永远不会再命中 ⇒ 一并删掉(留着死分支会让排查者误以为图片页还有这条 ONNX 兜底)。
                         // 下面那段 `if (!retried && !succeeded)` 与 ONNX 无关,是**转码重试**,原样保留。
-                        if (!retried && !succeeded)
+                        // 进程崩溃/显存满/图片过大等非解码类错误转 PNG 毫无意义（只会白跑一整轮重试浪费数分钟），
+                        // 仅在疑似格式解码失败时转码标准 PNG 重试一次。
+                        if (!retried && !succeeded && AlhPro.Core.ImageTilePlan.ShouldRetryAsStandardPng(item.Path, ex))
                         {
                             retried = true;
                             try

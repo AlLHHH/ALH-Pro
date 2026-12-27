@@ -91,7 +91,7 @@ public sealed partial class SettingsView : UserControl
             RestIntervalCombo.SelectedIndex = SafeRender.RestIntervalMin >= 45 ? 1 : 0;
             RestDurationCombo.SelectedIndex = SafeRender.RestDurationMin switch { 10 => 0, 30 => 2, _ => 1 };
 
-            bool hasNvidia = GpuInfo.GetAdapterNames().Any(n => n.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase));
+            bool hasNvidia = GpuInfo.GetActiveAdapterNames().Any(n => n.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase));
             TempWallToggle.IsOn = SafeRender.TempWallEnabled;
             TempWallToggle.IsEnabled = hasNvidia;
             TempWallDescText.Text = hasNvidia

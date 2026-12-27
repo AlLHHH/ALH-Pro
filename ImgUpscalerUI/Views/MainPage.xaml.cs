@@ -1348,12 +1348,13 @@ public sealed partial class MainPage : Page
             var recheckState = CaptureDeviceRecheckState();
             if (!string.IsNullOrWhiteSpace(recheckState.Failure))
                 AddReportLine("本次手动重检失败", recheckState.Failure, false);
+            var activeFallback = GpuInfo.GetActiveAdapterNames();
             var devs = VulkanCheck.Devices.Count > 0
                 ? string.Join(" / ", VulkanCheck.Devices.Select(d => "GPU " + d.Id + " · " + d.Name))
                 : (VulkanCheck.ProbeConcluded
                     ? "未检测到可用的 GPU"
-                    : (GpuInfo.GetAdapterNames().Count > 0
-                        ? string.Join(" / ", GpuInfo.GetAdapterNames().Select((n, i) => "GPU " + i + " · " + n))
+                    : (activeFallback.Count > 0
+                        ? string.Join(" / ", activeFallback.Select((n, i) => "GPU " + i + " · " + n))
                         : "未检测到可用的 GPU"));
             AddReportLine("计算设备", devs, null);
             int chosen = AppSettings.GpuIndex;
@@ -1362,7 +1363,7 @@ public sealed partial class MainPage : Page
             AddReportLine("显存", MeasuredVramGBText(true), null);
             try { AddReportLine("系统内存", SafeRender.TotalRamGB.ToString("0.#", inv) + " GB", null); } catch { }
             try { AddReportLine("处理器", SafeRender.CpuName + " · " + SafeRender.CpuCoreCount + " 核", null); } catch { }
-            try { var drv = GpuInfo.GetDriverVersions(); if (drv.Count > 0 && !string.IsNullOrWhiteSpace(drv[0])) AddReportLine("显卡驱动", drv[0], null); } catch { }
+            try { var drvVer = GpuInfo.GetActivePrimaryDriverVersion(); if (!string.IsNullOrWhiteSpace(drvVer)) AddReportLine("显卡驱动", drvVer, null); } catch { }
             bool dml = ALHPro.EsrganOnnxService.DmlFallbackOk >= 0;
             AddReportLine("DirectML / ONNX 加速", dml ? "可用" : "不可用", dml);
             // 【2026-09-26 修 · 依据用户诊断包 ALHPro_Diag_20260926_1704】这一行原本只说"齐全/缺失"、
@@ -1524,7 +1525,7 @@ public sealed partial class MainPage : Page
             sb.Append("计算设备: 未检测到可用的 GPU").Append('\n');
         else
         {
-            var rec = GpuInfo.GetAdapterNames();
+            var rec = GpuInfo.GetActiveAdapterNames();
             if (rec.Count > 0)
                 sb.Append("计算设备: ").Append(string.Join(" / ", rec.Select((n, i) => "GPU " + i + " · " + n))).Append('\n');
             else
@@ -1538,8 +1539,8 @@ public sealed partial class MainPage : Page
         try { sb.Append("处理器: ").Append(SafeRender.CpuName).Append(" · ").Append(SafeRender.CpuCoreCount).Append(" 核").Append('\n'); } catch { }
         try
         {
-            var drv = GpuInfo.GetDriverVersions();
-            if (drv.Count > 0 && !string.IsNullOrWhiteSpace(drv[0])) sb.Append("显卡驱动: ").Append(drv[0]).Append('\n');
+            var drvVer = GpuInfo.GetActivePrimaryDriverVersion();
+            if (!string.IsNullOrWhiteSpace(drvVer)) sb.Append("显卡驱动: ").Append(drvVer).Append('\n');
         }
         catch { }
         sb.Append("DirectML / ONNX 加速: ").Append(ALHPro.EsrganOnnxService.DmlFallbackOk >= 0 ? "可用" : "不可用").Append('\n');
@@ -1711,7 +1712,7 @@ public sealed partial class MainPage : Page
             }
             // 后台探测进行中或已得出"无可用设备"结论：不按注册表顺序猜卡。
             if (ALHPro.VulkanCheck.ProbeConcluded || ALHPro.VulkanCheck.Done) return (items, recommendedId);
-            var names = GpuInfo.GetAdapterNames();
+            var names = GpuInfo.GetActiveAdapterNames();
             var (regLabels, regRec) = GpuInfo.BuildLabels();
             for (int i = 0; i < regLabels.Count; i++)
             {

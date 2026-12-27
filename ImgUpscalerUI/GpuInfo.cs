@@ -136,10 +136,10 @@ public static class GpuInfo
         return bestIdx >= 0 ? bestIdx : (names.Count > 0 ? 0 : -1);
     }
 
-    /// <summary>生成下拉标签列表("GPU N · 型号",推荐项带标记)与推荐索引。</summary>
+    /// <summary>生成下拉标签列表("GPU N · 型号",推荐项带标记)与推荐索引（基于当前活跃注册表卡，排除早年换卡幽灵残余）。</summary>
     public static (List<string> labels, int recommended) BuildLabels()
     {
-        var names = GetAdapterNames();
+        var names = GetActiveAdapterNames();
         var labels = new List<string>();
         for (int i = 0; i < names.Count; i++)
             labels.Add($"GPU {i} · {names[i]}");
@@ -149,7 +149,83 @@ public static class GpuInfo
         return (labels, rec);
     }
 
-    /// <summary>引擎真实枚举的显卡名(按引擎 -g 编号取)。无引擎枚举时回退注册表按索引取。
+    /// <summary>返回当前活跃主显卡的驱动版本号（优先匹配当前选中的引擎卡名，其次活跃推荐独显），
+    /// 不再盲取注册表第 0 条把已拔除的历史旧卡驱动展示给用户。</summary>
+    public static string GetActivePrimaryDriverVersion()
+    {
+        try
+        {
+            var rawNames = GetAdapterNames();
+            var rawVers = GetDriverVersions();
+            if (rawNames.Count == 0 || rawNames.Count != rawVers.Count) return "";
+
+            string targetName = "";
+            try
+            {
+                if (AppSettings.GpuIndex >= 0)
+                    targetName = GetEngineDeviceName(AppSettings.GpuIndex);
+            }
+            catch { }
+
+            if (!string.IsNullOrWhiteSpace(targetName))
+            {
+                for (int i = 0; i < rawNames.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(rawVers[i])
+                        && AlhPro.Core.GpuSelectionRules.NameMatches(rawNames[i], targetName))
+                        return rawVers[i];
+                }
+            }
+
+            var active = GetActiveAdapterNames(rawNames);
+            if (active.Count > 0)
+            {
+                int recIdx = GetRecommendedIndex(active);
+                string primaryName = active[recIdx >= 0 && recIdx < active.Count ? recIdx : 0];
+                for (int i = 0; i < rawNames.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(rawVers[i])
+                        && AlhPro.Core.GpuSelectionRules.NameMatches(rawNames[i], primaryName))
+                        return rawVers[i];
+                }
+            }
+
+            foreach (var v in rawVers)
+                if (!string.IsNullOrWhiteSpace(v)) return v;
+        }
+        catch { }
+        return "";
+    }
+
+    /// <summary>返回过滤掉「已拔除历史旧显卡」幽灵残余后的当前活跃注册表显卡名。
+    /// 若 SetupAPI 查询为空或过滤结果为空则保守回退原始表，绝不丢失笔记本 MUX 隐藏独显告警。</summary>
+    public static List<string> GetActiveAdapterNames(
+        IReadOnlyList<string>? rawNames = null,
+        IReadOnlyList<string>? engineNames = null,
+        IReadOnlyList<string>? dxgiNames = null)
+    {
+        var raw = rawNames ?? GetAdapterNames();
+        if (raw.Count == 0) return new List<string>();
+        try
+        {
+            var eng = engineNames ?? VulkanCheck.Devices.Select(d => d.Name).ToList();
+            List<string> dxgi;
+            if (dxgiNames != null) dxgi = new List<string>(dxgiNames);
+            else
+            {
+                dxgi = new List<string>();
+                try { foreach (var a in EngineService.HardwareDxgiAdapters()) dxgi.Add(a.Name); } catch { }
+            }
+            var present = new List<string>();
+            try { foreach (var a in GpuStatusProbe.Query()) present.Add(a.Name); } catch { }
+            var filtered = AlhPro.Core.GpuVisibility.FilterActiveRegistryNames(raw, present, eng, dxgi);
+            if (filtered.Count > 0) return filtered;
+        }
+        catch { }
+        return new List<string>(raw);
+    }
+
+    /// <summary>引擎真实枚举的显卡名(按引擎 -g 编号取)。无引擎枚举时回退当前活跃注册表按索引取。
     /// 供"引擎 id 作为索引"的边界使用——不能直接用注册表顺序索引(AMD 核显+NVIDIA 独显双卡机上两者顺序相反)。</summary>
     public static string GetEngineDeviceName(int engineId)
     {
@@ -162,7 +238,7 @@ public static class GpuInfo
         catch { }
         try
         {
-            var names = GetAdapterNames();
+            var names = GetActiveAdapterNames();
             if (engineId < names.Count) return names[engineId];
         }
         catch { }
@@ -201,7 +277,7 @@ public static class GpuInfo
         catch { }
         try
         {
-            int rec = GetRecommendedIndex(GetAdapterNames());
+            int rec = GetRecommendedIndex(GetActiveAdapterNames());
             return rec >= 0 ? rec : 0;
         }
         catch { return 0; }
@@ -264,11 +340,21 @@ public static class GpuInfo
             var names = GetAdapterNames();
             var vrams = GetAdapterVramGb();
             if (names.Count == 0 || vrams.Count < names.Count) return null;
+            var active = GetActiveAdapterNames(names);
+            var activeNames = new List<string>();
+            var activeVrams = new List<double?>();
+            for (int i = 0; i < names.Count; i++)
+            {
+                if (active.Count > 0 && !AlhPro.Core.GpuVisibility.ContainsName(active, names[i])) continue;
+                activeNames.Add(names[i]);
+                activeVrams.Add(vrams[i]);
+            }
+            if (activeNames.Count == 0) { activeNames = names; activeVrams = vrams; }
             // 取得分最高的非核显(与推荐一致);若全核显则取第一块
-            int bestIdx = GetRecommendedIndex(names);
-            if (bestIdx < 0) bestIdx = names.Count > 0 ? 0 : -1;
+            int bestIdx = GetRecommendedIndex(activeNames);
+            if (bestIdx < 0) bestIdx = activeNames.Count > 0 ? 0 : -1;
             if (bestIdx < 0) return null;
-            return vrams[bestIdx];
+            return activeVrams[bestIdx];
         }
         catch { return null; }
     }

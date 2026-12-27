@@ -246,16 +246,22 @@ public static class VulkanCheck
                 // (多卡/AMD 机器编号可能错位,-g 0 失败不代表没 GPU,只是没选对编号)。
                 var devices = new System.Collections.Generic.List<(int Id, string Name)>();
                 // 第一次 -g 0 通常就能打印全部设备列表(引擎启动即枚举,读到即返回,0.2 秒级);
-                var output = RunEngine(exe, testPng, outPng, 0, out _);
+                var output = RunEngine(exe, testPng, outPng, 0, out _, out bool timedOut0);
                 ParseDevices(output, devices);
-                if (devices.Count == 0)
+                if (devices.Count == 0 && timedOut0)
                 {
-                    // 一个都枚举不到:再试 1~3 号(多卡/编号靠后),仍无才判无 GPU。
-                    // 无 GPU 机器引擎会立刻失败退出,单次探测也很快,不会卡满超时。
+                    // 首次启动遇杀软冷扫描/高负载超时：再给 -g 0 一次机会（热缓存后通常 <1s 完成），不再盲目扫 1..3 白等 30 秒
+                    var retryOut = RunEngine(exe, testPng, outPng, 0, out _, out _);
+                    ParseDevices(retryOut, devices);
+                }
+                else if (devices.Count == 0)
+                {
+                    // 非超时快速退出却没枚举到设备:再试 1~3 号(多卡/编号靠后),仍无才判无 GPU。
                     for (int i = 1; i <= 3 && devices.Count == 0; i++)
                     {
-                        var o2 = RunEngine(exe, testPng, outPng, i, out _);
+                        var o2 = RunEngine(exe, testPng, outPng, i, out _, out bool timedOutI);
                         ParseDevices(o2, devices);
+                        if (timedOutI) break;
                     }
                 }
                 // D3D12 转译层设备(名字形如 "Microsoft Direct3D12 (NVIDIA ...)"):编号夹在原生设备中间、
@@ -297,9 +303,10 @@ public static class VulkanCheck
     /// <summary>跑一次引擎;只要引擎打印出 Vulkan 设备列表(形如 "[0 NVIDIA ...]  queueC=")即成功,
     /// 立即结束进程返回(检测只需要设备枚举,不等它处理完——首次 Vulkan 初始化可能很慢)。
     /// 返回引擎 stdout/stderr 全文(含设备列表)。</summary>
-    private static string RunEngine(string exe, string input, string output, int gpuId, out bool ok)
+    private static string RunEngine(string exe, string input, string output, int gpuId, out bool ok, out bool timedOut)
     {
         ok = false;
+        timedOut = false;
         var sb = new StringBuilder();
         bool started = false;
         try
@@ -349,8 +356,9 @@ public static class VulkanCheck
                 }
                 catch { /* 进程被杀后流关闭,忽略 */ }
             });
-            // 等设备列表出现(通常 0.2~1 秒)或超时(4 秒);出现即杀进程,不等处理完
-            var deadline = DateTime.UtcNow.AddSeconds(4);
+            // 等设备列表出现(正常机 0.2~1 秒看到 queueC= 即杀进程返回,零额外耗时);
+            // 放宽超时至 10 秒以兼容刚安装/升级后杀软首次扫描或系统高负载冷启动,避免 4 秒腰斩误判无 Vulkan。
+            var deadline = DateTime.UtcNow.AddSeconds(10);
             bool seen;
             lock (sync) seen = deviceSeen;
             while (!seen && DateTime.UtcNow < deadline && !p.HasExited)
@@ -358,6 +366,7 @@ public static class VulkanCheck
                 System.Threading.Thread.Sleep(40);
                 lock (sync) seen = deviceSeen;
             }
+            if (!seen && !p.HasExited) timedOut = true;
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             try { outTask.Wait(1000); errTask.Wait(1000); } catch { }
             ok = deviceSeen;   // 只要枚举到设备列表 = 有 GPU(Vulkan 可用)
@@ -460,6 +469,26 @@ public static class VulkanCheck
         return "other";
     }
 
+    /// <summary>收集当前活跃的注册表显卡名（剔除已拔除的历史换卡幽灵残余），并附带引擎/DXGI/SetupAPI 辅助表。</summary>
+    private static System.Collections.Generic.List<string> GetActiveRegistryNames(
+        System.Collections.Generic.IReadOnlyList<string>? rawRegNames = null,
+        System.Collections.Generic.IReadOnlyList<string>? engineNames = null,
+        System.Collections.Generic.IReadOnlyList<string>? dxgiNames = null)
+    {
+        var raw = rawRegNames ?? GpuInfo.GetAdapterNames();
+        var eng = engineNames ?? ALHPro.VulkanCheck.Devices.Select(d => d.Name).ToList();
+        System.Collections.Generic.List<string> dxgi;
+        if (dxgiNames != null) dxgi = new System.Collections.Generic.List<string>(dxgiNames);
+        else
+        {
+            dxgi = new System.Collections.Generic.List<string>();
+            try { foreach (var a in EngineService.HardwareDxgiAdapters()) dxgi.Add(a.Name); } catch { }
+        }
+        var present = new System.Collections.Generic.List<string>();
+        try { foreach (var a in GpuStatusProbe.Query()) present.Add(a.Name); } catch { }
+        return AlhPro.Core.GpuVisibility.FilterActiveRegistryNames(raw, present, eng, dxgi);
+    }
+
     /// <summary>判断本机【主独立显卡】驱动是否过旧(会有硬件加速不可用/性能退化)。基于注册表驱动版本
     /// (NVIDIA/AMD/Intel 都能读到)。返回 true 且 out 给出可读提示。阈值保守,避免误伤:
     /// NVIDIA:硬编(nvenc)需 ≥610.00;AMD:Vulkan 需较新;Intel Arc:需较新。</summary>
@@ -471,11 +500,13 @@ public static class VulkanCheck
             var names = GpuInfo.GetAdapterNames();
             var vers = GpuInfo.GetDriverVersions();
             if (names.Count == 0 || names.Count != vers.Count) return false;
+            var active = GetActiveRegistryNames(names);
             for (int i = 0; i < names.Count; i++)
             {
                 var n = names[i];
                 var v = vers[i];
                 if (string.IsNullOrWhiteSpace(v)) continue;
+                if (active.Count > 0 && !AlhPro.Core.GpuVisibility.ContainsName(active, n)) continue;
                 if (n.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
                 {
                     // 注册表驱动形如 32.0.15.6070 → 对外 560.70。阈值保守(仅提示很旧的驱动,避免误伤正常机器):
@@ -563,12 +594,12 @@ public static class VulkanCheck
         return false;
     }
 
-    /// <summary>收集本机所有 GPU 名(引擎枚举 + 注册表),供风险判断用。</summary>
+    /// <summary>收集本机当前活跃的所有 GPU 名(引擎枚举 + 过滤掉历史幽灵旧卡后的注册表),供风险判断用。</summary>
     private static System.Collections.Generic.List<string> regAllNames()
     {
         var list = new System.Collections.Generic.List<string>();
         try { foreach (var (_, n) in ALHPro.VulkanCheck.Devices) if (!list.Contains(n)) list.Add(n); } catch { }
-        try { foreach (var n in GpuInfo.GetAdapterNames()) if (!list.Contains(n)) list.Add(n); } catch { }
+        try { foreach (var n in GetActiveRegistryNames()) if (!list.Contains(n)) list.Add(n); } catch { }
         return list;
     }
 
@@ -593,7 +624,12 @@ public static class VulkanCheck
     /// 末尾给「建议使用哪个设备」+「此设备可能遇到的问题」。</summary>
     private static string BuildReport(bool gpuOk, System.Collections.Generic.List<(int, string)> devices, string err)
     {
-        var regNames = GpuInfo.GetAdapterNames();
+        var rawRegNames = GpuInfo.GetAdapterNames();
+        var engineNameList = devices.Select(d => d.Item2).ToList();
+        var dxgiNameList = new System.Collections.Generic.List<string>();
+        try { foreach (var a in EngineService.HardwareDxgiAdapters()) dxgiNameList.Add(a.Name); } catch { }
+        var regNames = GetActiveRegistryNames(rawRegNames, engineNameList, dxgiNameList);
+        if (regNames.Count == 0) regNames = rawRegNames;
         bool hasIntel = false, hasAmd = false, hasNvidia = false;
         void Mark(string n)
         {
@@ -642,8 +678,11 @@ public static class VulkanCheck
         {
             var logSb = new System.Text.StringBuilder();
             logSb.Append("GPU 双枚举对照:注册表枚举[");
-            for (int i = 0; i < regNames.Count; i++) { if (i > 0) logSb.Append(" | "); logSb.Append($"#{i} {regNames[i]}"); }
-            logSb.Append("] 引擎枚举[");
+            for (int i = 0; i < rawRegNames.Count; i++) { if (i > 0) logSb.Append(" | "); logSb.Append($"#{i} {rawRegNames[i]}"); }
+            if (regNames.Count < rawRegNames.Count)
+                logSb.Append($"](当前活跃 {regNames.Count}/{rawRegNames.Count} 张,已过滤已拔除历史旧卡) 引擎枚举[");
+            else
+                logSb.Append("] 引擎枚举[");
             for (int i = 0; i < devices.Count; i++) { if (i > 0) logSb.Append(" | "); logSb.Append($"#{devices[i].Item1} {devices[i].Item2}"); }
             logSb.Append("] Blackwell判定:");
             var _bwNames = new System.Collections.Generic.List<string>();
@@ -668,11 +707,7 @@ public static class VulkanCheck
         // 旧版本于是把设置里存的旧编号原样当 DirectML 设备号 → 落到软件适配器 → 整机退化 CPU。
         try
         {
-            var dxgiNames = new System.Collections.Generic.List<string>();
-            try { foreach (var a in EngineService.HardwareDxgiAdapters()) dxgiNames.Add(a.Name); } catch { }
-            var engineNames = new System.Collections.Generic.List<string>();
-            foreach (var (_, n) in devices) engineNames.Add(n);
-            var missing = AlhPro.Core.GpuVisibility.MissingFromEnumerations(regNames, engineNames, dxgiNames);
+            var missing = AlhPro.Core.GpuVisibility.MissingFromEnumerations(regNames, engineNameList, dxgiNameList);
             if (missing.Count > 0)
             {
                 int? problemCode = null;
@@ -686,15 +721,16 @@ public static class VulkanCheck
         }
         catch { }
 
-        // 显卡驱动版本(NVIDIA/AMD/Intel 都从注册表读,与显卡同序)
+        // 显卡驱动版本(NVIDIA/AMD/Intel 都从注册表读,只展示当前活跃显卡,不再列出早已拔除的历史旧卡驱动)
         try
         {
             var drv = GpuInfo.GetDriverVersions();
             var drvPairs = new System.Collections.Generic.List<string>();
-            for (int i = 0; i < drv.Count && i < regNames.Count; i++)
+            for (int i = 0; i < drv.Count && i < rawRegNames.Count; i++)
             {
-                if (drv[i].Length > 0)
-                    drvPairs.Add($"{regNames[i]} 驱动 {drv[i]}");
+                if (drv[i].Length == 0) continue;
+                if (regNames.Count > 0 && !AlhPro.Core.GpuVisibility.ContainsName(regNames, rawRegNames[i])) continue;
+                drvPairs.Add($"{rawRegNames[i]} 驱动 {drv[i]}");
             }
             if (drvPairs.Count > 0)
                 sb.Append("显卡驱动:").Append(string.Join(" / ", drvPairs)).Append('\n');

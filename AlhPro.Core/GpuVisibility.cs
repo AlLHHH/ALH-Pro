@@ -44,6 +44,93 @@ public static class GpuVisibility
     }
 
     /// <summary>
+    /// 过滤 Windows 注册表 Display 类键中残留的「已拔除历史旧显卡」幽灵条目（例如曾换过卡的台式机里
+    /// 仍残留在注册表的 GTX 650 / RX 580 / GT 210，实际机箱内仅插有一张 RTX 2060 SUPER）。
+    /// 保留规则：
+    /// 1) 若 <paramref name="presentDeviceNames"/>（SetupAPI <c>DIGCF_PRESENT</c> 当前在机设备树）为空，保守全部保留；
+    /// 2) 出现在 <paramref name="engineNames"/>、<paramref name="dxgiNames"/> 或 <paramref name="presentDeviceNames"/>
+    ///    任一列表中的显卡一律保留（包含设备管理器代码 22 禁用 / 代码 43 异常的在机显卡）；
+    /// 3) 若当前枚举（Vulkan + DXGI）里完全没有独立显卡（如双卡笔记本 MUX/Eco 彻底断电隐藏了独显），
+    ///    则注册表中的独立显卡也必须保留，绝不吞掉「独显不见了」告警；
+    /// 4) 仅当当前系统已存在活跃独立显卡，且某注册表项既不在当前设备树也不在 Vulkan/DXGI 枚举时，
+    ///    才判定为历史换卡幽灵残余并剔除。
+    /// </summary>
+    public static List<string> FilterActiveRegistryNames(
+        IReadOnlyList<string>? registryNames,
+        IReadOnlyList<string>? presentDeviceNames,
+        IReadOnlyList<string>? engineNames,
+        IReadOnlyList<string>? dxgiNames)
+    {
+        var result = new List<string>();
+        if (registryNames == null || registryNames.Count == 0) return result;
+
+        bool hasPresentSnapshot = presentDeviceNames != null && presentDeviceNames.Count > 0;
+        if (!hasPresentSnapshot)
+        {
+            foreach (var r in registryNames)
+                if (!string.IsNullOrWhiteSpace(r)) result.Add(r.Trim());
+            return result;
+        }
+
+        bool hasActiveDiscreteGpu = false;
+        if (engineNames != null)
+        {
+            foreach (var e in engineNames)
+            {
+                if (!string.IsNullOrWhiteSpace(e) && !IsSystemVirtualAdapter(e) && !GpuName.IsIntegrated(e))
+                {
+                    hasActiveDiscreteGpu = true;
+                    break;
+                }
+            }
+        }
+        if (!hasActiveDiscreteGpu && dxgiNames != null)
+        {
+            foreach (var d in dxgiNames)
+            {
+                if (!string.IsNullOrWhiteSpace(d) && !IsSystemVirtualAdapter(d) && !GpuName.IsIntegrated(d))
+                {
+                    hasActiveDiscreteGpu = true;
+                    break;
+                }
+            }
+        }
+
+        foreach (var r in registryNames)
+        {
+            if (string.IsNullOrWhiteSpace(r)) continue;
+            string trimmed = r.Trim();
+            if (MatchesDistinctCard(engineNames, trimmed)
+                || MatchesDistinctCard(dxgiNames, trimmed)
+                || MatchesDistinctCard(presentDeviceNames, trimmed))
+            {
+                result.Add(trimmed);
+                continue;
+            }
+            // 当前系统看不到任何活跃独显时（如笔记本切纯核显隐藏了独显），保留注册表里的独显以触发缺失告警
+            if (!hasActiveDiscreteGpu && !IsSystemVirtualAdapter(trimmed) && !GpuName.IsIntegrated(trimmed))
+                result.Add(trimmed);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// 比对注册表条目是否与活跃列表中的某张卡为同一型号：
+    /// 使用 <see cref="GpuSelectionRules.NameMatches"/> 做严格型号后缀隔离（如 RTX 2060 不误配 RTX 2060 SUPER、
+    /// RTX 4060 不误配 RTX 4060 Ti），防止同家族换卡后把旧卡旧驱动当成现役卡保留。
+    /// </summary>
+    private static bool MatchesDistinctCard(IReadOnlyList<string>? activeNames, string candidate)
+    {
+        if (activeNames == null || string.IsNullOrWhiteSpace(candidate)) return false;
+        foreach (var a in activeNames)
+        {
+            if (string.IsNullOrWhiteSpace(a)) continue;
+            if (GpuSelectionRules.NameMatches(a, candidate)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// 系统/远程/虚拟显示适配器 —— 它们只存在于系统设备表,永远不会出现在 Vulkan/DXGI 的硬件枚举里,
     /// 拿去比对就会天天误报「显卡不见了」。
     ///

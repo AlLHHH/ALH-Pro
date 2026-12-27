@@ -28,7 +28,7 @@ public static partial class EngineService
             if (Environment.GetEnvironmentVariable("ALH_FORCE_BLACKWELL") == "1") return true;
             var names = new System.Collections.Generic.List<string?>();
             try { names.AddRange(VulkanCheck.Devices.Select(d => d.Name)); } catch { }
-            try { names.AddRange(GpuInfo.GetAdapterNames()); } catch { }
+            try { names.AddRange(GpuInfo.GetActiveAdapterNames()); } catch { }
             // 判定交给 AlhPro.Core.GpuName(纯函数,有单测):原先这里的 RTX 5[0-9]{2}
             // 连 "RTX 5000 Ada"/"Quadro RTX 5000"(Turing) 一起吞,把跑得动 ncnn 的卡推到更慢的 ONNX。
             return AlhPro.Core.GpuName.AnyIsBlackwell(names);
@@ -2904,12 +2904,15 @@ public static partial class EngineService
     {
         bool usesGpu = System.Text.RegularExpressions.Regex.IsMatch(args, @"-g\s+[0-9]+");
         string runArgs = args;
-        // CPU(-g -1)本会话已确认进程退出(exit -1073741819):直接改用 GPU 0 重算,不再尝试 CPU,避免反复进程退出拖慢/停住
+        bool skippedBrokenCpu = false;
+        int fallbackGpuId = Math.Max(0, GpuInfo.GetRecommendedEngineId());
+        // CPU(-g -1)本会话已确认进程退出(exit -1073741819):直接改用推荐 GPU 重算,不再尝试 CPU,避免反复进程退出拖慢/停住
         if (!usesGpu && _ncnnCpuBroken)
         {
-            runArgs = System.Text.RegularExpressions.Regex.Replace(args, @"-g\s+-?\d+", "-g 0");
-            AppLogger.Info($"⚠ 本会话已确认 ncnn CPU(-g -1)模式进程退出,跳过 CPU,自动改用 GPU 0({GpuName(0)}) 重算");
-            progress?.Report((0, $"⚠ ncnn CPU 模式进程退出,自动改用 GPU 0({GpuName(0)}) 重算..."));
+            skippedBrokenCpu = true;
+            runArgs = System.Text.RegularExpressions.Regex.Replace(args, @"-g\s+-?\d+", $"-g {fallbackGpuId}");
+            AppLogger.Info($"⚠ 本会话已确认 ncnn CPU(-g -1)模式进程退出,跳过 CPU,自动改用 GPU {fallbackGpuId}({GpuName(fallbackGpuId)}) 重算");
+            progress?.Report((0, $"⚠ ncnn CPU 模式进程退出,自动改用 GPU {fallbackGpuId}({GpuName(fallbackGpuId)}) 重算..."));
         }
         try
         {
@@ -2918,12 +2921,24 @@ public static partial class EngineService
         }
         catch (InvalidOperationException ex) when (!usesGpu)
         {
+            // 若上面因 _ncnnCpuBroken 已直接切到 GPU 运行仍失败，不再把本次 GPU 失败当成 CPU 失败再重复跑同一张卡
+            if (skippedBrokenCpu)
+            {
+                throw new InvalidOperationException(
+                    $"超分引擎在 GPU 和 CPU 模式都没能跑起来(exit {ExtractExit(ex.Message)}):\n" +
+                    "常见原因:显卡驱动异常、显存被其它程序占满、或引擎与本机显卡不兼容。\n" +
+                    "建议:①关掉占显存的程序后重试;" +
+                    "②换用 **Real-ESRGAN** 引擎(视频页 / 图片页都有这个档位,它另有 ONNX 稳定路线);" +
+                    "③动漫素材可改选 Real-CUGAN(线条/平涂更干净,注意它只能跑显卡);" +
+                    "④还不行就点「导出诊断包」发给我们 —— 里面有引擎的真实退出码与显卡信息,比猜准。" +
+                    $"\n--\n{ex.Message}");
+            }
             // CPU(-g -1)初始模式:这批 ncnn 引擎的 CPU 模式有 问题(实测 waifu2x 20250915
-            // -g -1 直接 exit -1073741819 内存访问违规)→ 反向试 GPU 0,再失败抛指引异常
+            // -g -1 直接 exit -1073741819 内存访问违规)→ 反向试推荐 GPU,再失败抛指引异常
             // 闩锁只在"引擎二进制自身进程退出"时置位:退出码落在 NTSTATUS 0xC0000000 段(表现为 ≤ -1073741824)
             // 才是访问违规/堆损坏一类进程退出。原先任何 InvalidOperationException 都置位——磁盘满、看门狗判死、
             // 命令行写错全算,之后整个会话把用户【主动选的 CPU】悄悄改写成 -g 0;在"GPU 才是坏件"的机器上
-            // 正好反了,还把真实错误(如磁盘满)掩盖成"CPU 模式进程退出"。本次调用内仍照常重试 GPU 0。
+            // 正好反了,还把真实错误(如磁盘满)掩盖成"CPU 模式进程退出"。本次调用内仍照常重试 GPU。
             // 【修正阈值方向】进程退出码 0xC0000005 = -1073741819 > -1073741824,原先 `<=` 永不匹配 → 闩锁永不生效。
             // NTSTATUS 0xC0000000~0xFFFFFFFF 区段的进程退出码作为有符号 long 落在 [-1073741824, -1],因此用 `>= -1073741824L`(且为负)。
             if (long.TryParse(ExtractExit(ex.Message), out var exitCodeNum)
@@ -2931,10 +2946,10 @@ public static partial class EngineService
                 _ncnnCpuBroken = true;   // 记录本会话 CPU 进程退出,后续跳过 CPU
             string head = ex.Message.Split('\n')[0];
             if (head.Length > 90) head = head[..90];
-            string gpu0Name = GpuName(0);
-            AppLogger.Info($"⚠ CPU 模式不可用(引擎 CPU 路径偶发: {head})——自动改用 GPU 0({gpu0Name}) 重算");
-            progress?.Report((0, $"⚠ CPU 模式不可用,自动改用 GPU 0({gpu0Name}) 重算(更快更稳)..."));
-            var gpuArgs = System.Text.RegularExpressions.Regex.Replace(args, @"-g\s+-?\d+", "-g 0");
+            string gpuName = GpuName(fallbackGpuId);
+            AppLogger.Info($"⚠ CPU 模式不可用(引擎 CPU 路径偶发: {head})——自动改用 GPU {fallbackGpuId}({gpuName}) 重算");
+            progress?.Report((0, $"⚠ CPU 模式不可用,自动改用 GPU {fallbackGpuId}({gpuName}) 重算(更快更稳)..."));
+            var gpuArgs = System.Text.RegularExpressions.Regex.Replace(args, @"-g\s+-?\d+", $"-g {fallbackGpuId}");
             try
             {
                 await RunAsync(exe, gpuArgs, progress, ct, stage, totalFrames, watchDir, watchBase, watchGlobalTotal, pctLo, pctHi, onEngineReady).ConfigureAwait(false);
@@ -3340,11 +3355,15 @@ public static partial class EngineService
         // 【提速优化】分块阈值用"安全块×3"(而非安全块):每块单独启动引擎开销大(实测 2000×2000 分块≈36.7s ,
         // 整图直跑≈25.9s,分块反而慢 40%)。能整图直跑(显存够)的图就不分块,省去反复启动引擎。
         // 实测 4060 8GB 整图直跑到 4000×4000 仍正常;阈值 = tileSize(≈1280)×3 = 3840,留足安全余量。
+        int probedW = 0, probedH = 0;
+        if ((allowTiling && scale > 1.001) || engine == AlhPro.Core.RealCugan.EngineName)
+        {
+            try { using (var probe = new System.Drawing.Bitmap(input)) { probedW = probe.Width; probedH = probe.Height; } }
+            catch { /* 探不到尺寸就走单张路径,由引擎提示错误 */ }
+        }
         if (allowTiling && scale > 1.001)
         {
-            int iw = 0, ih = 0;
-            try { using (var probe = new System.Drawing.Bitmap(input)) { iw = probe.Width; ih = probe.Height; } }
-            catch { /* 探不到尺寸就走单张路径,由引擎提示错误 */ }
+            int iw = probedW, ih = probedH;
             int safeWholeTile = Math.Max(tileSize * 3, tileSize);   // 整图直跑安全上限(能整跑就不分块,省启动开销)
             if (iw > safeWholeTile || ih > safeWholeTile)
             {
@@ -3440,7 +3459,8 @@ public static partial class EngineService
                 AppLogger.Warn($"⚠ 超分倍数护栏:{engine} / {model} → 引擎按 {engineScale}x 跑(目标 {scale:0.##}x)。{rcPolicy.Reason}");
                 progress?.Report((0, $"⚠ {rcPolicy.Reason}"));
             }
-            var args = RealCuganArgs(input, output, model, gpuId, engineScale, tta, tile: 0);
+            int rcTile = AlhPro.Core.ImageTilePlan.SafeRealCuganTileArg(probedW, probedH, requestedTile: 0);
+            var args = RealCuganArgs(input, output, model, gpuId, engineScale, tta, tile: rcTile);
             progress?.Report((0, "启动 Real-CUGAN 引擎..."));
             // 诊断:日志里必须能一眼看出"这次用的是哪条引擎、哪个降噪档、哪个权重目录"
             // (Real-CUGAN 的 -n 是降噪档,不写清楚就没法对着日志复现)。
@@ -3521,7 +3541,10 @@ public static partial class EngineService
             var exe = FindRealCugan() ?? throw new FileNotFoundException("未找到 Real-CUGAN 引擎");
             var rcPolicy = AlhPro.Core.EngineScalePolicy.Decide(engine, model, scale);
             int engineScale = rcPolicy.EngineScale;
-            var args = RealCuganArgs(input, output, model, gpuId, engineScale, tta, tile: 0);
+            int tw1 = 0, th1 = 0;
+            try { using var p1 = new System.Drawing.Bitmap(input); tw1 = p1.Width; th1 = p1.Height; } catch { }
+            int rcTile1 = AlhPro.Core.ImageTilePlan.SafeRealCuganTileArg(tw1, th1, requestedTile: 0);
+            var args = RealCuganArgs(input, output, model, gpuId, engineScale, tta, tile: rcTile1);
             await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
             EnsureFinalOutput(output);
             if (Math.Abs(engineScale - scale) > 0.001)
@@ -3555,194 +3578,198 @@ public static partial class EngineService
         IProgress<(int pct, string msg)>? progress, CancellationToken ct,
         int tileSize)
     {
-        const int overlap = 256;   // 相邻块重叠像素(越大过渡越平滑;真实照片纹理/渐变对块边界极敏感,加大到 256 让每块有更充足共享上下文,几乎无痕)
+        // 按 tileSize 自适应重叠像素：512/640/768 保持 256px 无痕融合，256/320 小显存卡自动收窄至 128/160px
+        // 避免旧版写死 256px 在 2GB/4GB 卡上导致分块暴涨 10~16× 且羽化超出真实重叠产生暗条纹。
+        int overlap = AlhPro.Core.ImageTilePlan.ResolveOverlap(tileSize);
         var tmpDir = Path.Combine(EngineService.TempRoot, $"imgup_tiles_{Guid.NewGuid():N}");
         var inDir = Path.Combine(tmpDir, "in");
         var outDir = Path.Combine(tmpDir, "out");
         Directory.CreateDirectory(inDir);
         Directory.CreateDirectory(outDir);
 
-        int srcW, srcH;
-        using (var src = new System.Drawing.Bitmap(input)) { srcW = src.Width; srcH = src.Height; }
-
-        // 【尺寸/内存保护】超大图避免最终拼整图时 OOM:GDI+ 32bpp canvas = 4 字节/像素,再加上百块 PNG。
-        // 超出安全上限直接报清晰错误并提示降倍率,而不是处理几十分钟后崩在拼图这一步(用户以为长时间无响应/白跑)。
-        int outWg = (int)Math.Round(srcW * scale);
-        int outHg = (int)Math.Round(srcH * scale);
-        const int MaxDim = 32768;
-        const long MaxPx = 160_000_000L;   // 约 1.6 亿像素 ≈ 640MB 32bpp canvas,给 PNG/内存留余量
-        long outPx = (long)outWg * outHg;
-        if (outWg > MaxDim || outHg > MaxDim || outPx > MaxPx)
-            throw new InvalidOperationException(
-                $"图片过大:缩放后 {outWg}×{outHg} = {outPx:N0} 像素,超出安全上限(单边≤{MaxDim},总像素≤{MaxPx:N0})。" +
-                "请降低缩放倍率,或改用更大的源图处理。");
-
-        // 网格:stride = tile - overlap;末尾不足 tile 的块自动收窄
-        int stride = Math.Max(tileSize - overlap, 32);
-        var xs = new System.Collections.Generic.List<int>();
-        var ys = new System.Collections.Generic.List<int>();
-        for (int x = 0; x < srcW; x += stride) xs.Add(x);
-        for (int y = 0; y < srcH; y += stride) ys.Add(y);
-        int cols = xs.Count, rows = ys.Count;
-        int totalTiles = cols * rows;
-
-        progress?.Report((2, $"大图分块超分:{cols}×{rows}={totalTiles} 块(带 {overlap}px 重叠平滑拼接,消除接缝)..."));
-
-        // 1) 切块并按行_列顺序命名,供引擎目录模式一次处理
-        using (var s = new System.Drawing.Bitmap(input))
-        {
-            int idx = 0;
-            for (int r = 0; r < rows; r++)
-                for (int c = 0; c < cols; c++)
-                {
-                    int x0 = xs[c], y0 = ys[r];
-                    int tw = Math.Min(tileSize, srcW - x0);
-                    int th = Math.Min(tileSize, srcH - y0);
-                    using var cropped = s.Clone(new System.Drawing.Rectangle(x0, y0, tw, th), s.PixelFormat);
-                    cropped.Save(Path.Combine(inDir, $"tile_{idx++:D4}.png"), System.Drawing.Imaging.ImageFormat.Png);
-                }
-        }
-
-        // 2) 一次目录批量启动引擎处理所有块(-t 0:引擎不内部 tiling → 无接缝/全黑画面;且省去逐块启动引擎的开销)。
-        //    实测"目录批量 + -t 0"一次启动可正常处理全部块(无全黑画面/无接缝),而逐块启动每块都要一次启动开销,
-        //    块多时会显著拖慢(用户反馈"一块一块重新启动引擎太慢")。这里一次喂整个块目录给引擎。
-        //    【数字更正 2026-09-13】这里原来写"每块 3~6 秒启动开销"—— 那是**旧推算**,真机基准直接量到的
-        //    引擎启动开销是 **1.0~1.3 秒**(1 帧目录,补帧引擎);超分引擎同量级【待实测标定】。
-        //    结论不变(仍然要"一次启动处理全部块"):块多(如 4K 分 40 块)时 40×1.2s ≈ 48 秒,照样值得合并。
-        progress?.Report((5, $"超分 处理 {totalTiles} 块(一次启动引擎)..."));
-        int engineScale2;
-        if (engine == "waifu2x")
-        {
-            var exe = FindWaifu2x() ?? throw new FileNotFoundException("未找到 waifu2x 引擎");
-            var exeDir = Path.GetDirectoryName(exe)!;
-            var modelDir = Path.Combine(exeDir, model);
-            if (!Directory.Exists(modelDir))
-                throw new FileNotFoundException($"缺少 waifu2x 模型:{model}。");
-            var modelArg = Path.GetRelativePath(exeDir, modelDir);
-            engineScale2 = CeilPowerOfTwo(scale);
-            var args = $"-i \"{inDir}\" -o \"{outDir}\" -s {engineScale2} -n {noise} " +
-                $"-t 0 -g {gpuId} -m \"{modelArg}\"{SafeRender.GetEngineThreadArgs()}" + (tta ? " -x" : "");
-            await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
-        }
-        else if (engine == AlhPro.Core.RealCugan.EngineName)
-        {
-            // 【2026-09-24】逐块拼接路径的 Real-CUGAN 分支(唯一 RealCuganArgs)。
-            var exe = FindRealCugan() ?? throw new FileNotFoundException("未找到 Real-CUGAN 引擎");
-            engineScale2 = AlhPro.Core.EngineScalePolicy.Decide(engine, model, scale).EngineScale;
-            var args = RealCuganArgs(inDir, outDir, model, gpuId, engineScale2, tta, tile: 0);
-            await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            var exe = FindRealESRGAN() ?? throw new FileNotFoundException("未找到 Real-ESRGAN 引擎");
-            engineScale2 = 4;
-            var args = $"-i \"{inDir}\" -o \"{outDir}\" -s {engineScale2} -m {AlhPro.Core.EsrganModelDir.For(model)} -n {model} " +
-                $"-t 0 -g {gpuId}{SafeRender.GetEngineThreadArgs()}";
-            await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
-        }
-        // 目录批量完成后,非原生倍数(如 3x)统一缩回(引擎输出 engineScale2 倍,缩回用户 scale 倍)
-        if (Math.Abs(engineScale2 - scale) > 0.001)
-        {
-            progress?.Report((88, $"输出 {scale:0.##}x(引擎 {engineScale2}x 放大后精确调整)..."));
-            foreach (var f in Directory.EnumerateFiles(outDir, "*.png"))
-                await Task.Run(() => ResizeImage(f, f, scale / engineScale2), ct).ConfigureAwait(false);
-        }
-        // 【2026-09-27 删除"分块黑块逐块重算/转 ONNX"】原逻辑:目录批量跑完后若有黑块(HasBlackPng)→
-        // 有 ONNX 版就抛 BLACKOUT_NEED_ONNX 让上层换 ONNX,没有就提示错误停止。那是一条**事后判黑并据此改行为**
-        // 的链(素材黑色转场/淡入淡出会被误判 ⇒ 整块图重跑/换引擎 ⇒ 转 ONNX 慢路),按作者要求整体删除。
-        // 【怎么保证不破坏分块主流程】这条链接在"引擎批跑完成 → 羽化拼接"之间,只做判定+抛出,不碰 outDir 里的
-        // 任何块、也不改 engineScale2 的缩放与下面的拼接循环 ⇒ 删掉它之后 index/坐标/尺寸/羽化参数全部原样,
-        // 拼接循环(下面 3)段)与原先逐字一致。代价:引擎真出黑块时不再拦,黑块会随成品落盘(事前预检是唯一防线)。
-        progress?.Report((90, $"超分 完成({totalTiles} 块)"));
-
-        // 3) 手动羽化融合回整图(直接逐像素加权,BGRA 内存,不依赖 GDI+ alpha 混合,避免大面积崩坏)
-        int outW = Math.Max(1, (int)Math.Round(srcW * scale));
-        int outH = Math.Max(1, (int)Math.Round(srcH * scale));
-        using var canvas = new System.Drawing.Bitmap(outW, outH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        var cRect = new System.Drawing.Rectangle(0, 0, outW, outH);
-        var cData = canvas.LockBits(cRect, System.Drawing.Imaging.ImageLockMode.ReadWrite,
-            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         try
         {
-            // 重叠区输出像素数,留 2px 余量保证淡入区完全落在真实重叠内(避免边缘透明缝)
-            int ovFade = Math.Max(1, (int)(overlap * scale) - 2);
-            unsafe
+            int srcW, srcH;
+            using (var src = new System.Drawing.Bitmap(input)) { srcW = src.Width; srcH = src.Height; }
+
+            // 【尺寸/内存保护】超大图避免最终拼整图时 OOM:GDI+ 32bpp canvas = 4 字节/像素,再加上百块 PNG。
+            // 超出安全上限直接报清晰错误并提示降倍率,而不是处理几十分钟后崩在拼图这一步(用户以为长时间无响应/白跑)。
+            int outWg = (int)Math.Round(srcW * scale);
+            int outHg = (int)Math.Round(srcH * scale);
+            const int MaxDim = 32768;
+            const long MaxPx = 160_000_000L;   // 约 1.6 亿像素 ≈ 640MB 32bpp canvas,给 PNG/内存留余量
+            long outPx = (long)outWg * outHg;
+            if (outWg > MaxDim || outHg > MaxDim || outPx > MaxPx)
+                throw new InvalidOperationException(
+                    $"图片过大:缩放后 {outWg}×{outHg} = {outPx:N0} 像素,超出安全上限(单边≤{MaxDim},总像素≤{MaxPx:N0})。" +
+                    "请降低缩放倍率,或改用更大的源图处理。");
+
+            // 网格:末块回退贴齐 srcW-tileSize / srcH-tileSize，每块均为完整 tileSize（或单边小于 tileSize 时整边），
+            // 彻底根治旧循环在边界多切出 1..64px 极窄多余块导致 realcugan-2026 -t 0 必发 0xC0000005 的缺陷，同时减少块数提速。
+            var xs = AlhPro.Core.ImageTilePlan.BuildStarts(srcW, tileSize, overlap);
+            var ys = AlhPro.Core.ImageTilePlan.BuildStarts(srcH, tileSize, overlap);
+            int cols = xs.Count, rows = ys.Count;
+            int totalTiles = cols * rows;
+
+            progress?.Report((2, $"大图分块超分:{cols}×{rows}={totalTiles} 块(带 {overlap}px 重叠平滑拼接,消除接缝)..."));
+
+            // 1) 切块并按行_列顺序命名,供引擎目录模式一次处理
+            int tileWActual = Math.Min(tileSize, srcW);
+            int tileHActual = Math.Min(tileSize, srcH);
+            using (var s = new System.Drawing.Bitmap(input))
             {
-                byte* cP0 = (byte*)cData.Scan0.ToPointer();
-                int cStride = cData.Stride;
                 int idx = 0;
                 for (int r = 0; r < rows; r++)
-                {
                     for (int c = 0; c < cols; c++)
                     {
-                        ct.ThrowIfCancellationRequested();
-                        var tileOutPath = Path.Combine(outDir, $"tile_{idx:D4}.png");
-                        // 引擎输出的图不一定是 32bppArgb(可能是 24bpp 无 alpha),
-                        // 必须先克隆成 32bppArgb 再 LockBits,否则按 4 字节/像素读取会错位 → 崩坏
-                        using var raw = new System.Drawing.Bitmap(tileOutPath);
-                        using var tb = raw.Clone(new System.Drawing.Rectangle(0, 0, raw.Width, raw.Height),
-                            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                        var tRect = new System.Drawing.Rectangle(0, 0, tb.Width, tb.Height);
-                        var tData = tb.LockBits(tRect, System.Drawing.Imaging.ImageLockMode.ReadOnly,
-                            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                        try
+                        int x0 = xs[c], y0 = ys[r];
+                        int tw = Math.Min(tileSize, srcW - x0);
+                        int th = Math.Min(tileSize, srcH - y0);
+                        using var cropped = s.Clone(new System.Drawing.Rectangle(x0, y0, tw, th), s.PixelFormat);
+                        cropped.Save(Path.Combine(inDir, $"tile_{idx++:D4}.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+            }
+
+            // 2) 一次目录批量启动引擎处理所有块(-t 0:引擎不内部 tiling → 无接缝/全黑画面;且省去逐块启动引擎的开销)。
+            //    实测"目录批量 + -t 0"一次启动可正常处理全部块(无全黑画面/无接缝),而逐块启动每块都要一次启动开销,
+            //    块多时会显著拖慢(用户反馈"一块一块重新启动引擎太慢")。这里一次喂整个块目录给引擎。
+            //    【数字更正 2026-09-13】这里原来写"每块 3~6 秒启动开销"—— 那是**旧推算**,真机基准直接量到的
+            //    引擎启动开销是 **1.0~1.3 秒**(1 帧目录,补帧引擎);超分引擎同量级【待实测标定】。
+            //    结论不变(仍然要"一次启动处理全部块"):块多(如 4K 分 40 块)时 40×1.2s ≈ 48 秒,照样值得合并。
+            progress?.Report((5, $"超分 处理 {totalTiles} 块(一次启动引擎)..."));
+            int engineScale2;
+            if (engine == "waifu2x")
+            {
+                var exe = FindWaifu2x() ?? throw new FileNotFoundException("未找到 waifu2x 引擎");
+                var exeDir = Path.GetDirectoryName(exe)!;
+                var modelDir = Path.Combine(exeDir, model);
+                if (!Directory.Exists(modelDir))
+                    throw new FileNotFoundException($"缺少 waifu2x 模型:{model}。");
+                var modelArg = Path.GetRelativePath(exeDir, modelDir);
+                engineScale2 = CeilPowerOfTwo(scale);
+                var args = $"-i \"{inDir}\" -o \"{outDir}\" -s {engineScale2} -n {noise} " +
+                    $"-t 0 -g {gpuId} -m \"{modelArg}\"{SafeRender.GetEngineThreadArgs()}" + (tta ? " -x" : "");
+                await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
+            }
+            else if (engine == AlhPro.Core.RealCugan.EngineName)
+            {
+                // 【2026-09-24】逐块拼接路径的 Real-CUGAN 分支(唯一 RealCuganArgs)。
+                var exe = FindRealCugan() ?? throw new FileNotFoundException("未找到 Real-CUGAN 引擎");
+                engineScale2 = AlhPro.Core.EngineScalePolicy.Decide(engine, model, scale).EngineScale;
+                int rcTile = AlhPro.Core.ImageTilePlan.SafeRealCuganTileArg(tileWActual, tileHActual, requestedTile: 0);
+                var args = RealCuganArgs(inDir, outDir, model, gpuId, engineScale2, tta, tile: rcTile);
+                await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                var exe = FindRealESRGAN() ?? throw new FileNotFoundException("未找到 Real-ESRGAN 引擎");
+                engineScale2 = 4;
+                var args = $"-i \"{inDir}\" -o \"{outDir}\" -s {engineScale2} -m {AlhPro.Core.EsrganModelDir.For(model)} -n {model} " +
+                    $"-t 0 -g {gpuId}{SafeRender.GetEngineThreadArgs()}";
+                await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
+            }
+            // 目录批量完成后,非原生倍数(如 3x)统一缩回(引擎输出 engineScale2 倍,缩回用户 scale 倍)
+            if (Math.Abs(engineScale2 - scale) > 0.001)
+            {
+                progress?.Report((88, $"输出 {scale:0.##}x(引擎 {engineScale2}x 放大后精确调整)..."));
+                foreach (var f in Directory.EnumerateFiles(outDir, "*.png"))
+                    await Task.Run(() => ResizeImage(f, f, scale / engineScale2), ct).ConfigureAwait(false);
+            }
+            // 【2026-09-27 删除"分块黑块逐块重算/转 ONNX"】原逻辑:目录批量跑完后若有黑块(HasBlackPng)→
+            // 有 ONNX 版就抛 BLACKOUT_NEED_ONNX 让上层换 ONNX,没有就提示错误停止。那是一条**事后判黑并据此改行为**
+            // 的链(素材黑色转场/淡入淡出会被误判 ⇒ 整块图重跑/换引擎 ⇒ 转 ONNX 慢路),按作者要求整体删除。
+            // 【怎么保证不破坏分块主流程】这条链接在"引擎批跑完成 → 羽化拼接"之间,只做判定+抛出,不碰 outDir 里的
+            // 任何块、也不改 engineScale2 的缩放与下面的拼接循环 ⇒ 删掉它之后 index/坐标/尺寸/羽化参数全部原样,
+            // 拼接循环(下面 3)段)与原先逐字一致。代价:引擎真出黑块时不再拦,黑块会随成品落盘(事前预检是唯一防线)。
+            progress?.Report((90, $"超分 完成({totalTiles} 块)"));
+
+            // 3) 手动羽化融合回整图(直接逐像素加权,BGRA 内存,不依赖 GDI+ alpha 混合,避免大面积崩坏)
+            int outW = Math.Max(1, (int)Math.Round(srcW * scale));
+            int outH = Math.Max(1, (int)Math.Round(srcH * scale));
+            using var canvas = new System.Drawing.Bitmap(outW, outH, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var cRect = new System.Drawing.Rectangle(0, 0, outW, outH);
+            var cData = canvas.LockBits(cRect, System.Drawing.Imaging.ImageLockMode.ReadWrite,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                // 重叠区输出像素数,留 2px 余量保证淡入区完全落在真实重叠内(避免边缘透明缝)
+                int ovFade = Math.Max(1, (int)(overlap * scale) - 2);
+                unsafe
+                {
+                    byte* cP0 = (byte*)cData.Scan0.ToPointer();
+                    int cStride = cData.Stride;
+                    int idx = 0;
+                    for (int r = 0; r < rows; r++)
+                    {
+                        for (int c = 0; c < cols; c++)
                         {
-                            byte* tP0 = (byte*)tData.Scan0.ToPointer();
-                            int tStride = tData.Stride;
-                            int dx = (int)Math.Round(xs[c] * scale);
-                            int dy = (int)Math.Round(ys[r] * scale);
-                            int tw = tb.Width, th = tb.Height;
-                            for (int py = 0; py < th; py++)
+                            ct.ThrowIfCancellationRequested();
+                            var tileOutPath = Path.Combine(outDir, $"tile_{idx:D4}.png");
+                            // 引擎输出的图不一定是 32bppArgb(可能是 24bpp 无 alpha),
+                            // 必须先克隆成 32bppArgb 再 LockBits,否则按 4 字节/像素读取会错位 → 崩坏
+                            using var raw = new System.Drawing.Bitmap(tileOutPath);
+                            using var tb = raw.Clone(new System.Drawing.Rectangle(0, 0, raw.Width, raw.Height),
+                                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                            var tRect = new System.Drawing.Rectangle(0, 0, tb.Width, tb.Height);
+                            var tData = tb.LockBits(tRect, System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                            try
                             {
-                                int cy = dy + py;
-                                if (cy >= outH) break;
-                                byte* tRow = tP0 + py * tStride;
-                                byte* cRow = cP0 + cy * cStride;
-                                // smoothstep 淡入:避免线性交叉的中点"硬线",让跨块过渡更无痕(真实照片尤其明显)
-                                double wy = (r > 0 && py < ovFade) ? SmoothStep((double)(py + 1) / ovFade) : 1.0;
-                                for (int px = 0; px < tw; px++)
+                                byte* tP0 = (byte*)tData.Scan0.ToPointer();
+                                int tStride = tData.Stride;
+                                int dx = (int)Math.Round(xs[c] * scale);
+                                int dy = (int)Math.Round(ys[r] * scale);
+                                int tw = tb.Width, th = tb.Height;
+                                for (int py = 0; py < th; py++)
                                 {
-                                    int cx = dx + px;
-                                    if (cx >= outW) break;
-                                    double wx = (c > 0 && px < ovFade) ? SmoothStep((double)(px + 1) / ovFade) : 1.0;
-                                    double w = wx * wy;   // 左/上边缘淡入权重(0→1)
-                                    int ti = px * 4;
-                                    int ci = cx * 4;
-                                    if (w >= 1.0)
+                                    int cy = dy + py;
+                                    if (cy >= outH) break;
+                                    byte* tRow = tP0 + py * tStride;
+                                    byte* cRow = cP0 + cy * cStride;
+                                    // smoothstep 淡入:避免线性交叉的中点"硬线",让跨块过渡更无痕(真实照片尤其明显)
+                                    double wy = (r > 0 && py < ovFade) ? SmoothStep((double)(py + 1) / ovFade) : 1.0;
+                                    for (int px = 0; px < tw; px++)
                                     {
-                                        cRow[ci] = tRow[ti];
-                                        cRow[ci + 1] = tRow[ti + 1];
-                                        cRow[ci + 2] = tRow[ti + 2];
-                                        cRow[ci + 3] = 255;
-                                    }
-                                    else
-                                    {
-                                        double iw = 1.0 - w;
-                                        cRow[ci] = (byte)(cRow[ci] * iw + tRow[ti] * w);
-                                        cRow[ci + 1] = (byte)(cRow[ci + 1] * iw + tRow[ti + 1] * w);
-                                        cRow[ci + 2] = (byte)(cRow[ci + 2] * iw + tRow[ti + 2] * w);
-                                        cRow[ci + 3] = 255;
+                                        int cx = dx + px;
+                                        if (cx >= outW) break;
+                                        double wx = (c > 0 && px < ovFade) ? SmoothStep((double)(px + 1) / ovFade) : 1.0;
+                                        double w = wx * wy;   // 左/上边缘淡入权重(0→1)
+                                        int ti = px * 4;
+                                        int ci = cx * 4;
+                                        if (w >= 1.0)
+                                        {
+                                            cRow[ci] = tRow[ti];
+                                            cRow[ci + 1] = tRow[ti + 1];
+                                            cRow[ci + 2] = tRow[ti + 2];
+                                            // 保留原图/引擎输出 Alpha 通道（透明抠图 PNG 大图放大不再被硬写 255 变黑底）
+                                            cRow[ci + 3] = tRow[ti + 3];
+                                        }
+                                        else
+                                        {
+                                            double iw = 1.0 - w;
+                                            cRow[ci] = (byte)Math.Clamp((int)Math.Round(cRow[ci] * iw + tRow[ti] * w), 0, 255);
+                                            cRow[ci + 1] = (byte)Math.Clamp((int)Math.Round(cRow[ci + 1] * iw + tRow[ti + 1] * w), 0, 255);
+                                            cRow[ci + 2] = (byte)Math.Clamp((int)Math.Round(cRow[ci + 2] * iw + tRow[ti + 2] * w), 0, 255);
+                                            cRow[ci + 3] = (byte)Math.Clamp((int)Math.Round(cRow[ci + 3] * iw + tRow[ti + 3] * w), 0, 255);
+                                        }
                                     }
                                 }
                             }
+                            finally
+                            {
+                                tb.UnlockBits(tData);
+                            }
+                            idx++;
+                            progress?.Report((90 + (int)(10.0 * idx / totalTiles), $"拼接融合 {idx}/{totalTiles} 块..."));
                         }
-                        finally
-                        {
-                            tb.UnlockBits(tData);
-                        }
-                        idx++;
-                        progress?.Report((90 + (int)(10.0 * idx / totalTiles), $"拼接融合 {idx}/{totalTiles} 块..."));
                     }
                 }
             }
-        }
-        finally
-        {
-            canvas.UnlockBits(cData);
-        }
+            finally
+            {
+                canvas.UnlockBits(cData);
+            }
 
-        try
-        {
             var stagedPng = Path.Combine(tmpDir, "staged.png");
             canvas.Save(stagedPng, System.Drawing.Imaging.ImageFormat.Png);
             // 不直接写用户目标路径：先落到临时暂存文件，由未取消的调用方经
@@ -3762,6 +3789,7 @@ public static partial class EngineService
         }
         finally
         {
+            // 全程覆盖：无论引擎报错、取消还是拼图失败都清理分块临时目录，不再遗留 imgup_tiles_* 垃圾目录
             try { Directory.Delete(tmpDir, true); } catch { /* 清理失败忽略 */ }
         }
     }

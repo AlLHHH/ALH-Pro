@@ -5187,7 +5187,7 @@ private async Task RemoveVideo_ClickImpl(object sender, RoutedEventArgs e)
         {
             var names = new System.Collections.Generic.List<string>();
             names.AddRange(VulkanCheck.Devices.Select(d => d.Name));
-            try { names.AddRange(GpuInfo.GetAdapterNames()); } catch { }
+            try { names.AddRange(GpuInfo.GetActiveAdapterNames()); } catch { }
             return AlhPro.Core.GpuName.AnyIsBlackwell(names);
         }
         catch { return false; }
