@@ -498,10 +498,10 @@ public class FreeUiAlignContractTests
     // ---------- 版本契约 ----------
 
     [Fact]
-    public void Project_version_stays_1_5_1()
+    public void Project_version_stays_1_5_2()
     {
         var csproj = RepoFile("ImgUpscalerUI", "ImgUpscalerUI.csproj");
-        Assert.Contains("<Version>1.5.1</Version>", csproj);
+        Assert.Contains("<Version>1.5.2</Version>", csproj);
     }
 
     // ---------- 数据与断言辅助 ----------

@@ -7,7 +7,7 @@
 
 图片、视频、音频的本地 AI 增强工具。所有处理均在本机完成，不上传文件、不收集数据，断网可用。
 
-当前版本：**v1.5.1** ｜ [官网](https://alhpro.cn) · [下载页](https://alhpro.cn/download.html) · [更新日志](https://alhpro.cn/changelog.html) · [常见问题](https://alhpro.cn/faq.html) · [开源许可清单](https://alhpro.cn/licenses.html) · [隐私政策](https://alhpro.cn/privacy.html)
+当前版本：**v1.5.2** ｜ [官网](https://alhpro.cn) · [下载页](https://alhpro.cn/download.html) · [更新日志](https://alhpro.cn/changelog.html) · [常见问题](https://alhpro.cn/faq.html) · [开源许可清单](https://alhpro.cn/licenses.html) · [隐私政策](https://alhpro.cn/privacy.html)
 
 主要功能覆盖 **图片超分**、**AI 抠图**、**视频超分**、**视频补帧**、**视频去除重复帧**、**音频升采样 / 增强 / 分离**。
 
@@ -29,7 +29,7 @@
 
 ### 视频处理
 
-- **内存零落盘三段并行管线（v1.5.0 / v1.5.1）**：支持的去重、RIFE 补帧、Real-ESRGAN 与 Real-CUGAN 超分可直接在内存中完成「解码 → 推理 → 编码」三段并行处理与帧缓冲池复用，避免海量中间帧落盘，实测超分与补帧速度提升约 10%～35%；需要兼容处理时自动切换文件流程。
+- **内存零落盘三段并行管线（v1.5.0+）**：支持的去重、RIFE 补帧、Real-ESRGAN 与 Real-CUGAN 超分可直接在内存中完成「解码 → 推理 → 编码」三段并行处理、帧缓冲池复用与全显卡分块并发自适应，避免海量中间帧落盘并按需回收 Vulkan 显存池；需要兼容处理时自动切换文件流程。
 - **视频超分**：9 个免费模型项 —— Real-ESRGAN（`animevideov3` / `x4plus-anime` / `general-x4v3` / `wdn-x4v3` / `x4plus`）、Real-CUGAN 三档、Anime4K 1x 修复，支持 1x 修复到 4x。
 - **视频补帧**：支持 Real-RIFE v4.13（默认）、v4.6、v4.26，支持 **2x、3x、4x、8x、12x、16x 或指定帧率**；含低占用滚动微窗、光流调整、转场识别与转场阈值。
 - **去除重复帧**：支持单独去重或去重后补帧，详解见下文[「关于去除重复帧」](#关于去除重复帧)。
@@ -67,9 +67,9 @@
 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
-| [ALHPro_v1.5.1_Setup.exe](https://github.com/AlLHHH/ALH-Pro/releases/download/v1.5.1/ALHPro_v1.5.1_Setup.exe) | 约 1.80 GiB | 免费完整版，已内置全部免费引擎与模型 |
+| [ALHPro_v1.5.2_Setup.exe](https://github.com/AlLHHH/ALH-Pro/releases/download/v1.5.2/ALHPro_v1.5.2_Setup.exe) | 约 1.80 GiB | 免费完整版，已内置全部免费引擎与模型 |
 
-文件精确字节数与 SHA-256 校验值见 [v1.5.1 发布页](https://github.com/AlLHHH/ALH-Pro/releases/tag/v1.5.1)。
+文件精确字节数与 SHA-256 校验值见 [v1.5.2 发布页](https://github.com/AlLHHH/ALH-Pro/releases/tag/v1.5.2)。
 
 > 从 v1.5.0 起不再拆分「标准版 + `models_v1.1.zip` 模型包 + 网盘完整版」：单个完整版安装包即含全部免费模型，可直接在 GitHub Releases 下载。
 
@@ -88,7 +88,7 @@ GitHub 直连较慢时，可在下载链接前加镜像前缀：
 
 - **升级覆盖安装**：直接运行新版本安装包覆盖安装即可，引擎、模型、设置与预设均会保留。**安装前请先完全退出正在运行的 ALH Pro（含系统托盘图标）**，否则覆盖安装会跳过被占用的文件。
 - **签名与安全软件提示**：当前安装包与主程序未做商业代码签名，首次运行时 Windows SmartScreen 会提示「更多信息 → 仍要运行」。完整版体积较大，首次启动时安全软件完整扫描可能导致短暂无响应，等待扫描结束即可恢复正常。
-- **抠图模型缺失修复**：若抠图模型缺失或被安全软件误删，从隔离区恢复或信任程序目录后，重新运行 `ALHPro_v1.5.1_Setup.exe` 覆盖安装即可修复。
+- **抠图模型缺失修复**：若抠图模型缺失或被安全软件误删，从隔离区恢复或信任程序目录后，重新运行 `ALHPro_v1.5.2_Setup.exe` 覆盖安装即可修复。
 
 ---
 

@@ -221,7 +221,7 @@ public class ProFeatureGateTests
         // 红线：免费版绝不带入 Max 独有底层文件
         Assert.False(File.Exists(Path.Combine(RepoRoot(), "ImgUpscalerUI", "ZeroDiskPipeline.cs")));
         Assert.False(File.Exists(Path.Combine(RepoRoot(), "ImgUpscalerUI", "TensorRtRtxEp.cs")));
-        Assert.Contains("<Version>1.5.1</Version>", Read("ImgUpscalerUI", "ImgUpscalerUI.csproj"));
+        Assert.Contains("<Version>1.5.2</Version>", Read("ImgUpscalerUI", "ImgUpscalerUI.csproj"));
 
         // 新版视频对比预览 UI 已迁移到免费版
         Assert.Contains("x:Name=\"PreviewSegHost\"", videoXaml);
