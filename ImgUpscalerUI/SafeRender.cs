@@ -459,17 +459,45 @@ public static class SafeRender
         return 768;                // 12GB+:768(≈4.3GB/块),16GB 级仍安全;封顶防 TTA×2 爆显存
     }
 
+    /// <summary>按实际选中的 GPU 编号解析显卡型号名（默认取设置页选中的 AppSettings.GpuIndex，
+    /// 仅信任真实枚举的 VulkanCheck.Devices 精确 Id 或持久化的 AppSettings.GpuName，
+    /// 绝不在空表时回退读注册表下标，防止双卡机 0 号是核显、1 号是独显时把独显错判成核显/Other）。</summary>
+    private static string ResolveTargetGpuName(int gpuId)
+    {
+        int targetId = gpuId >= 0 ? gpuId : AppSettings.GpuIndex;
+        if (targetId >= 0)
+        {
+            try
+            {
+                foreach (var d in VulkanCheck.Devices)
+                    if (d.Id == targetId && !string.IsNullOrWhiteSpace(d.Name)) return d.Name;
+            }
+            catch { }
+            if (targetId == AppSettings.GpuIndex && !string.IsNullOrWhiteSpace(AppSettings.GpuName)
+                && !AlhPro.Core.GpuName.IsD3D12Translation(AppSettings.GpuName))
+                return AppSettings.GpuName;
+        }
+        try
+        {
+            if (VulkanCheck.Devices.Count > 0)
+                return VulkanCheck.Devices[0].Name ?? "";
+        }
+        catch { }
+        return "";
+    }
+
     /// <summary>ONNX(DirectML)路径专用分块 —— 纯策略在 AlhPro.Core.RenderPolicy(有单测),
-    /// 这里只负责把两个事实喂进去:①显存(已计入用户设的显存墙)②本机枚举到的第一张显卡是不是核显。
+    /// 这里只负责把两个事实喂进去:①显存(已计入用户设的显存墙)②当前实际选用显卡是不是核显。
     /// 【为什么要单独一个】它与 GetTileSize()(引擎/ncnn 口径的保守估算)不是一回事:
     /// ONNX 分块有【实测锚点】—— 8GB 卡上 1024 是最优点且未溢出,1280 起会静默慢十余倍,见 RenderPolicy.OnnxTileSize。</summary>
-    public static int GetOnnxTileSize()
+    public static int GetOnnxTileSize(int gpuId = -1)
     {
         bool integrated = false;
         try
         {
-            if (VulkanCheck.Devices.Count > 0)
-                integrated = AlhPro.Core.GpuName.IsIntegrated(VulkanCheck.Devices[0].Name);
+            var n = ResolveTargetGpuName(gpuId);
+            if (!string.IsNullOrWhiteSpace(n))
+                integrated = AlhPro.Core.GpuName.IsIntegrated(n);
         }
         catch { /* 枚举失败按独显处理:核显那一路另有 512 下限兜底 */ }
         return AlhPro.Core.RenderPolicy.OnnxTileSize(TotalVramGB, EffectiveVramGB, integrated);
@@ -485,16 +513,18 @@ public static class SafeRender
     /// - AMD 独显(驱动差异大):保守 tile,配合 ONNX 兜底
     /// - 大显存(12G+):放大 tile 提速(块少、接缝少、质量更好)
     /// 引擎侧仍保留 OOM 自动降级分块重试(EngineService.vkAllocateMemory→减半),本值只是起始保守上限。</summary>
-    public static int GetVideoTileSize()
+    public static int GetVideoTileSize(int gpuId = -1)
     {
         double v = EffectiveVramGB;
         AlhPro.Core.GpuCategory cat = AlhPro.Core.GpuCategory.Other;
         try
         {
-            bool blackwell = ALHPro.EngineService.IsBlackwellGpu();
-            if (VulkanCheck.Devices.Count > 0)
+            var n = ResolveTargetGpuName(gpuId);
+            bool blackwell = !string.IsNullOrWhiteSpace(n)
+                ? (Environment.GetEnvironmentVariable("ALH_FORCE_BLACKWELL") == "1" || AlhPro.Core.GpuName.IsBlackwell(n))
+                : ALHPro.EngineService.IsBlackwellGpu();
+            if (!string.IsNullOrWhiteSpace(n))
             {
-                var n = VulkanCheck.Devices[0].Name ?? "";
                 bool nvidia = n.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) || n.Contains("GeForce", StringComparison.OrdinalIgnoreCase);
                 bool amd = n.Contains("AMD", StringComparison.OrdinalIgnoreCase) || n.Contains("Radeon", StringComparison.OrdinalIgnoreCase);
                 cat = blackwell ? AlhPro.Core.GpuCategory.Blackwell

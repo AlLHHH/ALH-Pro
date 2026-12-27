@@ -1797,6 +1797,8 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         var scale = EngineScaleOf(ScaleRadios.SelectedIndex);   // 与主流程同一映射(选区不做 1x 缩回,故文件名里的倍数就是真实倍数)
         var noise = -1;   // Real-CUGAN 的降噪由模型 tag(models-se:N)决定;realesrgan 不用 -n
         var tta = TtaCheck.IsChecked == true;
+        if (AppSettings.GpuIndex >= 0 && VulkanCheck.Devices.Count == 0)
+            await Task.Run(() => VulkanCheck.EnsureEnumerated(3000));
         var gpuId = CurrentGpuId;
         var srcDir = Path.GetDirectoryName(item.OriginalPath.Length > 0 ? item.OriginalPath : item.Path)!;
         var baseDir = _customOutDir ?? srcDir;
@@ -1946,6 +1948,8 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         var scale = EngineScaleOf(ScaleRadios.SelectedIndex);   // 与「放大选区」共用同一映射,避免两处再次分叉
         var noise = -1;   // Real-CUGAN 的降噪由模型 tag(models-se:N)决定;realesrgan 不用 -n
         var tta = TtaCheck.IsChecked == true;
+        if (AppSettings.GpuIndex >= 0 && VulkanCheck.Devices.Count == 0)
+            await Task.Run(() => VulkanCheck.EnsureEnumerated(3000));
         var gpuId = CurrentGpuId;
         var outExt = FmtCombo.SelectedIndex == 0 ? ".jpg" : ".png";   // 下拉顺序:0=JPG 1=PNG
         var sharpen = (int)SharpenSlider.Value;

@@ -1124,7 +1124,9 @@ public static partial class VideoService
                 (dedupMode != 3 || (dedupAlgo is >= 0 and <= 3 && (dedupAlgo != 3 || contentFps > 0.01))) &&
                 (!(upscaleRuns || frameInterp) || (gpuId >= 0 && !fastMode)) &&
                 (!frameInterp || !AlhPro.Core.InterpSizePolicy.JudgeInputSize(srcW, srcH).RefuseNcnn) &&
-                (!upscaleRuns || (!backupUpscaleApproved && shrink1xScale is > 1 and <= 4 && (engine is "realesrgan" or "realcugan")));
+                (!upscaleRuns || (!backupUpscaleApproved && shrink1xScale is > 1 and <= 4 && (engine is "realesrgan" or "realcugan")
+                    && EngineService.TryGetNcnnVerdict(engine, gpuId, model) != false
+                    && EngineService.TryGetNcnnVerdict(engine, gpuId) != false));
             if (memoryEligible)
             {
                 var options = new MemoryDedup(dedupMode, dedupAlgo, dedupThreshold, dedupHi, dedupLo, dedupFrac,
@@ -2672,7 +2674,7 @@ public static partial class VideoService
                                 AlhPro.Core.CalibrationSample.EstimatePerFrame(model, calibEngineScale, calibPixels), calibPixels);
                             // 【同一条入口】标定跑的就是批次循环那条路:同一个纯函数 + **定稿后的取值**
                             // + 同一套参数(引擎/模型/倍率/降噪档/GPU/分块/jpg)。标定与生产不各写一份。
-                            int calibTile = SafeRender.GetVideoTileSize() / (fastMode ? 2 : 1);
+                            int calibTile = SafeRender.GetVideoTileSize(upGpu) / (fastMode ? 2 : 1);
                             var calibPrice = await UpscaleCalibrator.MeasureAsync(
                                 framesIn, frameCount, workDir, srcW, srcH, calibSampleFrames, calibMachineKey, calibBackend,
                                 engine, model, calibEngineScale,
@@ -3330,7 +3332,7 @@ public static partial class VideoService
                             {
                                 await EngineService.UpscaleDirAsync(batchIn, batchOut, engine, model,
                                     upScale, denoiseViaModel ? waifu2xNoiseArg : 0, upGpu, false, srProgress, ct,   // waifu2x 引擎:用它的 -n(模型自带降噪);值由 Core.Waifu2x.NoiseLevelFor(UI 档位, 引擎倍率) 算出(单调 + 1x 护栏)
-                                    SafeRender.GetVideoTileSize() / (fastMode ? 2 : 1),   // 显卡家族感知分块(视频超分专用);兼容模式再减半(显存占用约降 4 倍)
+                                    SafeRender.GetVideoTileSize(upGpu) / (fastMode ? 2 : 1),   // 显卡家族感知分块(视频超分专用);兼容模式再减半(显存占用约降 4 倍)
                                     watchStage: "超分",   // 逐帧汇报(像补帧一样显示"超分 第 N 帧 / 共 M 帧")
                                     globalBaseFrames: 0, globalTotalFrames: curPG.Count,   // 按批上报真实进度，外层统一汇总
                                     outFormat: "jpg",   // 引擎直出 JPG:4K 实测 2.98→2.02 秒/帧(省 31%),且省掉下面整段 PNG 解码+q96 重编码
@@ -8652,8 +8654,9 @@ public static partial class VideoService
     /// 用户确认"仍要进行"时可通过 allowFewFrames 跳过本保护。</summary>
     /// <summary>v4 架构模型判定(统一口径):rife-v4 / rife-v4.6 / rife-v4.13 / rife-v4.26…(可精确补足、非 2 的幂)。
     /// 曾散落 3 处写死 "rife-v4" or "rife-v4.6",导致默认模型 rife-v4.13 走 v2 兜底逻辑(帧数/时长次优)。</summary>
-    internal static bool IsV4Model(string model) =>
-        model == "rife-v4" || model.StartsWith("rife-v4.", StringComparison.Ordinal);
+    internal static bool IsV4Model(string? model) =>
+        !string.IsNullOrEmpty(model)
+        && (model == "rife-v4" || model.StartsWith("rife-v4.", StringComparison.Ordinal));
 
     /// <summary>输出路径是否落在免费版预览隔离目录(%TEMP%\ALHPro\preview)下。
     /// 只匹配免费版 ALHPro\preview，不与专业版 ALHProMax\preview 串台；路径异常一律按非预览处理。</summary>

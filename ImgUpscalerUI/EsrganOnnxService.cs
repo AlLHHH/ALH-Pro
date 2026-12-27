@@ -1308,7 +1308,7 @@ public static class EsrganOnnxService
         {
             // ===== 透明底保护:ONNX 只处理 RGB(alpha 会丢/脏),这里分离处理 =====
             // ① 提取 alpha 通道(缩放后恢复用) ② RGB 填白(防透明区超分成脏色) ③ 超分 ④ 恢复 alpha
-            RunCoreAlphaSafe(src, output, scale, modelPath, gpuId, progress, ct, TileFor(sw, sh), 64, sessionOverride, dmlDeviceHint);
+            RunCoreAlphaSafe(src, output, scale, modelPath, gpuId, progress, ct, TileFor(sw, sh, gpuId), 64, sessionOverride, dmlDeviceHint);
             return;
         }
 
@@ -1328,7 +1328,7 @@ public static class EsrganOnnxService
         // (实测 1080p:整帧 480ms vs 512 分块 1078ms)→ 所以阶梯【只在失败后】走,正常帧一字不变;
         // 最低到 AlhPro.Core.RenderPolicy.MinOnnxTile(128)就停(再小纯亏,显存收益已趋平)。
         // 设备摘除(887A0005/6)不降档:那是不可恢复故障,必须原样上抛走熔断。
-        int autoTile = TileFor(sw, sh);
+        int autoTile = TileFor(sw, sh, gpuId);
         var tileLadder = AlhPro.Core.RenderPolicy.OnnxTileLadder(autoTile);
         for (int li = 0; li < tileLadder.Length; li++)
         {
@@ -1361,13 +1361,13 @@ public static class EsrganOnnxService
         }
     }
 
-    private static int TileFor(int w, int h)
+    private static int TileFor(int w, int h, int gpuId = -1)
     {
         int max = Math.Max(w, h);
-        // 小图直接用原尺寸(无需分块);否则按【显存 + 是否核显】定 —— 实测锚点与取值理由见
+        // 小图直接用原尺寸(无需分块);否则按【显存 + 当前目标显卡是否核显】定 —— 实测锚点与取值理由见
         // AlhPro.Core.RenderPolicy.OnnxTileSize(8GB→1024 最优且安全;核显共享显存一律 512)。
         if (max <= 512) return Math.Max(64, max);
-        return Math.Max(512, SafeRender.GetOnnxTileSize());
+        return Math.Max(512, SafeRender.GetOnnxTileSize(gpuId >= 0 ? gpuId : -1));
     }
 
     /// <summary>透明底保护:提取 alpha → RGB 填白 → 超分 → 恢复 alpha(输出 32bpp Argb)。</summary>

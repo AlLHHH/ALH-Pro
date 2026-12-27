@@ -91,7 +91,12 @@ internal sealed class NcnnNet : IDisposable
 	/// <summary>启用 Vulkan 时为实际绑定的 GPU 索引，CPU 时为 -1。</summary>
 	internal int VulkanDeviceIndex { get; private set; } = -1;
 
-	internal string BackendName => UsesVulkan ? $"Vulkan GPU #{VulkanDeviceIndex}" : "CPU";
+	/// <summary>启用 Vulkan 时由 ncnn.dll 实际回报的显卡名（未知时为空）。</summary>
+	internal string VulkanDeviceName { get; private set; } = "";
+
+	internal string BackendName => UsesVulkan
+		? (string.IsNullOrEmpty(VulkanDeviceName) ? $"Vulkan GPU #{VulkanDeviceIndex}" : $"Vulkan GPU #{VulkanDeviceIndex} ({VulkanDeviceName})")
+		: "CPU";
 
 	internal NcnnNet(NcnnLibrary lib, IReadOnlyList<string> customLayers, MemoryVideoModelOptions options)
 	{
@@ -190,33 +195,56 @@ internal sealed class NcnnNet : IDisposable
 			{
 				failReason = "本机没有可用 Vulkan GPU（ncnn get_gpu_count=0）";
 			}
-			else if (gpuCount > 0 && gpuIndex >= gpuCount)
-			{
-				failReason = $"请求的 Vulkan 设备索引 {gpuIndex} 越界（本机只有 {gpuCount} 个）";
-			}
 			else
 			{
-				lock (NcnnLibrary.VulkanGate)
+				var ncnnDevices = _lib.EnumerateVulkanDevices();
+				if (ncnnDevices.Count > 0)
 				{
-					_lib.NotifyVulkanNetCreated();
-					_vulkanNetRegistered = true;
-					RegisterLiveVulkanNet(this);
+					var summary = new string[ncnnDevices.Count];
+					for (int i = 0; i < ncnnDevices.Count; i++)
+						summary[i] = $"#{ncnnDevices[i].Id} {ncnnDevices[i].Name}";
+					_log?.Invoke($"[内存模型] ncnn.dll 枚举 Vulkan 设备: {string.Join(" / ", summary)}");
 				}
-				_lib.OptionSetUseVulkan(_opt, 1);
-				_lib.NetSetVulkanDevice(_net, gpuIndex);
-				if (_lib.OptionGetUseVulkan != null && _lib.OptionGetUseVulkan(_opt) == 0)
+				var resolved = AlhPro.Core.MemoryVideoLimits.ResolveNcnnDeviceIndex(gpuIndex, options.ExpectedGpuName, ncnnDevices);
+				if (resolved.Rejected)
 				{
-					failReason = "ncnn_option_set_use_vulkan_compute 未生效";
+					failReason = resolved.Reason;
+				}
+				else if (gpuCount > 0 && (resolved.DeviceIndex < 0 || resolved.DeviceIndex >= gpuCount))
+				{
+					failReason = $"请求的 Vulkan 设备索引 {resolved.DeviceIndex} 越界（本机只有 {gpuCount} 个）";
 				}
 				else
 				{
-					UsesVulkan = true;
-					VulkanDeviceIndex = gpuIndex;
-					_log?.Invoke($"[内存模型] Vulkan 已启用：GPU #{gpuIndex}（共 {((gpuCount > 0) ? gpuCount : 1)} 个设备）");
-					return;
+					int actualGpu = resolved.DeviceIndex;
+					if (resolved.Remapped && !string.IsNullOrEmpty(resolved.Reason))
+						_log?.Invoke($"[内存模型] 设备重定位：{resolved.Reason}");
+					lock (NcnnLibrary.VulkanGate)
+					{
+						_lib.NotifyVulkanNetCreated();
+						_vulkanNetRegistered = true;
+						RegisterLiveVulkanNet(this);
+					}
+					_lib.OptionSetUseVulkan(_opt, 1);
+					_lib.NetSetVulkanDevice(_net, actualGpu);
+					if (_lib.OptionGetUseVulkan != null && _lib.OptionGetUseVulkan(_opt) == 0)
+					{
+						failReason = "ncnn_option_set_use_vulkan_compute 未生效";
+					}
+					else
+					{
+						UsesVulkan = true;
+						VulkanDeviceIndex = actualGpu;
+						VulkanDeviceName = resolved.DeviceName;
+						string devLabel = string.IsNullOrEmpty(VulkanDeviceName)
+							? $"GPU #{actualGpu}"
+							: $"GPU #{actualGpu} ({VulkanDeviceName})";
+						_log?.Invoke($"[内存模型] Vulkan 已启用：{devLabel}（共 {((gpuCount > 0) ? gpuCount : 1)} 个设备）");
+						return;
+					}
+					// 启用核验失败：把 option 关回 0，避免出现「半开」的 Vulkan 状态。
+					_lib.OptionSetUseVulkan(_opt, 0);
 				}
-				// 启用核验失败：把 option 关回 0，避免出现「半开」的 Vulkan 状态。
-				_lib.OptionSetUseVulkan(_opt, 0);
 			}
 		}
 
@@ -226,6 +254,7 @@ internal sealed class NcnnNet : IDisposable
 		}
 		UsesVulkan = false;
 		VulkanDeviceIndex = -1;
+		VulkanDeviceName = "";
 		_log?.Invoke($"[内存模型] Vulkan 不可用，已安全降级 CPU：{failReason}");
 	}
 

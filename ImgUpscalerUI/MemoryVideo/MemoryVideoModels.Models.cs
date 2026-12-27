@@ -207,7 +207,7 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
 
         int outW = checked(width * TargetScale);
         int outH = checked(height * TargetScale);
-        while (true)
+        for (int attempt = 0; attempt < 8; attempt++)
         {
             int tile = ResolveTile(width, height);
             int requestedPar = UsesVulkan ? Math.Clamp(Options.ParallelTiles, 1, 4) : 1;
@@ -271,21 +271,20 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
                 {
                     throw;
                 }
-                // 并行分块失败时先降级为单线程，再按分块减半保底 128 重试（应对小显存卡 OOM）。
+                // 并行分块失败时先降级为单线程，再按分块严格单调收缩重试（杜绝小图/探针帧整帧失败死循环）。
                 if (par > 1 && tile > 0)
                 {
                     _runtimeParallelCap = 1;
                     Options.Log?.Invoke($"[内存模型] {Engine}/{Model} 并行分块({par}T)推理失败（{root.Message}），降级为单线程重试");
                     continue;
                 }
-                int nextTile = tile <= 0 ? 512 : tile / 2;
-                if (tile > 0 && tile <= 128) throw;
-                if (nextTile < 128) nextTile = 128;
-                if (tile > 0 && nextTile >= tile) throw;
+                int nextTile = AlhPro.Core.MemoryVideoLimits.NextFallbackTile(tile, width, height, minTile: 128);
+                if (nextTile <= 0 || (_runtimeTileCap > 0 && nextTile >= _runtimeTileCap)) throw;
                 _runtimeTileCap = nextTile;
                 Options.Log?.Invoke($"[内存模型] {Engine}/{Model} 分块 {(tile <= 0 ? "整帧" : tile.ToString())} 推理失败（{root.Message}），自动收缩分块至 {nextTile} 重试");
             }
         }
+        throw new InvalidOperationException($"{Engine}/{Model} 分块降档重试已达上限，仍无法完成推理");
     }
 
     private void RunTile(
@@ -388,7 +387,10 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
         if (tile <= 0)
         {
             long pixels = (long)width * height;
-            if (pixels <= 1_200_000)
+            // 原生 4x 模型输出像素是输入的 16 倍：720p(92万像素)整帧 FP32 张量可达 5120×2880，
+            // 极易把 6~8GB 显卡（如 RTX 2060S）挤爆到共享系统内存，因此 4x 收紧免分块门槛。
+            long noTileLimit = NativeScale >= 4 ? 320_000 : 1_200_000;
+            if (pixels <= noTileLimit)
             {
                 tile = 0;
             }
@@ -411,7 +413,8 @@ internal abstract class NcnnUpscalerBase : IMemoryUpscaler
         int overlap = Options.TileOverlap;
         if (overlap <= 0)
         {
-            overlap = Math.Clamp(tile / 4, 8, 64);
+            // 自动重叠控制在约 1/16（10~24px）：此前 tile/4 会让 256 分块产生 64px 边缘、块数暴涨 2.5 倍。
+            overlap = Math.Clamp(tile / 16, 10, 24);
         }
         if (overlap * 2 >= tile)
         {

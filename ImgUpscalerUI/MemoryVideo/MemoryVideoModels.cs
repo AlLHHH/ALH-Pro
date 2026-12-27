@@ -412,6 +412,12 @@ internal sealed class MemoryVideoModelOptions
     public int GpuId { get; init; } = -1;
 
     /// <summary>
+    /// 期望绑定的目标显卡名（来自外部设备列表），供 ncnn.dll 绑定前逐一核对，
+    /// 防止双卡或 D3D12 转译层导致编号错位落到核显或错误设备。
+    /// </summary>
+    public string? ExpectedGpuName { get; init; }
+
+    /// <summary>
     /// 默认 false。为 true 且 <c>UseVulkan == true</c> 时，本机 Vulkan 不可用（缺导出 / 无可用 GPU /
     /// 设备绑定或建模失败）必须抛明确异常，使 <c>TryCreate*</c> 返回 false 并给出原因，绝不静默降级到 CPU；
     /// 为 false 时优先 Vulkan，失败可安全降级 CPU 并通过 <see cref="Log"/> 记录原因。

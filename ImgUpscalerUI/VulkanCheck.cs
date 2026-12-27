@@ -504,19 +504,10 @@ public static class VulkanCheck
         return false;
     }
 
-    /// <summary>NVIDIA 驱动注册表版本(如 32.0.15.6070)→ 对外分支号(如 560.70)。
-    /// 观察:32.0.15.6070→560.70、32.0.15.7283→572.83。规则:取第 4 段 ABCD → 对外 500+AB.CD(AB=前两位,CD=后两位)。</summary>
+    /// <summary>NVIDIA 驱动注册表版本(如 32.0.15.6070 / 27.21.14.5671)→ 对外分支号(如 560.70 / 456.71)。
+    /// 规则收口在 <see cref="AlhPro.Core.GpuName.ParseNvidiaDriverBranch"/>（覆盖 3xx/4xx/5xx/6xx 全分支，有单测）。</summary>
     private static double? ParseNvidiaBranch(string ver)
-    {
-        var m = Regex.Match(ver, @"(?:^|\.)(\d{4})$");
-        if (!m.Success) return null;
-        if (!int.TryParse(m.Groups[1].Value, out var abcd) || abcd < 1000) return null;
-        // ABCD → 对外 500+AB.CD(已验证:6070→560.70,7283→572.83)
-        int ab = abcd / 100, cd = abcd % 100;
-        double branch = 500.0 + ab;
-        double minor = cd / 100.0;
-        return branch + minor;
-    }
+        => AlhPro.Core.GpuName.ParseNvidiaDriverBranch(ver);
 
     /// <summary>取版本字符串首段数字(如 "23.3.1" → 23;AMD 老驱动判断用)。</summary>
     private static double? ParseFirstSegment(string ver)

@@ -29,6 +29,71 @@ public static class GpuName
         return BlackwellConsumer.IsMatch(name) || BlackwellWord.IsMatch(name);
     }
 
+    private static readonly Regex AdaConsumer =
+        new(@"RTX\s*40\d{2}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AdaWord =
+        new(@"\bAda\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex PreAdaArchWord =
+        new(@"\b(Turing|Ampere|Pascal|Volta|Maxwell|Kepler|Quadro)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AmpereConsumer =
+        new(@"(?:RTX\s*30\d{2}|RTX\s*A\d{3,4}|\bAmpere\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex LegacyNvidiaRegex =
+        new(@"(?:RTX\s*20\d{2}|GTX\s*(?:16|10|[6-9])\d{2}|Quadro\s+RTX\s*[3-8]000|TITAN\s+(?:RTX|V|X)|\b(?:Turing|Pascal|Maxwell|Kepler)\b)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// 是否属于具备大 L2 缓存的现代 NVIDIA 架构（Ada Lovelace RTX 40 系 / Blackwell RTX 50 系，含对应专业卡）。
+    /// 排除 Microsoft Direct3D12 转译层与 Quadro RTX 4000/5000 等 Turing 架构旧专业卡。
+    /// 用于内存超分决定是否启用高并发小分块（256 × 4T）。
+    /// </summary>
+    public static bool IsLargeL2Nvidia(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || IsD3D12Translation(name) || !IsNvidia(name)) return false;
+        if (PreAdaArchWord.IsMatch(name)) return false;
+        return IsBlackwell(name) || AdaConsumer.IsMatch(name) || AdaWord.IsMatch(name);
+    }
+
+    /// <summary>
+    /// 是否属于较早期 NVIDIA 架构（Turing RTX 20/16 系、Pascal GTX 10 系及更早架构，如 RTX 2060 SUPER）。
+    /// 这类显卡 L2 缓存较小（如 4MB）且在旧驱动/多并发 Vulkan 队列下更易出现显存抖动或队列争抢，
+    /// 内存超分优先采用单流大块策略以减少 PCIe 同步往返并避免爆显存。
+    /// </summary>
+    public static bool IsLegacyNvidia(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || IsD3D12Translation(name) || !IsNvidia(name)) return false;
+        if (IsLargeL2Nvidia(name)) return false;
+        return LegacyNvidiaRegex.IsMatch(name);
+    }
+
+    /// <summary>
+    /// 是否属于 Ampere 现代 NVIDIA 架构（RTX 30 系消费卡及 RTX A 系列专业卡，排除 D3D12 转译层与旧架构）。
+    /// 供内存超分在大显存 30 系（如 3060 12G / 3080 / 3090）上恢复 4T/2T 吞吐，而不被连带压低。
+    /// </summary>
+    public static bool IsAmpereNvidia(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || IsD3D12Translation(name) || !IsNvidia(name)) return false;
+        if (IsLargeL2Nvidia(name) || IsLegacyNvidia(name)) return false;
+        return AmpereConsumer.IsMatch(name);
+    }
+
+    /// <summary>
+    /// 将 Windows 注册表 NVIDIA 驱动版本（如 "32.0.15.7283" / "27.21.14.5671"）换算为对外分支号
+    /// （如 572.83 / 456.71）。规则：WDDM 驱动倒数第二段为 10+百位（13→3xx, 14→4xx, 15→5xx, 16→6xx），
+    /// 末段 4 位数字 ABCD 对应十位/个位与小数（AB.CD）。格式不符时返回 null。
+    /// </summary>
+    public static double? ParseNvidiaDriverBranch(string? registryVersion)
+    {
+        if (string.IsNullOrWhiteSpace(registryVersion)) return null;
+        var m = Regex.Match(registryVersion.Trim(), @"(?:^|\.)(\d+)\.(\d{4})$");
+        if (!m.Success) return null;
+        if (!int.TryParse(m.Groups[1].Value, out int third) || third < 10) return null;
+        if (!int.TryParse(m.Groups[2].Value, out int abcd)) return null;
+        int hundreds = (third - 10) * 100;
+        int ab = abcd / 100;
+        int cd = abcd % 100;
+        return hundreds + ab + cd / 100.0;
+    }
+
     /// <summary>设备名集合里是否存在 Blackwell(多卡机:只要有一张 50 系就按 50 系走)。</summary>
     public static bool AnyIsBlackwell(IEnumerable<string?> names) => names.Any(IsBlackwell);
 

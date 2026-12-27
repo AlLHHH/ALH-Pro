@@ -1124,8 +1124,10 @@ public sealed partial class VideoView : UserControl
             bool interpOn = InterpToggle.IsChecked == true;
             // 【以实测为准,不再按型号猜】只有真测出"本机 realesrgan ncnn 不可用"才提示;没测过不提示
             // (原先用 OldNcnnGpuRisky() → 50 系一律提示,而实际探测往往是能跑的,等于对用户说反话)
+            int curGpuForCompat = CurrentGpuId;
             if (upOn && SelectedEngineIsReal
-                && EngineService.TryGetNcnnVerdict("realesrgan", AppSettings.GpuIndex) == false)
+                && curGpuForCompat >= 0
+                && EngineService.TryGetNcnnVerdict("realesrgan", curGpuForCompat) == false)
             {
                 // 【2026-09-25】原来这里写"建议改用 waifu2x";视频页已移除它(且另一支 Real-CUGAN 也是
                 // 官方 GPU 引擎,同卡大概率同样不可用)⇒ 如实说"会自动改用 ONNX 稳定引擎"。
@@ -17746,6 +17748,8 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         //   「⚠ 检测到设备配置较低(未检测到可用 GPU(Vulkan))」,紧接着才是「补枚举成功/GPU 引擎可用」。
         //   现在统一走 VulkanCheck.NoComputeDeviceDetected(= Vulkan 不可用 **且** DirectML 也不可用):
         //   光 Vulkan 挂掉不许说"将用 CPU",那种机器上 ONNX(DirectML)照旧跑 GPU。
+        if (AppSettings.GpuIndex >= 0 && ALHPro.VulkanCheck.Devices.Count == 0)
+            await Task.Run(() => ALHPro.VulkanCheck.EnsureEnumerated(3000));
         bool noGpu = ALHPro.VulkanCheck.NoComputeDeviceDetected;
         string devHint = SafeRender.DeviceHintText(noGpu, SafeRender.Profile, SafeRender.WeakDeviceReason);
         if (devHint.Length > 0) Log(devHint);
@@ -17755,8 +17759,10 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         // 引擎路由已改成真机探测(EngineService.EnsureNcnnProbeAsync),提示也必须以【实测结论】为准 ——
         // 只有已经测出"这台机的 realesrgan ncnn 不可用"(TryGetNcnnVerdict == false)才弹窗;
         // 没测过就交给运行时探测去定并明确告知,避免"先弹窗说不兼容、结果实测跑得通"的说反话。
+        int curGpuBeforeRun = CurrentGpuId;
         if (up && SelectedEngineIsReal
-            && EngineService.TryGetNcnnVerdict("realesrgan", AppSettings.GpuIndex) == false)
+            && curGpuBeforeRun >= 0
+            && EngineService.TryGetNcnnVerdict("realesrgan", curGpuBeforeRun) == false)
         {
             // 【2026-09-25 视频页移除 waifu2x 后】这里原来"好的 = 换成 waifu2x";现在视频页只有
             // Real-ESRGAN / Real-CUGAN **两支都是 官方 GPU 引擎**,换过去在同一张卡上大概率同样跑不通

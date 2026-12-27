@@ -70,6 +70,12 @@ internal sealed class NcnnLibrary
 	internal delegate int NcnnGpuCountFn();
 
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	internal delegate nint NcnnGetGpuInfoFn(int deviceIndex);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+	internal delegate nint GpuInfoDeviceNameFn(nint gpuInfo);
+
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 	internal delegate void DestroyGpuInstanceFn();
 
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -202,9 +208,15 @@ internal sealed class NcnnLibrary
 
 	private NcnnGpuCountFn? _getGpuCount;
 
+	private NcnnGetGpuInfoFn? _getGpuInfo;
+
+	private GpuInfoDeviceNameFn? _gpuInfoDeviceName;
+
 	private DestroyGpuInstanceFn? _destroyGpuInstance;
 
 	private int _gpuCount = int.MinValue;
+
+	private IReadOnlyList<AlhPro.Core.GpuDeviceEntry>? _vulkanDevices;
 
 	// 设备探测也会初始化原生实例，必须和建网登记、手动销毁共用入口。
 	internal static readonly object VulkanGate = new();
@@ -350,6 +362,58 @@ internal sealed class NcnnLibrary
 	}
 
 	/// <summary>
+	/// 枚举 ncnn.dll 内部真实看到的 Vulkan GPU 列表（索引 + 设备名），用于在绑定前核对目标显卡，
+	/// 防止外部引擎（如 2025 版 waifu2x）与 20240820 ncnn.dll 的设备编号错位。
+	/// 缺失 C++ 导出或查询失败时返回空列表（调用方回退到按索引绑定）。
+	/// </summary>
+	internal IReadOnlyList<AlhPro.Core.GpuDeviceEntry> EnumerateVulkanDevices()
+	{
+		lock (VulkanGate)
+		{
+			if (_stopping) throw new ObjectDisposedException(nameof(NcnnLibrary));
+			if (_vulkanDevices != null)
+			{
+				return _vulkanDevices;
+			}
+			int count = GpuCount;
+			if (count <= 0 || _getGpuInfo == null || _gpuInfoDeviceName == null)
+			{
+				_vulkanDevices = Array.Empty<AlhPro.Core.GpuDeviceEntry>();
+				return _vulkanDevices;
+			}
+			var list = new List<AlhPro.Core.GpuDeviceEntry>(count);
+			try
+			{
+				for (int i = 0; i < count; i++)
+				{
+					string name = "";
+					try
+					{
+						nint info = _getGpuInfo(i);
+						if (info != IntPtr.Zero)
+						{
+							nint namePtr = _gpuInfoDeviceName(info);
+							if (namePtr != IntPtr.Zero)
+							{
+								name = Marshal.PtrToStringUTF8(namePtr) ?? "";
+							}
+						}
+					}
+					catch
+					{
+					}
+					list.Add(new AlhPro.Core.GpuDeviceEntry(i, name));
+				}
+			}
+			catch
+			{
+			}
+			_vulkanDevices = list;
+			return _vulkanDevices;
+		}
+	}
+
+	/// <summary>
 	/// 本机能否启用 Vulkan。probeGpu=true 时会真正询问设备数（只在调用方确实要用 GPU 时才做，
 	/// 避免纯 CPU 任务在能力探测阶段就初始化 Vulkan 实例）。
 	/// </summary>
@@ -387,6 +451,7 @@ internal sealed class NcnnLibrary
 		{
 			fn();
 			_gpuCount = int.MinValue;
+			_vulkanDevices = null;
 			VulkanOwners.Remove(Handle);
 		}
 		catch
@@ -667,6 +732,8 @@ internal sealed class NcnnLibrary
 		library.NetSetVulkanDevice = netSetVulkanDevice;
 		library.OptionGetUseVulkan = optionGetUseVulkan;
 		library._getGpuCount = GetOptionalDecorated<NcnnGpuCountFn>("?get_gpu_count@ncnn@@YAHXZ");
+		library._getGpuInfo = GetOptionalDecorated<NcnnGetGpuInfoFn>("?get_gpu_info@ncnn@@YAAEBVGpuInfo@1@H@Z");
+		library._gpuInfoDeviceName = GetOptionalDecorated<GpuInfoDeviceNameFn>("?device_name@GpuInfo@ncnn@@QEBAPEBDXZ");
 		library._destroyGpuInstance = GetOptionalDecorated<DestroyGpuInstanceFn>("?destroy_gpu_instance@ncnn@@YAXXZ");
 		return library;
 

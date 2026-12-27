@@ -25,6 +25,43 @@ public static partial class VideoService
     private static readonly ConcurrentDictionary<(string model, int gpu, int w, int h), bool>
         RifeMemoryChecks = new();
 
+    private static readonly ConcurrentDictionary<(string engine, string model, int scale, int gpu), bool>
+        UpscaleMemoryChecks = new();
+
+    /// <summary>
+    /// 内存视频超分首次使用前做一次 160×96 合成彩色渐变探针（仅约数十毫秒，按引擎/模型/倍率/GPU 缓存），
+    /// 若输出全黑、黑带、纯平或严重偏色，立刻抛 NotSupportedException 自动回退到 2026 引擎/ONNX 兼容路线，
+    /// 绝不等到整片跑完才出坏片。只检合成图，不会被用户黑屏转场误伤。
+    /// </summary>
+    private static void VerifyMemoryUpscaler(IMemoryUpscaler sr, MemoryJob j, CancellationToken ct)
+    {
+        int actualGpu = sr.VulkanDeviceIndex >= 0 ? sr.VulkanDeviceIndex : j.Gpu;
+        var key = (j.Engine, j.Model, j.Scale, actualGpu);
+        if (UpscaleMemoryChecks.TryGetValue(key, out bool cachedOk))
+        {
+            if (cachedOk) return;
+            throw new NotSupportedException($"内存超分 {j.Engine}/{j.Model} ({sr.BackendName}) 先前画面自检未通过，改用常规处理");
+        }
+        ct.ThrowIfCancellationRequested();
+        const int pw = MemoryUpscaleProbe.ProbeWidth;
+        const int ph = MemoryUpscaleProbe.ProbeHeight;
+        byte[] probeIn = new byte[pw * ph * 3];
+        MemoryUpscaleProbe.Paint(probeIn, pw, ph);
+        int outW = checked(pw * sr.TargetScale);
+        int outH = checked(ph * sr.TargetScale);
+        byte[] probeOut = new byte[checked(outW * outH * 3)];
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        sr.Upscale(probeIn, pw, ph, probeOut);
+        sw.Stop();
+        ct.ThrowIfCancellationRequested();
+        bool ok = MemoryUpscaleProbe.IsSane(probeOut, outW, outH, out string reason);
+        UpscaleMemoryChecks[key] = ok;
+        AppLogger.Info($"内存超分画面自检 {key} ({sr.BackendName})，通过={ok}，耗时 {sw.Elapsed.TotalMilliseconds:0.#} ms"
+            + (ok ? "" : $"，原因={reason}"));
+        if (!ok)
+            throw new NotSupportedException($"内存超分画面自检未通过（{reason}），自动改用常规处理");
+    }
+
     private static async Task<IMemoryFrameInterpolator?> OpenMemoryRifeAsync(MemoryJob j, MemoryVideoModelOptions options, CancellationToken ct)
     {
         if (!j.Interpolate) return null;
@@ -61,6 +98,28 @@ public static partial class VideoService
         return new MemoryDmlRife(j.Gpu, j.W, j.H, ct);
     }
 
+    /// <summary>
+    /// 解析供 ncnn.dll 核对的期望显卡名：绝不回退读取注册表下标（双卡机注册表序与 Vulkan 序常相反，
+    /// 拿注册表 #0 核显去匹配反而会把独显重定位到核显）。先确保 VulkanCheck.Devices 已枚举并按精确 Id 取名；
+    /// 仍为空表时仅在编号与设置一致时使用已落盘的真实卡名，否则留空交由 ResolveNcnnDeviceIndex 自动挑独显。
+    /// </summary>
+    private static string ResolveExpectedVulkanGpuName(int gpuId)
+    {
+        if (gpuId < 0) return "";
+        try
+        {
+            if (VulkanCheck.Devices.Count == 0)
+                VulkanCheck.EnsureEnumerated(1500);
+            foreach (var d in VulkanCheck.Devices)
+                if (d.Id == gpuId && !string.IsNullOrWhiteSpace(d.Name)) return d.Name;
+        }
+        catch { }
+        if (gpuId == AppSettings.GpuIndex && !string.IsNullOrWhiteSpace(AppSettings.GpuName)
+            && !GpuName.IsD3D12Translation(AppSettings.GpuName))
+            return AppSettings.GpuName;
+        return "";
+    }
+
     private static async Task<(string? Output, VideoRenderTiming Timing)> TryMemoryVideoAsync(MemoryJob j, CancellationToken ct)
     {
         string tmp = Path.Combine(Path.GetDirectoryName(j.Output)!,
@@ -70,17 +129,37 @@ public static partial class VideoService
             throw new DirectoryNotFoundException("输出目录不存在或不可访问，请重新选择输出目录。");
         bool moved = false, validated = false;
         VideoRenderTiming timing;
+        MemoryVideoModelOptions? ncnnOptionsForTeardown = null;
+        int ncnnNativeScaleForTeardown = 1;
         App.ActiveProcesses.TrackOutput(tmp);
         try
         {
             try
             {
                 ct.ThrowIfCancellationRequested();
+                string? rifeExe = RifePath;
+                string rifeModelDir = "";
+                bool rifeGpuAvailable = j.Interpolate && !j.RifeFailedProbe &&
+                    MemoryRifeMicroWindow.CanUse(rifeExe, j.InterpModel, false, out rifeModelDir);
+                bool useMicroWindow = rifeGpuAvailable && !j.Target.HasValue && j.Multiplier >= 2 &&
+                    j.Dedup.Mode == 0 && !j.Vfr && !j.ContentRateBase &&
+                    (long)j.W * j.H <= 3840L * 2160L;
+
+                // 非均匀补帧（指定帧率/去重/VFR/超4K）前置短路：无需白跑整片时间轴解码或刷新显存/建网，直接交回分批 GPU 补帧
+                if (j.Interpolate && !useMicroWindow && rifeGpuAvailable)
+                {
+                    AppLogger.Info("内存处理 · 当前补帧为非均匀时间轴/指定帧率/去重组合，改用分批 GPU 补帧以避免进程内 CPU Warp 降速");
+                    return (null, default);
+                }
+
                 int nativeScale = j.Upscale ? EngineScalePolicy.Decide(j.Engine, j.Model, j.Scale).EngineScale : 1;
-                bool isNvidia = GpuInfo.GetEngineDeviceName(j.Gpu).Contains("NVIDIA", StringComparison.OrdinalIgnoreCase);
+                ncnnNativeScaleForTeardown = nativeScale;
+                string gpuName = (j.Upscale || j.Interpolate) ? ResolveExpectedVulkanGpuName(j.Gpu) : "";
+                if (j.Upscale) SafeRender.RefreshFreeVram();
+                double? freeVramMeasured = (j.Upscale && SafeRender.FreeVramMeasured) ? SafeRender.FreeVramGB : null;
                 var (tile, overlap, parallelTiles) = MemoryVideoLimits.ResolveTilePlan(
-                    j.W, j.H, j.Engine, j.Model, nativeScale, SafeRender.GetVideoTileSize(), SafeRender.EffectiveVramGB,
-                    preferHighConcurrency: isNvidia);
+                    j.W, j.H, j.Engine, j.Model, nativeScale, SafeRender.GetVideoTileSize(j.Gpu), SafeRender.EffectiveVramGB,
+                    gpuName, freeVramMeasured);
                 int threads = Math.Clamp(SafeRender.CpuCoreCount / 2, 2, 8);
                 long frameBytes = MemoryVideoLimits.EstimateBytes(j.W, j.H, j.Interpolate, j.Scale, nativeScale, tile);
                 long budget = MemoryVideoLimits.BudgetBytes(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes,
@@ -92,6 +171,7 @@ public static partial class VideoService
                 {
                     EnginesRoot = EngineService.EnginesDir,
                     GpuId = j.Gpu,
+                    ExpectedGpuName = gpuName,
                     UseVulkan = true,
                     RequireVulkan = true,
                     Threads = threads,
@@ -101,13 +181,18 @@ public static partial class VideoService
                     Log = AppLogger.Info,
                     CancellationToken = ct
                 };
-                string? rifeExe = RifePath;
-                string rifeModelDir = "";
-                bool rifeGpuAvailable = j.Interpolate && !j.RifeFailedProbe &&
-                    MemoryRifeMicroWindow.CanUse(rifeExe, j.InterpModel, false, out rifeModelDir);
-                bool useMicroWindow = rifeGpuAvailable && !j.Target.HasValue && j.Multiplier >= 2 &&
-                    j.Dedup.Mode == 0 && !j.Vfr && !j.ContentRateBase &&
-                    (long)j.W * j.H <= 3840L * 2160L;
+
+                // 先建网并完成数十毫秒画面自检，再做可能耗时的时间轴扫描：若显卡拒绑或自检不通过，零浪费立即回退常规路线
+                IMemoryUpscaler? upscale = null;
+                if (j.Upscale)
+                {
+                    ncnnOptionsForTeardown = options;
+                    if (!MemoryVideoModels.TryCreateUpscaler(j.Engine, j.Model, j.Scale, options, out upscale, out var err))
+                        throw new NotSupportedException(err);
+                }
+                using var sr = upscale;
+                if (sr != null)
+                    VerifyMemoryUpscaler(sr, j, ct);
 
                 MemoryAnalysis a = await AnalyzeMemoryAsync(j, ct);
                 ct.ThrowIfCancellationRequested();
@@ -116,20 +201,18 @@ public static partial class VideoService
                 if (useMicroWindow && (a.Plan.Count < 8 || a.Plan.Timed || a.Plan.Kept.Count != a.Plan.Pts.Count))
                     useMicroWindow = false;
 
-                // 非均匀补帧（指定帧率/去重/VFR/短片）不走进程内 CPU rife.Warp，直接交回传统分批 GPU rife-ncnn-vulkan
+                // 精确扫描后确认短片/变帧率无法走微窗：同样交回分批 GPU 补帧（using var sr 会自动释放）
                 if (j.Interpolate && !useMicroWindow && rifeGpuAvailable)
                 {
                     AppLogger.Info("内存处理 · 当前补帧为非均匀时间轴/指定帧率/去重组合，改用分批 GPU 补帧以避免进程内 CPU Warp 降速");
                     return (null, default);
                 }
 
+                if (j.Interpolate && !useMicroWindow) ncnnOptionsForTeardown = options;
                 using var rife = useMicroWindow ? null : await OpenMemoryRifeAsync(j, options, ct);
-                IMemoryUpscaler? upscale = null;
-                if (j.Upscale && !MemoryVideoModels.TryCreateUpscaler(j.Engine, j.Model, j.Scale, options, out upscale, out var err))
-                    throw new NotSupportedException(err);
-                using var sr = upscale;
                 string rifeDesc = useMicroWindow ? $"{j.InterpModel} GPU 滚动微窗" : (rife?.Model ?? "关") + " " + rife?.BackendName;
-                AppLogger.Info($"内存处理 · 补帧 {rifeDesc}，超分 {sr?.Model ?? "关"} {sr?.BackendName}，帧缓冲 {frameBytes / 1048576d:0.#} MB，分块 {options.TileSize}，边缘 {options.TileOverlap}，并发分块 {options.ParallelTiles}，线程 {options.Threads}");
+                string freeVramDesc = freeVramMeasured.HasValue ? $"{freeVramMeasured.Value:0.#} GB" : "未实测";
+                AppLogger.Info($"内存处理 · 补帧 {rifeDesc}，超分 {sr?.Model ?? "关"} {sr?.BackendName}，目标卡 {(string.IsNullOrEmpty(gpuName) ? $"GPU #{j.Gpu}" : gpuName)}，空闲显存 {freeVramDesc}，帧缓冲 {frameBytes / 1048576d:0.#} MB，分块 {options.TileSize}，边缘 {options.TileOverlap}，并发分块 {options.ParallelTiles}，线程 {options.Threads}");
 
                 var streamTimer = System.Diagnostics.Stopwatch.StartNew();
                 try
@@ -200,6 +283,23 @@ public static partial class VideoService
         }
         finally
         {
+            // 按需回收 ncnn 全局 Vulkan 显存池（using var sr/rife 均已释放）：
+            // 仅当任务失败/取消、跑过超重/4x 重模型，或实测剩余空闲显存 < 3.5GB 时才回收，
+            // 既杜绝 8GB 卡重模型 3.8GB+ 显存池滞留换页，又保留轻模型连续批处理的热实例复用。
+            if (ncnnOptionsForTeardown != null)
+            {
+                bool needRecycle = MemoryVideoLimits.ShouldRecycleVulkanPool(
+                    j.Engine, j.Model, ncnnNativeScaleForTeardown, moved, freeVramGbAfterTask: null);
+                if (!needRecycle)
+                {
+                    SafeRender.RefreshFreeVram();
+                    double? freeAfter = SafeRender.FreeVramMeasured ? SafeRender.FreeVramGB : null;
+                    needRecycle = MemoryVideoLimits.ShouldRecycleVulkanPool(
+                        j.Engine, j.Model, ncnnNativeScaleForTeardown, moved, freeAfter);
+                }
+                if (needRecycle)
+                    MemoryNcnnRuntime.TryDestroyVulkanGpuInstance(ncnnOptionsForTeardown);
+            }
             if (moved || (validated && !ct.IsCancellationRequested))
             {
                 App.ActiveProcesses.ReleaseOutput(tmp);
@@ -261,11 +361,15 @@ public static partial class VideoService
             $"{sound} {enc} -vf \"{vf}\" -fps_mode passthrough {timeBase} -metadata:s:v:0 rotate=0 " +
             $"-t {duration} {(fastStart ? "-movflags +faststart" : "")} \"{tmp}\"";
 
+        // 与解码/编码子进程共用联动令牌：任一并发阶段出错触发 pipeCts.Cancel() 时立刻中断另一端的阻塞管道读写，防止收尾卡顿
+        using var pipeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pToken = pipeCts.Token;
+
         await using var decoder = new MemoryVideoPipe(j.Ffmpeg,
-            $"-v error {j.Source} -map 0:v:0 -an -sn -dn -vf \"{j.Dedup.BeforeScale}{j.Filter},format=rgb24\" -fps_mode passthrough -f rawvideo pipe:1", ct);
+            $"-v error {j.Source} -map 0:v:0 -an -sn -dn -vf \"{j.Dedup.BeforeScale}{j.Filter},format=rgb24\" -fps_mode passthrough -f rawvideo pipe:1", pToken);
         var recipe = GetHwRecipe(j.Encoder);
         if (recipe?.NoPreset == true) args = StripPreset(args);
-        await using var encoder = new MemoryVideoPipe(recipe?.Ffmpeg ?? j.Ffmpeg, args, ct, encoder: true);
+        await using var encoder = new MemoryVideoPipe(recipe?.Ffmpeg ?? j.Ffmpeg, args, pToken, encoder: true);
         if (plan.Timed)
         {
             await encoder.WriteAsync(TimedVideoWire.BuildPreamble(w, h, rate));
@@ -291,8 +395,6 @@ public static partial class VideoService
             SingleWriter = true, SingleReader = true, FullMode = BoundedChannelFullMode.Wait
         });
 
-        using var pipeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var pToken = pipeCts.Token;
         int emitted = 0, sentinels = 0;
         var interpTime = new System.Diagnostics.Stopwatch();
         var upscaleTime = new System.Diagnostics.Stopwatch();

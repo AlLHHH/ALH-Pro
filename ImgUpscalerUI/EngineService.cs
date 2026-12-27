@@ -112,10 +112,9 @@ public static partial class EngineService
         try
         {
             string? name = null;
-            int i = 0;
             foreach (var d in VulkanCheck.Devices)
             {
-                if (i++ == gpuId) { name = d.Name; break; }
+                if (d.Id == gpuId) { name = d.Name; break; }
             }
             return AlhPro.Core.GpuName.IsNvidia(name)
                 && !AlhPro.Core.GpuName.IsD3D12Translation(name)
