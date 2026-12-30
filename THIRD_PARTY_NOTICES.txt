@@ -282,6 +282,10 @@ BSD-3:    https://opensource.org/licenses/BSD-3-Clause
 Apache-2: https://www.apache.org/licenses/LICENSE-2.0
 GPLv3:    https://www.gnu.org/licenses/gpl-3.0.txt
 
+ALH Frame 5.1 (Apache License 2.0)
+Based on ALH Frame by AlLHHH — https://github.com/AlLHHH/ALH-Frame
+详见 licenses/ALH-Frame-Apache-2.0.txt 和 licenses/ALH-Frame-NOTICE.txt。
+
 本软件所有处理在本机完成,不上传、不收集任何用户数据;
 软件可能联网检查 GitHub 更新(素材处理始终在本机)。
 作者:AlL.H

@@ -23,15 +23,18 @@ public static class GpuInfo
         "Indirect Display",
     };
 
-    /// <summary>枚举显卡型号名称;顺序即 GPU 编号(与引擎 -g 参数对应)。
-    /// 失败或全被过滤时返回空,UI 使用默认项。</summary>
-    public static List<string> GetAdapterNames()
+    /// <summary>单次枚举注册表得到的显卡结构化记录（名称、驱动版本、显存 GB 同源绑定，避免并行数组错位）。</summary>
+    public readonly record struct RegistryGpuEntry(string Name, string DriverVersion, double? VramGb);
+
+    /// <summary>单次枚举注册表显卡类键：按子键顺序读取名称、驱动版本与 64 位显存，
+    /// 同名多条记录时合并去重（优先保留非空驱动版本与非空显存）。</summary>
+    public static List<RegistryGpuEntry> GetRegistryAdapters()
     {
-        var names = new List<string>();
+        var raw = new List<(string Name, string DriverVersion, double? VramGb)>();
         try
         {
             using var baseKey = Registry.LocalMachine.OpenSubKey(DisplayClassKey);
-            if (baseKey == null) return names;
+            if (baseKey == null) return new List<RegistryGpuEntry>();
             foreach (var sub in baseKey.GetSubKeyNames())
             {
                 using var k = baseKey.OpenSubKey(sub);
@@ -42,38 +45,40 @@ public static class GpuInfo
                 if (string.IsNullOrWhiteSpace(name)) continue;
                 name = name.Trim();
                 if (IsVirtual(name)) continue;
-                if (!names.Contains(name)) names.Add(name);
+                var ver = k?.GetValue("DriverVersion") as string;
+                string cleanVer = string.IsNullOrWhiteSpace(ver) ? "" : ver.Trim();
+                // HardwareInformation.qwMemorySize = 64 位字节数(REG_QWORD),>4GB 不溢出(AdapterRAM 是 32 位会溢出)
+                ulong? bytes = null;
+                try
+                {
+                    var rawMem = k?.GetValue("HardwareInformation.qwMemorySize");
+                    if (rawMem is ulong u) bytes = u;
+                    else if (rawMem is int i && i > 0) bytes = (ulong)i;
+                    else if (rawMem != null) bytes = Convert.ToUInt64(rawMem);
+                }
+                catch { }
+                double? gb = bytes is > 0 ? bytes / 1073741824.0 : null;
+                raw.Add((name, cleanVer, gb));
             }
         }
         catch { /* 读取失败返回空 */ }
-        return names;
+        var merged = AlhPro.Core.GpuVisibility.MergeRegistryRows(raw);
+        var entries = new List<RegistryGpuEntry>(merged.Count);
+        foreach (var r in merged)
+            entries.Add(new RegistryGpuEntry(r.Name, r.DriverVersion, r.VramGb));
+        return entries;
     }
 
-    /// <summary>显卡驱动版本列表(与 GetAdapterNames 同序;取不到时为空字符串)。
+    /// <summary>枚举显卡型号名称;顺序即 GPU 编号(与引擎 -g 参数对应)。
+    /// 与 <see cref="GetDriverVersions"/>、<see cref="GetAdapterVramGb"/> 源自同一份 <see cref="GetRegistryAdapters"/> 结果，长度恒相等。
+    /// 失败或全被过滤时返回空,UI 使用默认项。</summary>
+    public static List<string> GetAdapterNames()
+        => GetRegistryAdapters().ConvertAll(e => e.Name);
+
+    /// <summary>显卡驱动版本列表(与 GetAdapterNames 同源同序;取不到时为空字符串)。
     /// 来源:注册表显卡类键的 DriverVersion(Windows 通用,NVIDIA/AMD/Intel 都读得到)。</summary>
     public static List<string> GetDriverVersions()
-    {
-        var versions = new List<string>();
-        try
-        {
-            using var baseKey = Registry.LocalMachine.OpenSubKey(DisplayClassKey);
-            if (baseKey == null) return versions;
-            foreach (var sub in baseKey.GetSubKeyNames())
-            {
-                using var k = baseKey.OpenSubKey(sub);
-                var name = k?.GetValue("HardwareInformation.AdapterString") as string;
-                if (string.IsNullOrWhiteSpace(name))
-                    name = k?.GetValue("DriverDesc") as string;
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                name = name.Trim();
-                if (IsVirtual(name)) continue;
-                var ver = k?.GetValue("DriverVersion") as string;
-                versions.Add(string.IsNullOrWhiteSpace(ver) ? "" : ver.Trim());
-            }
-        }
-        catch { /* 读取失败返回空 */ }
-        return versions;
-    }
+        => GetRegistryAdapters().ConvertAll(e => e.DriverVersion);
 
     /// <summary>核显识别(跳过):Intel UHD/Iris/HD Graphics 与新版"Intel(R) Graphics"命名、AMD Radeon(TM) Graphics 核显。
     /// AMD 核显名覆盖:无型号 "Radeon Graphics / Radeon(TM) Graphics"、APU 核显 "680M/780M/480M..."、
@@ -150,14 +155,15 @@ public static class GpuInfo
     }
 
     /// <summary>返回当前活跃主显卡的驱动版本号（优先匹配当前选中的引擎卡名，其次活跃推荐独显），
-    /// 不再盲取注册表第 0 条把已拔除的历史旧卡驱动展示给用户。</summary>
+    /// 基于结构化 <see cref="GetActiveRegistryAdapters"/> 读取，不再盲取注册表第 0 条或依赖并行数组位置。</summary>
     public static string GetActivePrimaryDriverVersion()
     {
         try
         {
-            var rawNames = GetAdapterNames();
-            var rawVers = GetDriverVersions();
-            if (rawNames.Count == 0 || rawNames.Count != rawVers.Count) return "";
+            var raw = GetRegistryAdapters();
+            if (raw.Count == 0) return "";
+            var active = GetActiveRegistryAdapters(raw);
+            if (active.Count == 0) return "";
 
             string targetName = "";
             try
@@ -169,32 +175,62 @@ public static class GpuInfo
 
             if (!string.IsNullOrWhiteSpace(targetName))
             {
-                for (int i = 0; i < rawNames.Count; i++)
+                foreach (var entry in active)
                 {
-                    if (!string.IsNullOrWhiteSpace(rawVers[i])
-                        && AlhPro.Core.GpuSelectionRules.NameMatches(rawNames[i], targetName))
-                        return rawVers[i];
+                    if (!string.IsNullOrWhiteSpace(entry.DriverVersion)
+                        && AlhPro.Core.GpuSelectionRules.NameMatches(entry.Name, targetName))
+                        return entry.DriverVersion;
                 }
             }
 
-            var active = GetActiveAdapterNames(rawNames);
-            if (active.Count > 0)
-            {
-                int recIdx = GetRecommendedIndex(active);
-                string primaryName = active[recIdx >= 0 && recIdx < active.Count ? recIdx : 0];
-                for (int i = 0; i < rawNames.Count; i++)
-                {
-                    if (!string.IsNullOrWhiteSpace(rawVers[i])
-                        && AlhPro.Core.GpuSelectionRules.NameMatches(rawNames[i], primaryName))
-                        return rawVers[i];
-                }
-            }
+            var activeNames = active.ConvertAll(e => e.Name);
+            int recIdx = GetRecommendedIndex(activeNames);
+            int primaryIdx = recIdx >= 0 && recIdx < active.Count ? recIdx : 0;
+            if (!string.IsNullOrWhiteSpace(active[primaryIdx].DriverVersion))
+                return active[primaryIdx].DriverVersion;
 
-            foreach (var v in rawVers)
-                if (!string.IsNullOrWhiteSpace(v)) return v;
+            foreach (var entry in active)
+                if (!string.IsNullOrWhiteSpace(entry.DriverVersion)) return entry.DriverVersion;
         }
         catch { }
         return "";
+    }
+
+    /// <summary>返回过滤掉「已拔除历史旧显卡」幽灵残余后的当前活跃注册表结构化行（名称/驱动/显存严格同源）。
+    /// 使用 <see cref="AlhPro.Core.GpuVisibility.FilterActiveRegistryNames"/> 与严格型号匹配
+    /// <see cref="AlhPro.Core.GpuVisibility.MatchesAnyDistinct"/> 过滤；结果为空时保守回退原始表。</summary>
+    public static List<RegistryGpuEntry> GetActiveRegistryAdapters(
+        IReadOnlyList<RegistryGpuEntry>? rawEntries = null,
+        IReadOnlyList<string>? engineNames = null,
+        IReadOnlyList<string>? dxgiNames = null)
+    {
+        var raw = rawEntries ?? GetRegistryAdapters();
+        if (raw.Count == 0) return new List<RegistryGpuEntry>();
+        try
+        {
+            var eng = engineNames ?? VulkanCheck.Devices.Select(d => d.Name).ToList();
+            List<string> dxgi;
+            if (dxgiNames != null) dxgi = new List<string>(dxgiNames);
+            else
+            {
+                dxgi = new List<string>();
+                try { foreach (var a in EngineService.HardwareDxgiAdapters()) dxgi.Add(a.Name); } catch { }
+            }
+            var present = new List<string>();
+            try { foreach (var a in GpuStatusProbe.Query()) present.Add(a.Name); } catch { }
+
+            var rawRows = new List<(string Name, string DriverVersion, double? VramGb)>(raw.Count);
+            foreach (var e in raw) rawRows.Add((e.Name, e.DriverVersion, e.VramGb));
+            var filtered = AlhPro.Core.GpuVisibility.FilterActiveRegistryRows(rawRows, present, eng, dxgi);
+            if (filtered.Count > 0)
+            {
+                var result = new List<RegistryGpuEntry>(filtered.Count);
+                foreach (var r in filtered) result.Add(new RegistryGpuEntry(r.Name, r.DriverVersion, r.VramGb));
+                return result;
+            }
+        }
+        catch { }
+        return new List<RegistryGpuEntry>(raw);
     }
 
     /// <summary>返回过滤掉「已拔除历史旧显卡」幽灵残余后的当前活跃注册表显卡名。
@@ -295,66 +331,25 @@ public static class GpuInfo
 
     /// <summary>
     /// 用注册表 64 位 qwMemorySize 读每块显卡的显存(单位 GB)。比 nvidia-smi 通用:NVIDIA/AMD/Intel 都读得到,
-    /// 且是 64 位值,不受 &gt;4GB 溢出影响。虚拟适配器(无 qwMemorySize)跳过。返回数组与 GetAdapterNames 同序
-    /// (可 null=取不到)。
+    /// 且是 64 位值,不受 &gt;4GB 溢出影响。虚拟适配器(无 qwMemorySize)跳过。
+    /// 与 <see cref="GetAdapterNames"/>、<see cref="GetDriverVersions"/> 源自同一份 <see cref="GetRegistryAdapters"/> 结果，长度恒相等(可 null=取不到)。
     /// </summary>
     public static List<double?> GetAdapterVramGb()
-    {
-        var result = new List<double?>();
-        try
-        {
-            using var baseKey = Registry.LocalMachine.OpenSubKey(DisplayClassKey);
-            if (baseKey == null) return result;
-            foreach (var sub in baseKey.GetSubKeyNames())
-            {
-                using var k = baseKey.OpenSubKey(sub);
-                var name = k?.GetValue("HardwareInformation.AdapterString") as string;
-                if (string.IsNullOrWhiteSpace(name)) name = k?.GetValue("DriverDesc") as string;
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                name = name.Trim();
-                if (IsVirtual(name)) continue;
-                // HardwareInformation.qwMemorySize = 64 位字节数(REG_QWORD),>4GB 不溢出(AdapterRAM 是 32 位会溢出)
-                ulong? bytes = null;
-                try
-                {
-                    var raw = k?.GetValue("HardwareInformation.qwMemorySize");
-                    if (raw is ulong u) bytes = u;
-                    else if (raw is int i && i > 0) bytes = (ulong)i;
-                    else if (raw != null) bytes = Convert.ToUInt64(raw);
-                }
-                catch { }
-                double? gb = bytes is > 0 ? bytes / 1073741824.0 : null;
-                result.Add(gb);
-            }
-        }
-        catch { }
-        return result;
-    }
+        => GetRegistryAdapters().ConvertAll(e => e.VramGb);
 
     /// <summary>主要独立显卡(得分最高非核显)的显存 GB;取不到返回 null。
-    /// 用于显存总量估算的通用兜底(免 nvidia-smi 依赖,AMD/Intel 大显存卡不再被低估成 8GB)。</summary>
+    /// 基于结构化 <see cref="GetActiveRegistryAdapters"/> 读取，杜绝幽灵旧卡子串误配与同名错位。</summary>
     public static double? GetDiscreteVramGb()
     {
         try
         {
-            var names = GetAdapterNames();
-            var vrams = GetAdapterVramGb();
-            if (names.Count == 0 || vrams.Count < names.Count) return null;
-            var active = GetActiveAdapterNames(names);
-            var activeNames = new List<string>();
-            var activeVrams = new List<double?>();
-            for (int i = 0; i < names.Count; i++)
-            {
-                if (active.Count > 0 && !AlhPro.Core.GpuVisibility.ContainsName(active, names[i])) continue;
-                activeNames.Add(names[i]);
-                activeVrams.Add(vrams[i]);
-            }
-            if (activeNames.Count == 0) { activeNames = names; activeVrams = vrams; }
+            var active = GetActiveRegistryAdapters();
+            if (active.Count == 0) return null;
+            var activeNames = active.ConvertAll(e => e.Name);
             // 取得分最高的非核显(与推荐一致);若全核显则取第一块
             int bestIdx = GetRecommendedIndex(activeNames);
-            if (bestIdx < 0) bestIdx = activeNames.Count > 0 ? 0 : -1;
-            if (bestIdx < 0) return null;
-            return activeVrams[bestIdx];
+            if (bestIdx < 0) bestIdx = 0;
+            return active[bestIdx].VramGb;
         }
         catch { return null; }
     }

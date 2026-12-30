@@ -124,13 +124,21 @@ public class ColorTagPlanTests
         }
         Assert.NotNull(path);
         var src = File.ReadAllText(path!);
-        // 编码参数取计划(而不是写死那串 bt709)
-        Assert.Contains("(string colorArgs, string vuiCodes) = _outputColorPlan;", src);
+        // 常规和内存编码都必须使用本次探测结果，预检或并行任务不能修改它。
+        Assert.Contains("string colorArgs = colors.ColorArgs, vuiCodes = colors.VuiCodes;", src);
         Assert.Contains("? \" -bsf:v hevc_metadata=\" + vuiCodes", src);
         Assert.Contains(": \" -bsf:v h264_metadata=\" + vuiCodes;", src);
-        // 探测阶段:每次先复位 + 只有那一路覆盖
-        Assert.Contains("_outputColorPlan = (AlhPro.Core.ColorTagPlan.Bt709Args, AlhPro.Core.ColorTagPlan.Bt709VuiBsf);", src);
-        Assert.Contains("AlhPro.Core.ColorTagPlan.ForSource(", src);
+        Assert.DoesNotContain("InputColorOverride", src);
+        Assert.DoesNotContain("_outputColorPlan", src);
+        Assert.Contains("var colors = await ProbeVideoColorAsync(inputVideo, srcW, srcH, ct);", src);
+        Assert.Contains("trimArgs + colors.InputArgs", src);
+        Assert.Contains("colors.DecodeFilter(scaleVfDenoise, jpeg: true)", src);
+        Assert.Contains("colors.DecodeFilter(scaleVfDenoise, jpeg: false)", src);
+        Assert.Contains("colors.JpegToVideoFilter", src);
+        Assert.Contains("EncoderArgs(encoderName, quality, bitrateKbps, colors)", src);
+        var memory = File.ReadAllText(Path.Combine(Path.GetDirectoryName(path!)!, "MemoryVideo", "VideoService.Memory.cs"));
+        Assert.Contains("j.Colors.OutputScaleOptions", memory);
+        Assert.Contains("EncoderArgs(j.Encoder, j.Quality, colors: j.Colors)", memory);
         // 写死那串不许再回到 EncoderArgs 里(注释里可以提)
         Assert.DoesNotContain("const string colorArgs = \" -color_range tv", src);
     }

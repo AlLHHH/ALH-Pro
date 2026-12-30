@@ -3875,6 +3875,7 @@ public sealed partial class MainPage : Page
         if (Directory.Exists(thanksDir))
         {
             var thankFiles = Directory.EnumerateFiles(thanksDir)
+                .Where(f => !string.Equals(Path.GetFileNameWithoutExtension(f), "README", StringComparison.OrdinalIgnoreCase))
                 .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
                     || f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
                     || f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
@@ -4654,42 +4655,40 @@ public sealed partial class MainPage : Page
 
     private void ShowCoffeeCard()
     {
-        var content = new StackPanel { Spacing = 10 };
+        var content = new StackPanel { Spacing = 8 };
         content.Children.Add(new TextBlock
         {
-            Text = "赞助全凭自愿,只是想表达对作者的一份心意与鼓励,与软件本身无关;这并非交易,也没有任何回报承诺。谢谢你愿为这份心意停留。\n\n" +
-                   "若你尚未满 18 岁,可在取得监护人同意后再考虑,感谢理解。",
-            FontSize = 12, TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap, LineHeight = 19,
+            Text = "ALH Pro 免费使用。赞助完全自愿，不影响任何功能，也不提供额外权益。\n" +
+                   "未满 18 岁请先征得监护人同意。感谢你的支持！",
+            FontSize = 13, TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap, LineHeight = 20,
         });
-        // 赞助码:把真实图片放到「发布版\assets\coffee_qr.png」即自动显示(无需改代码)。
-        // 【审查 B4】仓库/发布版/专业版均无真实咖啡二维码资源 → 缺图时整块二维码区与扫码说明都不显示,
-        // 绝不出现面向开发者的"放文件"占位文案;图片加载失败同样干净收起,只保留爱发电入口。
-        var qrPath = Path.Combine(AppContext.BaseDirectory, "assets", "coffee_qr.png");
+        // 原赞赏码是 JPEG。旧版手动放入的 coffee_qr.png 仅在随包图片缺失时使用。
+        var qrPath = Path.Combine(AppContext.BaseDirectory, "Assets", "coffee_qr.jpg");
+        if (!File.Exists(qrPath)) qrPath = Path.Combine(AppContext.BaseDirectory, "Assets", "coffee_qr.png");
         if (File.Exists(qrPath))
         {
             try
             {
                 var qr = new Image
                 {
-                    Width = 320, Height = 320,
+                    MaxWidth = 300, MaxHeight = 300,
                     Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform,
                     HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Center,
-                    Source = new BitmapImage(new Uri(qrPath)),
                 };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(qr, "AlL.H 的微信赞赏码");
                 var scanHint = new TextBlock
                 {
                     Text = "用手机扫描上图即可",
-                    FontSize = 10, Opacity = 0.55,
+                    FontSize = 12, Opacity = 0.75,
                     HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Center,
                 };
-                // 文件损坏/解码失败:和缺图一样干净隐藏二维码与说明,不留破图或占位语。
-                if (qr.Source is BitmapImage qrBmp)
+                var qrBmp = new BitmapImage();
+                qrBmp.ImageFailed += (_, _) =>
                 {
-                    qrBmp.ImageFailed += (_, _) =>
-                    {
-                        try { qr.Visibility = Visibility.Collapsed; scanHint.Visibility = Visibility.Collapsed; } catch { }
-                    };
-                }
+                    qr.Visibility = Visibility.Collapsed; scanHint.Visibility = Visibility.Collapsed;
+                };
+                qr.Source = qrBmp;
+                qrBmp.UriSource = new Uri($"ms-appx:///Assets/{Path.GetFileName(qrPath)}");
                 content.Children.Add(qr);
                 content.Children.Add(scanHint);
             }
@@ -4701,24 +4700,23 @@ public sealed partial class MainPage : Page
             NavigateUri = new Uri("https://www.ifdian.net/a/AlL666"),
             HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Center,
         };
-        var ifdLogoPath = Path.Combine(AppContext.BaseDirectory, "assets", "ifdian_logo.png");
-        object ifdIcon;
-        if (File.Exists(ifdLogoPath))
-            ifdIcon = new Image { Width = 16, Height = 16, Source = new BitmapImage(new Uri(ifdLogoPath)) };
-        else
-            ifdIcon = new FontIcon { Glyph = "\uE8C7", FontSize = 15 };   // 回退:爱心
-        ifdLink.Content = new StackPanel
+        var ifdContent = new StackPanel
         {
             Orientation = Microsoft.UI.Xaml.Controls.Orientation.Horizontal,
             Spacing = 8,
-            Children =
-            {
-                (Microsoft.UI.Xaml.UIElement)ifdIcon,
-                new TextBlock { Text = "爱发电主页", FontSize = 13, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center },
-            },
         };
+        var logo = new Image { Width = 20, Height = 20 };
+        ifdContent.Children.Add(logo);
+        logo.ImageFailed += (_, _) =>
+        {
+            ifdContent.Children.Remove(logo);
+            ifdContent.Children.Insert(0, new FontIcon { Glyph = "\uE8C7", FontSize = 16 });
+        };
+        logo.Source = new BitmapImage(new Uri("ms-appx:///Assets/ifdian_logo.png"));
+        ifdContent.Children.Add(new TextBlock { Text = "爱发电主页", FontSize = 14, VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center });
+        ifdLink.Content = ifdContent;
         content.Children.Add(ifdLink);
-        ShowCardPopup(content, "赞助作者", 640, onClosed: OnCoffeeCardClosed);
+        ShowCardPopup(content, "赞助作者", 480, onClosed: OnCoffeeCardClosed);
     }
 
     /// <summary>居中圆角卡片弹窗(遮罩 + 标题 + 关闭按钮 + 可滚动内容)。</summary>

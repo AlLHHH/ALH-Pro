@@ -137,7 +137,6 @@ public class ComprehensiveRegressionTests
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
     [InlineData(double.NegativeInfinity)]
-    [InlineData(0.0)]
     [InlineData(-3.5)]
     public void ResolveTilePlanIgnoresInvalidMeasuredFreeVram(double badFree)
     {
@@ -148,6 +147,15 @@ public class ComprehensiveRegressionTests
             1920, 1080, "realesrgan", "realesr-animevideov3", 2, 512, 6.0,
             "NVIDIA GeForce RTX 4060 Laptop GPU", badFree);
         Assert.Equal(baseline, withBad);
+    }
+
+    [Fact]
+    public void ResolveTilePlanTreatsMeasuredZeroFreeVramAsConservative()
+    {
+        var withZero = MemoryVideoLimits.ResolveTilePlan(
+            1920, 1080, "realesrgan", "realesr-animevideov3", 2, 512, 6.0,
+            "NVIDIA GeForce RTX 4060 Laptop GPU", 0.0);
+        Assert.Equal((256, 10, 1), withZero);
     }
 
     [Fact]

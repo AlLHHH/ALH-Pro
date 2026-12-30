@@ -40,7 +40,9 @@ public class MemoryVideoRegressionTests
         Assert.Contains("if (!j.RifeFailedProbe", pipeline);
         Assert.Contains("MemoryRifeProbe.IsSane", pipeline);
         Assert.Contains("App.ActiveProcesses.Start(", Read("MemoryVideo/MemoryVideoPipe.cs"));
-        Assert.Contains("ActualDmlDeviceOfSession(_session) != _device", Read("MemoryVideo/MemoryDmlRife.cs"));
+        // 初建和 OOM 重建共用同一处检查。错误设备的会话必须先释放，不能交给后续推理。
+        Assert.Matches(@"ActualDmlDeviceOfSession\((\w+)\)\s*!=\s*_device\)\s*\{\s*\1\.Dispose\(\);\s*throw\b",
+            Read("MemoryVideo/MemoryDmlRife.cs"));
         Assert.Contains("needProbe.Count > 0 && ALHPro.EngineService.AnyProcessing", Read("Views/MainPage.xaml.cs"));
         Assert.Contains("ResizeVideoJpeg(f, ratio)", Read("EngineService.cs"));
         Assert.Contains("MemoryVideo\\ncnn.dll", Read("ImgUpscalerUI.csproj"));
@@ -51,6 +53,38 @@ public class MemoryVideoRegressionTests
     {
         public readonly List<(int pct, string msg)> Values = new();
         public void Report((int pct, string msg) value) => Values.Add(value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InferenceOrderPreservesContiguousProgressAndCleanEta(bool upscaleFirst)
+    {
+        var bands = ProgressBands.ForInference(upscaleFirst);
+        Assert.Equal(upscaleFirst ? bands.UpscaleHi : bands.InterpHi,
+                     upscaleFirst ? bands.InterpLo : bands.UpscaleLo);
+        Assert.Equal((int)ProgressBands.UpscaleEnd, Math.Max(bands.InterpHi, bands.UpscaleHi));
+        var sink = new Sink();
+        var progress = new ParallelUpscaleProgress([47], bands.UpscaleLo, bands.UpscaleHi,
+            (_, _) => " · 本阶段即将结束", sink);
+        Assert.Equal(upscaleFirst ? 10 : bands.InterpHi, progress.Percent);
+        progress.ForBatch(0).Report((0, "超分 第 34 帧 / 共 47 帧"));
+        Assert.Equal("超分 第 34 帧 / 共 47 帧，本阶段即将结束", sink.Values.Single().msg);
+        progress.Finish(0);
+        Assert.Equal(bands.UpscaleHi, progress.Percent);
+    }
+
+    [Theory]
+    [InlineData(10, 19, 47)]
+    [InlineData(55, 57, 24)]
+    [InlineData(64, 66, 24)]
+    [InlineData(96, 99, 48)]
+    public void FileStageReachesItsEndpointOnlyOnTheLastFrame(int start, int end, int frames)
+    {
+        Assert.Equal(start, ProgressBands.FramePercent(start, end, 0, frames));
+        Assert.InRange(ProgressBands.FramePercent(start, end, frames - 1, frames), start, end - 1);
+        Assert.Equal(end, ProgressBands.FramePercent(start, end, frames, frames));
+        Assert.Equal(end, ProgressBands.FramePercent(start, end, frames + 1, frames));
     }
 
     [Fact]

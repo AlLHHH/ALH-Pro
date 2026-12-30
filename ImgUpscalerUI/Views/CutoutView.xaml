@@ -39,7 +39,7 @@
                                        Foreground="#E8A33D"/>
                             <TextBlock x:Name="ModelMissingText" FontSize="11" Opacity="0.9"
                                        TextWrapping="Wrap" Foreground="#E8ECF2"
-                                       Text="安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 ALHPro_v1.5.0_Setup.exe 覆盖安装修复（不会丢失设置与输出文件）"/>
+                                       Text="安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行同版本或更新的完整安装包覆盖安装修复（不会丢失设置与输出文件）"/>
                             <HyperlinkButton Content="查看修复方法(覆盖安装步骤)" FontSize="11" Padding="0"
                                              Click="ShowModelHelp_Click"
                                              ToolTipService.ToolTip="打开覆盖安装修复说明"/>

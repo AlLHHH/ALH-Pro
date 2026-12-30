@@ -1786,8 +1786,22 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     private async void RegionUpscaleAsync(ImageItem item, int x, int y, int w, int h)
     {
         if (_running) return;
+        // 在任何第一个 await（包括缺失校验弹窗与设备枚举）之前抢占互斥锁与令牌，防止选区与批量重入及取消失效。
+        _running = true;
+        _paused = false;
+        _resumeTcs = null;
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        ToolGrid.IsProcessing = true;
+        RunBtn.IsEnabled = false;
+        CancelBtn.IsEnabled = true;
+        PauseBtn.IsEnabled = false;   // 单张区域放大无暂停
+        ResumeBtn.IsEnabled = false;
+        PauseBtn.Style = null;        // 恢复普通样式(不留高亮残留)
+        ResumeBtn.Style = null;
+
+        // 同步一次性采集并固定本轮全部参数。
         var isCugan = IsCuganMode;
-        if (isCugan && await ShowSelectedRealCuganMissingAsync()) return;
         string engine, model;
         if (isCugan)
         {
@@ -1804,29 +1818,25 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         var scale = EngineScaleOf(ScaleRadios.SelectedIndex);   // 与主流程同一映射(选区不做 1x 缩回,故文件名里的倍数就是真实倍数)
         var noise = -1;   // Real-CUGAN 的降噪由模型 tag(models-se:N)决定;realesrgan 不用 -n
         var tta = TtaCheck.IsChecked == true;
-        if (AppSettings.GpuIndex >= 0 && VulkanCheck.Devices.Count == 0)
-            await Task.Run(() => VulkanCheck.EnsureEnumerated(3000));
-        var gpuId = CurrentGpuId;
+        bool wantGpuEnum = AppSettings.GpuIndex >= 0;
         var srcDir = Path.GetDirectoryName(item.OriginalPath.Length > 0 ? item.OriginalPath : item.Path)!;
         var baseDir = _customOutDir ?? srcDir;
         var outPath = Path.Combine(baseDir,
             Path.GetFileNameWithoutExtension(item.Name) + $"_选区放大{scale}x_{ModelShort(engine)}.png");
-        _running = true;
-        _paused = false;
-        _resumeTcs = null;
-        ToolGrid.IsProcessing = true;
-        PauseBtn.IsEnabled = false;   // 单张区域放大无暂停
-        ResumeBtn.IsEnabled = false;
-        PauseBtn.Style = null;        // 恢复普通样式(不留高亮残留)
-        ResumeBtn.Style = null;
         string? tmpExif = null;
         try
         {
+            if (isCugan && await ShowSelectedRealCuganMissingAsync()) return;
+            ct.ThrowIfCancellationRequested();
+            if (wantGpuEnum && VulkanCheck.Devices.Count == 0 && (!VulkanCheck.Done || !VulkanCheck.ProbeConcluded))
+                await Task.Run(() => VulkanCheck.EnsureEnumerated(3000)).WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            var gpuId = CurrentGpuId;
             Directory.CreateDirectory(baseDir);
             using var pending = new PendingImageOutput(baseDir);
             Log($"→ 区域放大 {w}×{h} @({x},{y}) 倍数 {scale}x 引擎 {engine}/{model}");
             // 降温休息(每小时/温度墙):全软件覆盖,选区放大同样生效
-            await SafeRender.RestIfDueAsync(0, null, CancellationToken.None);
+            await SafeRender.RestIfDueAsync(0, null, ct);
             // 【裁剪坐标必须先做 EXIF 方向标准化】框选坐标来自预览显示空间(BitmapImage 走 WIC,默认应用
             // EXIF 方向),而 UpscaleRegionAsync 内部是 System.Drawing 解码 —— 它不应用 EXIF。
             // 手机竖拍图(方向 6/8/3)直接用显示坐标去裁像素,会拿"竖着框的矩形"切"横躺的像素":
@@ -1837,13 +1847,17 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 tmpExif = regionSrc;
                 Log("  检测到 EXIF 旋转,已先旋转为标准方向再裁剪选区");
             }
+            ct.ThrowIfCancellationRequested();
             await EngineService.UpscaleRegionAsync(regionSrc, pending.TempPath,
-                x, y, w, h, engine, model, scale, noise, gpuId, tta);
-            outPath = await pending.PublishAsync(outPath);
+                x, y, w, h, engine, model, scale, noise, gpuId, tta, ct: ct);
+            outPath = await pending.PublishAsync(outPath, ct);
             await ToolGrid.AddImagesAsync(new[] { outPath });
             StatusChanged?.Invoke($"选区放大完成 → {Path.GetFileName(outPath)}");
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            StatusChanged?.Invoke("已取消");
+        }
         catch (Exception ex)
         {
             await ShowErrorAsync("选区放大失败: " + ex.Message);
@@ -1856,10 +1870,16 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
             // 一旦 RPC_E_WRONG_THREAD 抛出去就是整个进程退出。
             OnUiThread(() =>
             {
+                _cts?.Dispose();
+                _cts = null;
                 _running = false;
+                _paused = false;
+                _resumeTcs = null;
                 ToolGrid.IsProcessing = false;
+                CancelBtn.IsEnabled = false;
                 PauseBtn.IsEnabled = false;
                 ResumeBtn.IsEnabled = false;
+                UpdateRunState();
             });
         }
     }
@@ -1867,76 +1887,30 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
     private async void RunBtn_Click(object sender, RoutedEventArgs e)
     {
         AppLogger.UserAction("图片:点击「开始处理」");
-        // 二次防线:万一专业版占位项仍被选中(程序化设置/异常路径),绝不进入推理
-        if (ProFeatureGate.IsProItem(ModelCombo.SelectedItem))
-        {
-            string proName = ProFeatureGate.ExtractProDisplayName(ModelCombo.SelectedItem, "专业版图片超分模型");
-            await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, proName, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
-            return;
-        }
-        // 只处理选中的项(勾选后):否则处理全部
-        bool onlySelected = SelectedOnlyCheck.IsChecked == true;
-        var items = (onlySelected ? ToolGrid.SelectedItems : ToolGrid.Items).ToArray();
-        if (onlySelected && items.Length == 0)
-        {
-            await ShowErrorAsync("请先在右侧选中要处理的图片(可框选多张)");
-            return;
-        }
-        if (items.Length == 0 || _running) return;
-        // 引擎前置校验:按当前算法与选中模型核对必需组件(不让它失败后才知道)。
-        // 动漫模式实际走 Real-CUGAN:缺 waifu2x 不能拦它;缺 Real-CUGAN 程序或该档该倍率的配套权重才拦。
-        if (IsCuganMode)
-        {
-            if (await ShowSelectedRealCuganMissingAsync()) return;
-        }
-        else if (EngineService.FindRealESRGAN() is null)
-        {
-            await ShowErrorAsync("未找到Real-ESRGAN 引擎(engines 目录缺失) — 请确认软件引擎包完整(程序目录 engines\\ 下应有 realesrgan 等文件夹),或重新安装/恢复引擎");
-            return;
-        }
-        // 自定义码率:选了该项但没填/填了非法值 → 提示并拦截(避免按"默认"悄悄处理)
-        if (ImgQualityCombo.SelectedIndex == 4 &&
-            !(int.TryParse(ImgQualityCustomBox.Text.Trim(), out var qv) && qv >= 1 && qv <= 100))
-        {
-            await ShowErrorAsync("已选「自定义码率」,请在上方填入质量值(1~100),例如 92");
-            return;
-        }
-        // 输出目录:多张时创建子文件夹——必须在 _running=true 之前(创建失败不再进程退出+永久长时间无响应)
-        var firstSrc = items[0].OriginalPath.Length > 0 ? items[0].OriginalPath : items[0].Path;
-        var baseDir = _customOutDir ?? Path.GetDirectoryName(firstSrc)!;
-        string outDir;
-        if (items.Length >= 2)
-        {
-            var sub = $"放大输出_{DateTime.Now:yyyyMMdd_HHmmss}";
-            outDir = Path.Combine(baseDir, sub);
-        }
-        else
-        {
-            outDir = baseDir;
-        }
-        try { Directory.CreateDirectory(outDir); }
-        catch (Exception ex)
-        {
-            await ShowErrorAsync($"无法创建输出目录:{outDir}({ex.Message})");
-            return;
-        }
+        if (_running) return;
+        // 在任何第一个 await（包括专业版弹窗、缺失校验弹窗、设备枚举）之前抢占互斥锁与令牌，
+        // 避免等待期间重入、「强制结束」对空令牌失效以及前后两次读取拼出两套参数。
         _running = true;
         _paused = false;
         _resumeTcs = null;
-        _runItems = items;
-        var taskStart = DateTime.Now;   // 任务耗时统计
-        foreach (var it in items) { it.Progress = 0; it.StatusText = ""; }   // 重跑时清掉上次状态
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
         ToolGrid.IsProcessing = true;
         RunBtn.IsEnabled = false;
         CancelBtn.IsEnabled = true;
         PauseBtn.IsEnabled = true;
         ResumeBtn.IsEnabled = false;
         UpdatePauseButtonVisual();   // 运行中未暂停:暂停按钮高亮蓝
-        TaskProgress.Value = 0;
-        TaskStatus.Text = "准备中...";
-        EngineCapHint.Text = "";                              // 清掉上一轮的引擎能力提示(每轮重新判定)
-        EngineCapHint.Visibility = Visibility.Collapsed;
 
+        var taskStart = DateTime.Now;   // 任务耗时统计
+        int okCount = 0, failCount = 0;
+        var outputFiles = new System.Collections.Generic.List<string>();   // 本次成功输出(弹窗高亮用)
+
+        // 同步一次性完整采集本批所有参数（绝不在 await 之后再二次回读 UI 控件）。
+        bool isProModel = ProFeatureGate.IsProItem(ModelCombo.SelectedItem);
+        string proModelName = isProModel ? ProFeatureGate.ExtractProDisplayName(ModelCombo.SelectedItem, "专业版图片超分模型") : "";
+        bool onlySelected = SelectedOnlyCheck.IsChecked == true;
+        var items = (onlySelected ? ToolGrid.SelectedItems : ToolGrid.Items).ToArray();
         var isCugan = IsCuganMode;
         string engine, model;
         if (isCugan)
@@ -1955,10 +1929,12 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         var scale = EngineScaleOf(ScaleRadios.SelectedIndex);   // 与「放大选区」共用同一映射,避免两处再次分叉
         var noise = -1;   // Real-CUGAN 的降噪由模型 tag(models-se:N)决定;realesrgan 不用 -n
         var tta = TtaCheck.IsChecked == true;
-        if (AppSettings.GpuIndex >= 0 && VulkanCheck.Devices.Count == 0)
-            await Task.Run(() => VulkanCheck.EnsureEnumerated(3000));
-        var gpuId = CurrentGpuId;
-        var outExt = FmtCombo.SelectedIndex == 0 ? ".jpg" : ".png";   // 下拉顺序:0=JPG 1=PNG
+        bool wantGpuEnum = AppSettings.GpuIndex >= 0;
+        int fmtIdx = FmtCombo.SelectedIndex;   // 下拉顺序:0=JPG 1=PNG
+        var outExt = fmtIdx == 0 ? ".jpg" : ".png";
+        bool isPng = fmtIdx == 1;
+        int qualityIdx = ImgQualityCombo.SelectedIndex;
+        string customQualityText = ImgQualityCustomBox.Text.Trim();
         var sharpen = (int)SharpenSlider.Value;
         var detail = (int)DetailSlider.Value;
         var clarity = (int)ClaritySlider.Value;
@@ -1969,37 +1945,96 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         var denoise = (int)DenoiseSlider.Value;
         var aa = (int)AaSlider.Value;
         var dehaze = (int)DehazeSlider.Value;
-        bool isPng = FmtCombo.SelectedIndex == 1;   // 下拉顺序:0=JPG 1=PNG
-        // JPG 码率档位:0低(75) 1中(85) 2默认(92) 3超高(98) 4自定义(1~100)
-        int imgQ = isPng ? 92 : ImgQualityCombo.SelectedIndex switch
-        {
-            0 => 75,
-            1 => 85,
-            3 => 98,
-            4 => ParseImgQualityCustom(),
-            _ => 92,
-        };
-        // PNG:始终原样无损输出(不重压缩,导出最快、画质无损、文件大小正常)——PNG 无画质差异,压缩只换更慢
-        int pngCompress = isPng ? -1 : ImgQualityCombo.SelectedIndex switch
-        {
-            0 => 9,          // JPG 低:文件最小
-            1 => 6,          // JPG 中
-            2 => -1,         // JPG 默认:PNG 原样无损(选 JPG 格式时此处不生效)
-            3 => 2,          // JPG 超高:文件大/保存快
-            _ => 9 - (int)Math.Round(Math.Clamp(imgQ, 1, 100) / 100.0 * 7),   // JPG 自定义:反向映射 9~2
-        };
         // 照片模式弥补:预处理降噪(先 waifu2x 照片模型降噪,再超分)
         var preDenoise = !isCugan && PreDenoiseCheck.IsChecked == true;
         var denoiseLevel = DenoiseLevelCombo.SelectedIndex + 1;   // 1-3
+        var customOutDirSnapshot = _customOutDir;
 
-        // 输出目录已提前创建(见 _running 之前)
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
-        var progress = CreateProgress();
-        var outputFiles = new System.Collections.Generic.List<string>();   // 本次成功输出(弹窗高亮用)
-        int okCount = 0, failCount = 0;
         try
         {
+            // 二次防线:万一专业版占位项仍被选中(程序化设置/异常路径),绝不进入推理
+            if (isProModel)
+            {
+                await ProFeatureGate.ShowProDialogAsync(this.XamlRoot, proModelName, "该高阶图片超分模型仅在 ALH Pro 专业版中提供。");
+                return;
+            }
+            // 只处理选中的项(勾选后):否则处理全部
+            if (onlySelected && items.Length == 0)
+            {
+                await ShowErrorAsync("请先在右侧选中要处理的图片(可框选多张)");
+                return;
+            }
+            if (items.Length == 0) return;
+            // 引擎前置校验:按当前算法与选中模型核对必需组件(不让它失败后才知道)。
+            // 动漫模式实际走 Real-CUGAN:缺 waifu2x 不能拦它;缺 Real-CUGAN 程序或该档该倍率的配套权重才拦。
+            if (isCugan)
+            {
+                if (await ShowSelectedRealCuganMissingAsync()) return;
+            }
+            else if (EngineService.FindRealESRGAN() is null)
+            {
+                await ShowErrorAsync("未找到Real-ESRGAN 引擎(engines 目录缺失) — 请确认软件引擎包完整(程序目录 engines\\ 下应有 realesrgan 等文件夹),或重新安装/恢复引擎");
+                return;
+            }
+            ct.ThrowIfCancellationRequested();
+            // 自定义码率:选了该项但没填/填了非法值 → 提示并拦截(使用快照校验，避免等待期被修改绕过)
+            int customQualityVal = 92;
+            if (!isPng && qualityIdx == 4 &&
+                !(int.TryParse(customQualityText, out customQualityVal) && customQualityVal >= 1 && customQualityVal <= 100))
+            {
+                await ShowErrorAsync("已选「自定义码率」,请在上方填入质量值(1~100),例如 92");
+                return;
+            }
+            // 输出目录:多张时创建子文件夹(全部退出分支由统一 finally 释放 _running/_cts/UI 状态)
+            var firstSrc = items[0].OriginalPath.Length > 0 ? items[0].OriginalPath : items[0].Path;
+            var baseDir = customOutDirSnapshot ?? Path.GetDirectoryName(firstSrc)!;
+            string outDir;
+            if (items.Length >= 2)
+            {
+                var sub = $"放大输出_{DateTime.Now:yyyyMMdd_HHmmss}";
+                outDir = Path.Combine(baseDir, sub);
+            }
+            else
+            {
+                outDir = baseDir;
+            }
+            try { Directory.CreateDirectory(outDir); }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync($"无法创建输出目录:{outDir}({ex.Message})");
+                return;
+            }
+            _runItems = items;
+            foreach (var it in items) { it.Progress = 0; it.StatusText = ""; }   // 重跑时清掉上次状态
+            TaskProgress.Value = 0;
+            TaskStatus.Text = "准备中...";
+            EngineCapHint.Text = "";                              // 清掉上一轮的引擎能力提示(每轮重新判定)
+            EngineCapHint.Visibility = Visibility.Collapsed;
+
+            if (wantGpuEnum && VulkanCheck.Devices.Count == 0 && (!VulkanCheck.Done || !VulkanCheck.ProbeConcluded))
+                await Task.Run(() => VulkanCheck.EnsureEnumerated(3000)).WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            var gpuId = CurrentGpuId;
+            // JPG 码率档位:0低(75) 1中(85) 2默认(92) 3超高(98) 4自定义(1~100)
+            int imgQ = isPng ? 92 : qualityIdx switch
+            {
+                0 => 75,
+                1 => 85,
+                3 => 98,
+                4 => customQualityVal,
+                _ => 92,
+            };
+            // PNG:始终原样无损输出(不重压缩,导出最快、画质无损、文件大小正常)——PNG 无画质差异,压缩只换更慢
+            int pngCompress = isPng ? -1 : qualityIdx switch
+            {
+                0 => 9,          // JPG 低:文件最小
+                1 => 6,          // JPG 中
+                2 => -1,         // JPG 默认:PNG 原样无损(选 JPG 格式时此处不生效)
+                3 => 2,          // JPG 超高:文件大/保存快
+                _ => 9 - (int)Math.Round(Math.Clamp(imgQ, 1, 100) / 100.0 * 7),   // JPG 自定义:反向映射 9~2
+            };
+
+            var progress = CreateProgress();
             int total = items.Length;
             TaskLogText.Text = "";
             // 任务前刷新空闲资源实测;并记录日志(开了其他软件后空闲骤降,分块档位要跟上)
@@ -2077,9 +2112,14 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                                        // 真机证据:用户诊断包 20261201_1752 的未处理异常栈。
                                        await EngineService.EnsureNcnnProbeDecisionAsync("waifu2x", gpuId, null, ct));
                             if (preOnnx && EsrganOnnxService.FindWaifu2xModel() != null)
+                            {
+                                string denoiseTmp = tmpDenoise;
                                 await AbandonOnCancelAsync(
-                                    EsrganOnnxService.UpscaleAsync(srcPath, tmpDenoise, 1,
-                                        gpuId < 0 ? -1 : -2, progress, CancellationToken.None, EsrganOnnxService.FindWaifu2xModel()), ct);
+                                    StartOnnxWithCancelCleanup(
+                                        () => EsrganOnnxService.UpscaleAsync(srcPath, denoiseTmp, 1,
+                                            gpuId < 0 ? -1 : -2, progress, ct, EsrganOnnxService.FindWaifu2xModel()),
+                                        denoiseTmp, ct), ct);
+                            }
                             else
                                 await EngineService.UpscaleAsync(srcPath, tmpDenoise, "waifu2x",
                                     "models-cunet", 1, denoiseLevel, gpuId, false, progress, ct);
@@ -2156,9 +2196,12 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                                 Log($"  ⚠ {capMsg}");
                                 ShowEngineCapHint(capMsg);
                             }
+                            string procOut = outPath;
                             await AbandonOnCancelAsync(
-                                EsrganOnnxService.UpscaleAsync(srcPath, outPath, scale,
-                                    gpuId < 0 ? -1 : -2, progress, CancellationToken.None, onnxPath), ct);   // 用户选 CPU(-1)则强制 CPU;否则按图大小自动选设备
+                                StartOnnxWithCancelCleanup(
+                                    () => EsrganOnnxService.UpscaleAsync(srcPath, procOut, scale,
+                                        gpuId < 0 ? -1 : -2, progress, ct, onnxPath),
+                                    procOut, ct), ct);   // 传真实取消令牌并在后台收尾后清理迟写临时文件
                             // ONNX 出图后收尾:1x 超分缩回源尺寸 + 按扩展名(该 JPG 就写真 JPEG 字节)
                             var finLog = await Task.Run(() => FinalizeOnnxOutput(srcPath, outPath, upscaleShrink1x, imgQ));
                             if (finLog != null) Log(finLog);
@@ -2368,6 +2411,8 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
                 ToolGrid.IsProcessing = false;
                 ToolGrid.IsPaused = false;
                 CancelBtn.IsEnabled = false;
+                PauseBtn.IsEnabled = false;
+                ResumeBtn.IsEnabled = false;
             });
             UpdateRunState();   // 自身也带线程判断
         }
@@ -2412,13 +2457,26 @@ private async Task SavePresetBtn_ClickImpl(object sender, RoutedEventArgs e)
         t.Start();
     }
 
-    /// <summary>ONNX 推理无法中途打断:取消时放弃等待(孤儿推理后台几秒内自行收尾并丢弃),
-    /// 保证「强制结束」对任何图都立即响应(真正强制)。</summary>
+    /// <summary>ONNX 推理传入真实取消令牌；取消时先放弃等待立即响应，并在后台任务结束后清理本次私有临时文件防迟写残留。</summary>
+    private static Task StartOnnxWithCancelCleanup(Func<Task> start, string tempOutputPath, CancellationToken ct)
+    {
+        var task = start();
+        _ = task.ContinueWith(t =>
+        {
+            _ = t.Exception;
+            if (ct.IsCancellationRequested && !string.IsNullOrEmpty(tempOutputPath))
+            {
+                try { if (File.Exists(tempOutputPath)) File.Delete(tempOutputPath); } catch { }
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return task;
+    }
+
     private static async Task AbandonOnCancelAsync(Task t, CancellationToken ct)
     {
         try { await t.WaitAsync(ct); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* t 自己取消了,正常 */ throw; }
-        // ct 触发 → WaitAsync 抛 OCE → 传播取消;底层 t(用 None)仍在后台跑完,结果被丢弃
+        // ct 触发 → WaitAsync 抛 OCE → 传播取消;后台任务收尾后由 ContinueWith 清理临时文件
     }
 
     private void CancelBtn_Click(object sender, RoutedEventArgs e)

@@ -137,9 +137,36 @@ public static class SceneCutJudge
         return kept;
     }
 
+    /// <summary>同一个任务按源帧顺序调用。内存流与文件序列共用同一套切点间隔规则。</summary>
+    public sealed class Tracker(SceneCutThresholds thresholds, bool protectBlur, int minSceneLen = MinSceneLen)
+    {
+        private int? lastCut;
+        private int quietPairs;
+
+        public bool NeedsSample(int index) =>
+            protectBlur || !lastCut.HasValue || index - lastCut.Value >= minSceneLen;
+
+        public bool Accept(int index, double diff, double? previousLap, double? currentLap,
+            bool followsDuplicateHold = false)
+        {
+            // 窗口弹出后很快又跳位，两次强切可能只隔 5 帧。至少两对画面已重新稳定
+            // 才允许提前保护下一次强切，闪光回落和持续闪烁仍按原来的最小间距合并。
+            // 连续删掉的重复帧证明画面一直保持到跳变前。两侧都清晰的硬切也
+            // 不能倒灌进这段静止时间。按用户选定的帧差下限保护，定距抽帧不适用。
+            bool holdCut = followsDuplicateHold && quietPairs >= 2 && double.IsFinite(diff) && diff >= thresholds.Diff;
+            bool freshCut = holdCut || (protectBlur && quietPairs >= 2 && diff >= thresholds.StrongDiff);
+            // 安静区间是素材本身的属性。跟随滑块会使更严格的档位反而提前解除滞回。
+            quietPairs = diff >= 0 && diff <= DiffThreshold / 4 ? Math.Min(2, quietPairs + 1) : 0;
+            if (!freshCut && lastCut.HasValue && index - lastCut.Value < minSceneLen) return false;
+            if (!holdCut && !IsCut(diff, previousLap, currentLap, thresholds)) return false;
+            lastCut = index;
+            return true;
+        }
+    }
+
     /// <summary>批量检测:返回"硬切发生在源帧 i → i+1 之间"的 i 列表(升序、去重)。
     /// 采样少于 2 帧 → 空(不判切,保持既有行为)。
-    /// 【滞回】结果再过一遍 <see cref="ApplyMinSceneLen"/>(默认 <see cref="MinSceneLen"/> = 15 帧):
+    /// 【滞回】按 <see cref="Tracker"/> 保留独立切点(默认 <see cref="MinSceneLen"/> = 15 帧):
     /// 相邻误判(单帧闪光/闪频/逐帧交替)只保留先出现的那一处。
     /// 【与 PySceneDetect 的刻意差别:**首处切点永远保留**】PySceneDetect 对"开场不足 min_scene_len 的切点"同样会压掉
     /// (它把第一段场景也纳入该限制)。我们不这么做,两个理由:
@@ -149,17 +176,34 @@ public static class SceneCutJudge
     /// 即:滞回只用来**合并相邻的误判**,不用来**裁掉片头的真切点**。
     /// 【2026-09-21】<paramref name="thresholds"/> 同上(见 <see cref="IsCut"/>):null = 内置判据。</summary>
     public static IReadOnlyList<int> Detect(IReadOnlyList<double> meanAbsDiff, IReadOnlyList<double>? lapVar = null,
-        int minSceneLen = MinSceneLen, SceneCutThresholds? thresholds = null)
+        int minSceneLen = MinSceneLen, SceneCutThresholds? thresholds = null, bool protectBlur = false,
+        IReadOnlyList<int>? keptSourceIndices = null, bool duplicateHolds = false)
     {
         var cuts = new List<int>();
+        // 去重后相邻的两个保留帧也可能是独立切点，即使本对没有删帧。
+        // 照常检查此前两对是否已经平稳，避免第二轮补帧在短镜头尾部混入下一镜。
+        bool protectShortCuts = protectBlur || (duplicateHolds && keptSourceIndices != null);
+        var tracker = new Tracker(thresholds ?? SceneCutThresholds.BuiltIn, protectShortCuts, minSceneLen);
         int n = meanAbsDiff?.Count ?? 0;
+        if (keptSourceIndices != null && n > 0 && keptSourceIndices.Count != n + 1)
+            throw new ArgumentException("保留帧序号与帧差数量不一致", nameof(keptSourceIndices));
         for (int i = 0; i < n; i++)
         {
+            // 去重压缩了索引，检测仍在原时间轴上计间隔。待补回的保持帧视为
+            // 左图不变，最多推进两对即可满足安静判据。返回值仍指向保留帧对。
+            int index = i;
+            if (keptSourceIndices != null)
+            {
+                index = keptSourceIndices[i + 1] - 1;
+                for (int j = Math.Max(keptSourceIndices[i], index - 2); j < index; j++)
+                    tracker.Accept(j, 0, null, null);
+            }
             double? lp = lapVar != null && i < lapVar.Count ? lapVar[i] : null;
             double? lc = lapVar != null && i + 1 < lapVar.Count ? lapVar[i + 1] : null;
-            if (IsCut(meanAbsDiff![i], lp, lc, thresholds)) cuts.Add(i);
+            bool hold = duplicateHolds && keptSourceIndices != null && index - keptSourceIndices[i] >= 2;
+            if (tracker.Accept(index, meanAbsDiff![i], lp, lc, hold)) cuts.Add(i);
         }
-        return ApplyMinSceneLen(cuts, minSceneLen);
+        return cuts;
     }
 }
 

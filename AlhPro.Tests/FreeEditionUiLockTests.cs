@@ -211,7 +211,7 @@ public class FreeEditionUiLockTests
         Assert.Contains("AlhPro.Core.VideoQualityPolicy.NormalizeStored(quality)", guard);
         Assert.Contains("customBitrateMbps = 0;", guard);
         var enc = ExtractMethod(svc,
-            "internal static string EncoderArgs(string encoder, int quality = 0, double bitrateKbps = 0)");
+            "internal static string EncoderArgs(string encoder, int quality = 0, double bitrateKbps = 0, VideoColorPlan? colors = null)");
         Assert.Contains("quality = AlhPro.Core.VideoQualityPolicy.NormalizeStored(quality);", enc);
         Assert.Contains("bitrateKbps = 0;", enc);
         Assert.Contains("AlhPro.Core.VideoQualityPolicy.CrfForStored(quality)", enc);

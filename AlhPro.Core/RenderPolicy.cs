@@ -38,6 +38,14 @@ public static class RenderPolicy
         return 768;
     }
 
+    /// <summary>视频目录模式首轮分块。旧 Real-ESRGAN 在指定分块时可能整批黑帧，保留已验证的自动模式。</summary>
+    public static int VideoDirectoryTile(string engine, string executable, int requested)
+    {
+        if (engine == "realesrgan" && !executable.EndsWith("-2026.exe", StringComparison.OrdinalIgnoreCase))
+            return 0;
+        return requested > 0 ? Math.Max(64, requested) : 0;
+    }
+
     /// <summary>ONNX(DirectML)超分的分块大小 —— 以【本机实测】为锚点,只按显存定,不按显卡型号定。
     /// 【实测锚点】(RTX 4060 Laptop 8GB / waifu2x-cunet2x / 2x / DirectML,每百万像素耗时):
     ///   256→337、512→385、768→360、【1024→327(最优)】ms/Mpix;1280→崩塌 13.7~20 倍(显存溢出);1536/1920→OOM。

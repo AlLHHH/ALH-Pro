@@ -90,7 +90,8 @@ public sealed partial class VideoView
         bool postFx = (int)SharpenSlider.Value + (int)ClaritySlider.Value + (int)UsmSlider.Value
             + (int)DetailSlider.Value + (int)PostEdgeSlider.Value > 0;
         return PerfMemory.Fingerprint(engine, scale, 1920, 1080, interpScale, dedupOn, vdenoise, postFx,
-            UpscaleToggle.IsChecked == true, InterpToggle.IsChecked == true, SelectedTargetFps());
+            UpscaleToggle.IsChecked == true, InterpToggle.IsChecked == true, SelectedTargetFps(), SelectedBlur,
+            blurOutputScale: VideoScaleRadios.SelectedIndex == 0 ? 1 : null);
     }
 
     /// <summary>取"CPU 预估用的秒/帧(1080p 基准)":经验库同配置实测 与 保守常数 取【较大者】(只增不减)。

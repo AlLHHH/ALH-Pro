@@ -14,6 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\ImgUpscalerUI\MotionBlur\alhframe.dll" Link="alhframe.dll" CopyToOutputDirectory="PreserveNewest" Condition="'$(OS)' == 'Windows_NT'"/>
     <!-- 只引用纯逻辑库(无 WinUI),避免 WindowsAppSDK/SDK 版本耦合导致测试项目无法构建 -->
     <ProjectReference Include="..\AlhPro.Core\AlhPro.Core.csproj" />
   </ItemGroup>

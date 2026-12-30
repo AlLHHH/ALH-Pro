@@ -2,6 +2,35 @@ using System;
 
 namespace AlhPro.Core;
 
+/// <summary>RIFE 有时退出码为零且帧数正确，却在 Vulkan 提交失败后写出错位图像。
+/// 每条输出流单独记住失败标记，处理跨块日志，避免长片尾部统计挤掉早期错误。</summary>
+public sealed class RifeVulkanLog
+{
+    private static readonly string[] Failures =
+        ["vkQueueSubmit failed", "vkWaitForFences failed", "VK_ERROR_DEVICE_LOST"];
+    private string tail = "";
+    private string? failure;
+
+    public void Append(string chunk)
+    {
+        if (failure != null || chunk.Length == 0) return;
+        string text = tail + chunk;
+        foreach (string marker in Failures)
+        {
+            if (!text.Contains(marker, StringComparison.OrdinalIgnoreCase)) continue;
+            failure = marker;
+            return;
+        }
+        tail = text.Length > 32 ? text[^32..] : text;
+    }
+
+    public void ThrowIfFailed()
+    {
+        if (failure != null)
+            throw new InvalidOperationException($"RIFE 补帧时显卡执行失败（{failure}），已丢弃本次输出以避免画面错位。");
+    }
+}
+
 /// <summary>只对已知的测试图判黑，素材自带的黑场不会影响设备选择。</summary>
 public static class MemoryRifeProbe
 {

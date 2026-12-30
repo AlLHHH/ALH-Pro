@@ -142,7 +142,11 @@ public class DedupTargetFpsRhythmTests
         var xamlVisible = Regex.Replace(xaml, "<!--.*?-->", "", RegexOptions.Singleline);
         Assert.DoesNotContain("果冻", xamlVisible);
         Assert.DoesNotContain("去抖", xamlVisible);
-        Assert.DoesNotContain("运动模糊", xamlVisible);
+        // 新版运动模糊直接处理最终帧，不恢复旧版会改变时间轴的滤镜。
+        Assert.Contains("x:Name=\"BlurToggle\"", xamlVisible);
+        Assert.Contains("快速 ALH Frame", xamlVisible);
+        Assert.Contains("高质量 RIFE", xamlVisible);
+        Assert.Contains("motionBlur: snap.Blur", csCode);
         foreach (var src in new[] { svc, cs })
         foreach (var line in src.Split('\n'))
         {
@@ -314,7 +318,7 @@ public class DedupTargetFpsRhythmTests
         //    少任何一项 = 重启后要么倍率丢失、要么"指定帧率"整档丢失)
         Assert.Contains("InterpScale = CurrentScaleIndex(),", cs);
         Assert.Contains("Target = targetFpsStored is > 0,", cs);
-        Assert.Contains("TargetFps = targetFpsStored?.ToString(\"0.###\", CultureInfo.InvariantCulture) ?? \"\",", cs);
+        Assert.Contains("TargetFps = targetFpsStored?.ToString(\"R\", CultureInfo.InvariantCulture) ?? \"\",", cs);
         Assert.DoesNotContain("InterpScale = InterpScaleRadios.SelectedIndex", cs);
 
         // ② 读:序号 6 绝不能被当成倍率读回来(那会让 TargetFpsRadio 自己变成"倍率 2x")

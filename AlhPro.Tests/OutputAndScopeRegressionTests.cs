@@ -133,7 +133,7 @@ public sealed class OutputAndScopeRegressionTests : IDisposable
         Assert.Contains("CutoutAsync(srcPath, pending.TempPath,", cut);
         Assert.Contains("UpscaleRegionAsync(regionSrc, pending.TempPath,", region);
         Assert.Contains("await pending.PublishAsync(outPath, ct)", cut);
-        Assert.Contains("await pending.PublishAsync(outPath)", region);
+        Assert.Contains("await pending.PublishAsync(outPath, ct)", region);
         Assert.DoesNotContain("File.Delete(outPath)", cut);
         var pending = ReadUi("PendingImageOutput.cs");
         Assert.Contains("OutputCommitRules.PublishUnique(TempPath, requestedPath", pending);
@@ -159,7 +159,7 @@ public sealed class OutputAndScopeRegressionTests : IDisposable
         string view = ReadUi("Views", "VideoView.xaml.cs");
         Assert.DoesNotContain("Title = \"高倍率补帧提醒\"", view);
         Assert.Contains("bool resourceRisk = interpOn && (highRate ||", view);
-        Assert.Contains("bool offerCompatibility = FastModeCheck.IsChecked != true && (resourceRisk || weakDevice);", view);
+        Assert.Contains("bool offerCompatibility = !fastModeNow && (resourceRisk || weakDevice);", view);
         Assert.Contains("SecondaryButtonText = offerCompatibility ?", view);
         Assert.Contains("if (upOn && interpOn && dedupOn)", view);
         Assert.Contains("if (interpOn && (upOn || dedupOn))", view);

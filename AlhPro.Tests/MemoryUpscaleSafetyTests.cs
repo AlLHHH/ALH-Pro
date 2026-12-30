@@ -271,14 +271,14 @@ public class MemoryUpscaleSafetyTests
         Assert.Contains("if (j.Upscale) SafeRender.RefreshFreeVram();", mem);
         Assert.Contains("ResolveExpectedVulkanGpuName(j.Gpu)", mem);
         Assert.Contains("ExpectedGpuName = gpuName", mem);
-        Assert.Contains("SafeRender.GetVideoTileSize(j.Gpu)", mem);
+        Assert.Contains("SafeRender.GetVideoTileSize(j.Gpu, gpuVram)", mem);
         int verifyIdx = mem.IndexOf("VerifyMemoryUpscaler(sr, j, ct);", StringComparison.Ordinal);
         int analyzeIdx = mem.IndexOf("MemoryAnalysis a = await AnalyzeMemoryAsync(j, ct);", StringComparison.Ordinal);
         Assert.True(verifyIdx > 0 && analyzeIdx > verifyIdx, "内存超分自检必须早于整片时间轴扫描");
 
         string video = Read("VideoService.cs");
         Assert.Contains("EngineService.TryGetNcnnVerdict(engine, gpuId, model) != false", video);
-        Assert.Contains("SafeRender.GetVideoTileSize(upGpu)", video);
+        Assert.Contains("SafeRender.GetVideoTileSize(upGpu, upVram)", video);
 
         string models = Read("MemoryVideo/MemoryVideoModels.Models.cs");
         Assert.Contains("NativeScale >= 4 ? 320_000 : 1_200_000", models);
@@ -314,10 +314,10 @@ public class MemoryUpscaleSafetyTests
         Assert.Contains("AlhPro.Core.GpuName.ParseNvidiaDriverBranch(ver)", vk);
 
         string vv = Read("Views/VideoView.xaml.cs");
-        Assert.Contains("await Task.Run(() => ALHPro.VulkanCheck.EnsureEnumerated(3000));", vv);
+        Assert.Contains("await Task.Run(() => ALHPro.VulkanCheck.EnsureEnumerated(3000)).WaitAsync(cts.Token);", vv);
         Assert.DoesNotContain("TryGetNcnnVerdict(\"realesrgan\", AppSettings.GpuIndex)", vv);
 
         string uv = Read("Views/UpscaleView.xaml.cs");
-        Assert.Contains("await Task.Run(() => VulkanCheck.EnsureEnumerated(3000));", uv);
+        Assert.Contains("await Task.Run(() => VulkanCheck.EnsureEnumerated(3000)).WaitAsync(ct);", uv);
     }
 }

@@ -288,16 +288,15 @@ public class ImageTileAndGhostGpuTests
         Assert.Contains("GpuInfo.GetRecommendedEngineId()", eng);
         Assert.Contains("GpuInfo.GetActiveAdapterNames()", eng);
 
-        // UpscaleTiledAsync 创建 inDir/outDir 后应立即进入 try { ... } finally { Directory.Delete(tmpDir, true); }
+        // UpscaleTiledAsync 必须在创建 inDir/outDir 之前进入 try { ... } finally { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); }
         int tiledAt = eng.IndexOf("private static async Task<string> UpscaleTiledAsync(", StringComparison.Ordinal);
         Assert.True(tiledAt > 0);
         string tiledBody = eng.Substring(tiledAt, Math.Min(1500, eng.Length - tiledAt));
-        int mkdirAt = tiledBody.IndexOf("Directory.CreateDirectory(outDir);", StringComparison.Ordinal);
-        Assert.True(mkdirAt > 0, "找不到 Directory.CreateDirectory(outDir);");
-        int tryAt = tiledBody.IndexOf("try", mkdirAt, StringComparison.Ordinal);
-        int srcWAt = tiledBody.IndexOf("int srcW, srcH;", mkdirAt, StringComparison.Ordinal);
-        Assert.True(tryAt > mkdirAt && tryAt < srcWAt,
-            "UpscaleTiledAsync 必须在创建临时目录后立即进入 try/finally，避免失败遗留 imgup_tiles_*");
+        int mkdirInAt = tiledBody.IndexOf("Directory.CreateDirectory(inDir);", StringComparison.Ordinal);
+        int mkdirOutAt = tiledBody.IndexOf("Directory.CreateDirectory(outDir);", StringComparison.Ordinal);
+        int tryAt = tiledBody.IndexOf("try", StringComparison.Ordinal);
+        Assert.True(tryAt > 0 && mkdirInAt > tryAt && mkdirOutAt > mkdirInAt,
+            "UpscaleTiledAsync 必须在创建 inDir/outDir 之前进入 try/finally，避免建目录失败遗留 imgup_tiles_*");
 
         string upView = ReadUi("Views", "UpscaleView.xaml.cs");
         Assert.Contains("AlhPro.Core.ImageTilePlan.ShouldRetryAsStandardPng(item.Path, ex)", upView);

@@ -35,7 +35,7 @@
               同时:DirectML 目标必须是硬件显卡、目标卡不可用时降级到另一块可用硬件卡;
               新增「注册表可见但两套枚举都没有」的自动识别(问题代码进日志与诊断包);
               CPU 弹窗/黄字提示改成逐条处置、界面不点具体显卡型号。公告见 release_history.json 与 RELEASE_NOTES.md。 -->
-        <Version>1.5.2</Version>
+        <Version>1.5.3</Version>
         <!-- 【v1.5.0 体积瘦身】只保留中/英文卫星资源(.mui),不再随发布输出 84 个无用 locale 目录(约省 3.3 MiB 未压缩) -->
         <SatelliteResourceLanguages>zh-CN;en-US</SatelliteResourceLanguages>
         <!-- 汇编元数据:文件属性里显示的作者/版权(版权保护的第一步:署名清晰、可追责) -->
@@ -97,6 +97,8 @@
         <None Include="README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest"/>
         <!-- 关于页作者头像：随包输出/发布到程序目录 avatar.jpg（作者真实头像，不再依赖运行时生成默认图）。 -->
         <None Include="..\assets\avatar.jpg" Link="avatar.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+        <None Update="MotionBlur\alhframe.dll" Link="alhframe.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+        <None Include="..\licenses\ALH-Frame-*.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
         <!-- ncnn 1.0.20240820，Windows x64 C API。部署脚本只同步应用目录，保留独立模型目录。 -->
         <None Update="MemoryVideo\ncnn.dll" Link="ncnn.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
         <None Include="..\licenses\ncnn-BSD-3-Clause-Tencent-2017.txt" Link="licenses\ncnn-BSD-3-Clause-Tencent-2017.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
@@ -129,6 +131,8 @@
         <!-- 【2026-11-15】官方 Q 群二维码(群号 767832870):左下角「官方Q群」弹窗用 ms-appx 加载,
              必须随包输出,否则点开是一张裂图。尺寸 360×460,PNG 约 107 KB。 -->
         <Content Include="Assets\qrcode_qq.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <Content Include="Assets\coffee_qr.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <Content Include="Assets\ifdian_logo.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 
     <ItemGroup>

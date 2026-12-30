@@ -91,15 +91,15 @@ public static class UpscaleBackendPlan
     public static string Label(string? backend) => NormalizeBackend(backend) switch
     {
         NcnnVulkan => "ncnn-Vulkan(本机 GPU)",
-        OnnxDml => "ONNX 稳定引擎(DirectML GPU,device -2)",
+        OnnxDml => "ONNX 稳定引擎(DirectML GPU)",
         OnnxCpu => "ONNX 稳定引擎(CPU,device -1)",
         _ => "后端未确认",
     };
 
-    /// <summary>ONNX 用哪个设备号 —— **批次循环与标定必须走同一个公式**(契约要求的"两处调用同一函数"):
-    /// 用户主动选 CPU(`gpuId &lt; 0`)且没开 DirectML ⇒ `-1`(强制 CPU);探测失败改口(`onnxDml`)或正常 GPU ⇒ `-2`
-    /// (DirectML 自动选设备)。原实现在批次循环里写的是 `upGpu &lt; 0 ? (upOnnxDml ? -2 : -1) : -2`,逐字等价。</summary>
-    public static int OnnxDevice(int gpuId, bool onnxDml) => gpuId < 0 ? (onnxDml ? -2 : -1) : -2;
+    /// <summary>标定与正式批次保持同一引擎 GPU 编号，由 ONNX 层映射到 DXGI。
+    /// 探测降级时 gpuId 已变成 -1，优先沿用本任务原本选中的卡。仅无显式选择时使用自动设备。</summary>
+    public static int OnnxDevice(int gpuId, bool onnxDml, int requestedGpuId = -1)
+        => gpuId >= 0 ? gpuId : !onnxDml ? -1 : requestedGpuId >= 0 ? requestedGpuId : -2;
 
     /// <summary>**本次真正会走的后端**(落盘键/日志用)。所有入参都必须取**定稿后**的值:
     /// <paramref name="gpuId"/> 传定稿的 `upGpu`、<paramref name="onnxDml"/> 传 `upOnnxDml`、

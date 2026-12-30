@@ -10,6 +10,14 @@ namespace AlhPro.Tests;
 public class InputFpsSyncTests
 {
     [Theory]
+    [InlineData(false, true, 24, 48)]
+    [InlineData(false, true, 23.976, 47.952)]
+    [InlineData(false, false, 30, 60)]
+    [InlineData(true, true, 24, 36)]
+    public void Interpolation_rate_uses_the_selected_timeline(bool content, bool resampled, double input, double expected)
+        => Assert.Equal(expected, VideoPipeline.InterpolationRate(content, resampled, input, 18, 30, 29.0 / 30, 2), 6);
+
+    [Theory]
     [InlineData(1, false, InputFpsSyncPolicy.Source.Selection)]     // 正常选中:显示选中项
     [InlineData(1, true, InputFpsSyncPolicy.Source.Selection)]      // 有选中项时选中项优先(不看"点过的")
     [InlineData(2, true, InputFpsSyncPolicy.Source.Selection)]      // 多选:调用方取"最后点击"的那一项

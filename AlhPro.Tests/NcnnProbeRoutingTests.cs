@@ -64,10 +64,11 @@ namespace AlhPro.Tests
         {
             var engine = ReadFile("ImgUpscalerUI", "EngineService.cs");
             var gate = engine.IndexOf("if (VramTooLowForProductionProbe(", System.StringComparison.Ordinal);
-            var refresh = engine.IndexOf("SafeRender.RefreshFreeVram();", System.StringComparison.Ordinal);
+            var refresh = engine.IndexOf("SafeRender.GetVramSnapshotForGpu(gpuId, refreshFree: true)", System.StringComparison.Ordinal);
+            var compare = engine.IndexOf("return freeGb < ProductionProbeMinFreeVramGB;", System.StringComparison.Ordinal);
             Assert.True(refresh > 0, "EngineService 里没有重读空闲显存");
             Assert.True(gate > 0, "找不到显存闸");
-            Assert.True(refresh < gate, "重读要发生在显存闸之前");
+            Assert.True(refresh < compare, "重读要发生在显存闸比较之前");
         }
 
         /// <summary>三态接口本身必须把"没测成"的出口都映射成 NotConcluded,不能再返回"不可用"。</summary>

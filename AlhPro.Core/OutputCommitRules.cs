@@ -117,6 +117,8 @@ public static class OutputCommitRules
     // 保存已有预览副本。只有用户确认过的保存路径才可替换，绝不覆盖原片。
     public static void SavePreviewCopy(string preview, string destination, string? original, bool overwrite)
     {
+        if (overwrite && string.IsNullOrWhiteSpace(original))
+            throw new IOException("无法确认对应原片路径，已禁止覆盖保存；请另存为新文件名。");
         string target = Path.GetFullPath(destination);
         if (string.Equals(target, Path.GetFullPath(preview), StringComparison.OrdinalIgnoreCase) ||
             (!string.IsNullOrWhiteSpace(original) &&

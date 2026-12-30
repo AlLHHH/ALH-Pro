@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using AlhPro.Core;
 
 namespace ALHPro;
 
@@ -63,13 +64,21 @@ public static class PerfMemory
 
     /// <summary>配置指纹:引擎/倍率/分辨率档次/去重/降噪/后处理 等关键参数拼串。</summary>
     public static string Fingerprint(string engine, double scale, int w, int h,
-        int interpScale, bool dedup, int videoDenoise, bool postFx, bool upscale, bool interpolate, double? targetFps = null)
+        int interpScale, bool dedup, int videoDenoise, bool postFx, bool upscale, bool interpolate,
+        double? targetFps = null, MotionBlurSettings blur = default, double? blurOutputScale = null)
     {
         int areaTier = Math.Clamp((int)Math.Round((double)w * h / 2_073_600.0 * 10), 1, 40);   // 1080p=10
         string sr = upscale ? FormattableString.Invariant($"{engine}|s{scale:0.#}") : "off";
         string fps = !interpolate ? "off" : targetFps is > 0
             ? FormattableString.Invariant($"fps{targetFps:R}") : $"{interpScale}x";
-        return $"{sr}|a{areaTier}|i{fps}|d{dedup}|n{videoDenoise}|p{postFx}";
+        string key = $"{sr}|a{areaTier}|i{fps}|d{dedup}|n{videoDenoise}|p{postFx}";
+        // 关闭或零强度沿用旧键。保护项为 0 时跳过对应计算，微调正值则可复用同一组实测。
+        if (!blur.Active) return key;
+        // 1x 修复和真正放大可以使用同一个超分倍率，模糊处理的最终画面大小却不同。
+        if (upscale && blurOutputScale is > 0 && blurOutputScale != scale)
+            key += FormattableString.Invariant($"|out{blurOutputScale:R}");
+        return key + $"|mb{(blur.HighQuality ? "rife" : "alh")}-{blur.Sampling}-{(int)blur.Direction}"
+            + $"|sp{blur.StaticProtection > 0}|gs{blur.GhostSuppression > 0}";
     }
 
     /// <summary>查经验:同配置上次实测的"秒/帧"(无记录返回 null)。</summary>

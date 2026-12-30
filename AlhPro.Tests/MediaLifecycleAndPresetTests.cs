@@ -125,7 +125,7 @@ public class MediaLifecycleAndPresetTests
     public void Preview_snapshot_preserves_range_revision_and_audio_selection()
     {
         var v = Video;
-        Assert.Contains("if (!up && !interp && !dedupOn)", v);
+        Assert.Contains("if (!up && !interp && !dedupOn && !snap.Blur.Active)", v);
         Assert.Contains("_instantPairActive ? (_previewViewMode == 0 ? PreviewPlayer : EffectPlayer)", v);
         Assert.Contains("mediaPlayer.IsMuted = !flag || previewMuted;", v);
         Assert.Contains("BuildAlignedOrigPreviewClipAsync(item.Path, startSec, lenSec, ct)", v);

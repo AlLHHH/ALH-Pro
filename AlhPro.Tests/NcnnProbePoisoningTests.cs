@@ -39,7 +39,7 @@ public class NcnnProbePoisoningTests
         // **本次真正要跑的那支**(`probeEngine = SelectedEngineName`),否则拿 realesrgan 的键去探
         // Real-CUGAN 会写一条脏结论。断言跟着改成"引擎变量 + 计划里的模型",要钉的性质没变:
         // **喂给 ncnn 的模型名一律来自 NcnnProbePlan,绝不是界面 Tag 原样**。
-        Assert.Contains("string probeEngine = SelectedEngineName;", videoView);
+        Assert.Contains("string probeEngine = snap.Engine;", videoView);
         Assert.Contains("EnsureNcnnProbeDecisionAsync(probeEngine, gpuId, probePlan.Model, cts.Token, force: vulkanRecoveredNow)", videoView);
         Assert.Contains("AlhPro.Core.NcnnProbePlan.For(model)", upView);
 

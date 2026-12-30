@@ -122,7 +122,7 @@ public class UpscaleBackendPlanTests
         Assert.Contains("EsrganOnnxService.ResolveEsrganOnnxPath(model)", svc);
         Assert.Contains("EsrganOnnxService.FindWaifu2xModel(model)", svc);
         // 【2026-09-25 修订 · F1】ONNX 设备号也必须走同一个纯函数(标定与批次循环不许各写一份)
-        Assert.Contains("AlhPro.Core.UpscaleBackendPlan.OnnxDevice(upGpu, upOnnxDml)", svc);
+        Assert.Contains("AlhPro.Core.UpscaleBackendPlan.OnnxDevice(upGpu, upOnnxDml, gpuId)", svc);
         Assert.DoesNotContain("upGpu < 0 ? (upOnnxDml ? -2 : -1) : -2", svc);
         // 判定点必须用同一个纯函数算"本次后端",并按它查/存单帧耗时
         Assert.Contains("AlhPro.Core.UpscaleBackendPlan.DescribeBackend(", svc);
@@ -151,11 +151,18 @@ public class UpscaleBackendPlanTests
     [InlineData(-1, false, -1)]
     [InlineData(-1, true, -2)]
     [InlineData(-2, false, -1)]
-    [InlineData(0, false, -2)]
-    [InlineData(0, true, -2)]
-    [InlineData(3, true, -2)]
-    public void OnnxDevice_matches_the_original_formula(int gpuId, bool onnxDml, int expect)
+    [InlineData(0, false, 0)]
+    [InlineData(0, true, 0)]
+    [InlineData(3, true, 3)]
+    public void OnnxDevice_preserves_explicit_selection(int gpuId, bool onnxDml, int expect)
         => Assert.Equal(expect, UpscaleBackendPlan.OnnxDevice(gpuId, onnxDml));
+
+    [Fact]
+    public void Onnx_probe_fallback_retains_the_original_card_without_overriding_cpu()
+    {
+        Assert.Equal(3, UpscaleBackendPlan.OnnxDevice(-1, true, 3));
+        Assert.Equal(-1, UpscaleBackendPlan.OnnxDevice(-1, false, 3));
+    }
 
     /// <summary>`DescribeBackend` = "走不走 ONNX" ⊗ "ONNX 用哪个设备",与真值表同源:
     /// ncnn 可用 ⇒ ncnn-vulkan;-1 ⇒ onnx-cpu;-2 ⇒ onnx-dml;realcugan 无 GPU ⇒ 未确认(绝不能落盘)。</summary>

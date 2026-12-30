@@ -100,9 +100,9 @@ public static class GpuVisibility
         {
             if (string.IsNullOrWhiteSpace(r)) continue;
             string trimmed = r.Trim();
-            if (MatchesDistinctCard(engineNames, trimmed)
-                || MatchesDistinctCard(dxgiNames, trimmed)
-                || MatchesDistinctCard(presentDeviceNames, trimmed))
+            if (MatchesAnyDistinct(engineNames, trimmed)
+                || MatchesAnyDistinct(dxgiNames, trimmed)
+                || MatchesAnyDistinct(presentDeviceNames, trimmed))
             {
                 result.Add(trimmed);
                 continue;
@@ -115,11 +115,11 @@ public static class GpuVisibility
     }
 
     /// <summary>
-    /// 比对注册表条目是否与活跃列表中的某张卡为同一型号：
-    /// 使用 <see cref="GpuSelectionRules.NameMatches"/> 做严格型号后缀隔离（如 RTX 2060 不误配 RTX 2060 SUPER、
-    /// RTX 4060 不误配 RTX 4060 Ti），防止同家族换卡后把旧卡旧驱动当成现役卡保留。
+    /// 严格判断候选显卡名是否与活跃列表中的某张卡为同一型号：
+    /// 底层调用 <see cref="GpuSelectionRules.NameMatches"/> 做严格型号后缀隔离（如 RTX 2060 不误配 RTX 2060 SUPER、
+    /// RTX 4060 不误配 RTX 4060 Ti），防止同家族换卡后把旧卡旧驱动当成现役卡保留或错配驱动/显存。
     /// </summary>
-    private static bool MatchesDistinctCard(IReadOnlyList<string>? activeNames, string candidate)
+    public static bool MatchesAnyDistinct(IReadOnlyList<string>? activeNames, string? candidate)
     {
         if (activeNames == null || string.IsNullOrWhiteSpace(candidate)) return false;
         foreach (var a in activeNames)
@@ -128,6 +128,70 @@ public static class GpuVisibility
             if (GpuSelectionRules.NameMatches(a, candidate)) return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// 对注册表读取到的原始适配器记录按名称合并去重（大小写无关，保持首次出现顺序），
+    /// 同名多条记录时优先保留非空驱动版本与非空显存，保证名称/驱动/显存始终来自同一行、长度恒相等。
+    /// </summary>
+    public static List<(string Name, string DriverVersion, double? VramGb)> MergeRegistryRows(
+        IEnumerable<(string Name, string DriverVersion, double? VramGb)>? rawRows)
+    {
+        var merged = new List<(string Name, string DriverVersion, double? VramGb)>();
+        if (rawRows == null) return merged;
+        foreach (var row in rawRows)
+        {
+            if (string.IsNullOrWhiteSpace(row.Name)) continue;
+            string name = row.Name.Trim();
+            string ver = string.IsNullOrWhiteSpace(row.DriverVersion) ? "" : row.DriverVersion.Trim();
+            double? vram = row.VramGb is > 0 && double.IsFinite(row.VramGb.Value) ? row.VramGb : null;
+
+            int idx = -1;
+            for (int i = 0; i < merged.Count; i++)
+            {
+                if (string.Equals(merged[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx >= 0)
+            {
+                var prev = merged[idx];
+                string bestVer = !string.IsNullOrWhiteSpace(prev.DriverVersion) ? prev.DriverVersion : ver;
+                double? bestVram = prev.VramGb.HasValue ? prev.VramGb : vram;
+                merged[idx] = (prev.Name, bestVer, bestVram);
+            }
+            else
+            {
+                merged.Add((name, ver, vram));
+            }
+        }
+        return merged;
+    }
+
+    /// <summary>
+    /// 使用 <see cref="FilterActiveRegistryNames"/> 与 <see cref="MatchesAnyDistinct"/> 过滤结构化注册表行，
+    /// 保证驱动与显存始终绑定到活跃显卡对应行，不因并行数组位置或子串误配而污染。
+    /// </summary>
+    public static List<(string Name, string DriverVersion, double? VramGb)> FilterActiveRegistryRows(
+        IReadOnlyList<(string Name, string DriverVersion, double? VramGb)>? rawRows,
+        IReadOnlyList<string>? presentDeviceNames,
+        IReadOnlyList<string>? engineNames,
+        IReadOnlyList<string>? dxgiNames)
+    {
+        var result = new List<(string Name, string DriverVersion, double? VramGb)>();
+        if (rawRows == null || rawRows.Count == 0) return result;
+        var names = new List<string>(rawRows.Count);
+        foreach (var r in rawRows) names.Add(r.Name);
+        var activeNames = FilterActiveRegistryNames(names, presentDeviceNames, engineNames, dxgiNames);
+        if (activeNames.Count == 0) return result;
+        foreach (var r in rawRows)
+        {
+            if (MatchesAnyDistinct(activeNames, r.Name))
+                result.Add(r);
+        }
+        return result;
     }
 
     /// <summary>

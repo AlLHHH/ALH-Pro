@@ -71,4 +71,95 @@ public static class GpuMemCounters
         if (free > totalVramGB) free = totalVramGB;
         return free;
     }
+
+    /// <summary>nvidia-smi 多卡 CSV 查询的一行显存读数（单位：GB）。</summary>
+    public readonly record struct NvidiaSmiGpuMem(int Index, string Name, double TotalGb, double FreeGb);
+
+    /// <summary>
+    /// 解析 <c>nvidia-smi --query-gpu=index,name,memory.total,memory.free --format=csv,noheader,nounits</c> 的多行输出。
+    /// 显式保留实测 <c>0.0 GB</c> 空闲显存（仅要求总量 &gt; 0、空闲 &gt;= 0 且为有限数）。
+    /// </summary>
+    public static List<NvidiaSmiGpuMem> ParseNvidiaSmiCsv(string? output)
+    {
+        var result = new List<NvidiaSmiGpuMem>();
+        if (string.IsNullOrWhiteSpace(output)) return result;
+
+        foreach (var rawLine in output.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            var parts = line.Split(',');
+            if (parts.Length < 4) continue;
+
+            if (!int.TryParse(parts[0].Trim(), System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out int idx) || idx < 0)
+                continue;
+
+            if (!double.TryParse(parts[^2].Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out double totalMb)
+                || !double.IsFinite(totalMb) || totalMb <= 0)
+                continue;
+
+            if (!double.TryParse(parts[^1].Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out double freeMb)
+                || !double.IsFinite(freeMb) || freeMb < 0)
+                continue;
+
+            string name = string.Join(",", parts, 1, parts.Length - 3).Trim();
+            if (name.Length == 0) continue;
+
+            double clampedFreeMb = Math.Clamp(freeMb, 0.0, totalMb);
+            result.Add(new NvidiaSmiGpuMem(idx, name, totalMb / 1024.0, clampedFreeMb / 1024.0));
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 按目标显卡名在多卡 nvidia-smi 读数中精确归属显存总量与空闲量（使用 <see cref="GpuSelectionRules.NameMatches"/>）。
+    /// 找不到目标卡或无卡名时返回 <c>Found=false</c>（绝不拿另一张卡的显存背书）；
+    /// 命中多张同型号卡时无法仅凭 Vulkan 序号保证与 NVML 序号一一对应，保守取各卡最低总量与最低空闲显存。
+    /// 实测空闲为 <c>0.0 GB</c> 时仍返回 <c>Found=true, FreeGb=0.0</c>。
+    /// </summary>
+    public static (bool Found, double TotalGb, double FreeGb) MatchNvidiaSmiGpu(
+        IReadOnlyList<NvidiaSmiGpuMem>? rows, string? targetGpuName, int gpuId = -1)
+    {
+        _ = gpuId;
+        if (rows == null || rows.Count == 0) return (false, 0, 0);
+
+        string cleaned = GpuSelectionRules.CleanDeviceName(targetGpuName) ?? "";
+        if (cleaned.Length > 0 && !GpuName.IsD3D12Translation(cleaned))
+        {
+            List<NvidiaSmiGpuMem>? matches = null;
+            foreach (var row in rows)
+            {
+                if (!GpuSelectionRules.NameMatches(row.Name, cleaned)) continue;
+                matches ??= new List<NvidiaSmiGpuMem>();
+                matches.Add(row);
+            }
+            if (matches == null || matches.Count == 0) return (false, 0, 0);
+            if (matches.Count == 1) return (true, matches[0].TotalGb, matches[0].FreeGb);
+
+            double minTotal = matches[0].TotalGb;
+            double minFree = matches[0].FreeGb;
+            for (int i = 1; i < matches.Count; i++)
+            {
+                if (matches[i].TotalGb < minTotal) minTotal = matches[i].TotalGb;
+                if (matches[i].FreeGb < minFree) minFree = matches[i].FreeGb;
+            }
+            return (true, minTotal, minFree);
+        }
+
+        // nvidia-smi 看不到其他厂商的卡。没有目标名时一律交给上层核对整机枚举。
+        return (false, 0, 0);
+    }
+
+    /// <summary>直接解析多行 nvidia-smi CSV 并按目标卡名匹配显存读数。</summary>
+    public static (bool Found, double TotalGb, double FreeGb) MatchNvidiaSmiCsv(
+        string? output, string? targetGpuName, int gpuId = -1)
+        => MatchNvidiaSmiGpu(ParseNvidiaSmiCsv(output), targetGpuName, gpuId);
+
+    /// <summary>只有整机枚举确认单卡且没有相反证据时才允许全局回退。SMI 只枚举 NVIDIA。</summary>
+    public static bool CanUseSingleGpuFallback(int vkCount, int? dxgiCount, int? smiCount)
+        => (vkCount == 1 || dxgiCount == 1) && vkCount <= 1 && !(dxgiCount > 1) && !(smiCount > 1);
 }

@@ -106,15 +106,23 @@ internal sealed class MemoryVideoPipe : IAsyncDisposable
             _timer.Change(StallMs, Timeout.Infinite);
             await _process.StandardInput.BaseStream.WriteAsync(data.AsMemory(), _ct).ConfigureAwait(false);
         }
-        catch (IOException)
+        catch (IOException error)
         {
             // FFmpeg 可能先关闭 stdin 再输出诊断。确认写盘错误后，禁止重走更占空间的拆帧流程。
             _ct.ThrowIfCancellationRequested();
-            try { await _stderr.WaitAsync(TimeSpan.FromSeconds(2), _ct).ConfigureAwait(false); }
+            try
+            {
+                await Task.WhenAll(_stderr, _process.WaitForExitAsync(_ct))
+                    .WaitAsync(TimeSpan.FromSeconds(2), _ct).ConfigureAwait(false);
+            }
             catch (Exception) when (!_ct.IsCancellationRequested) { }
             _ct.ThrowIfCancellationRequested();
             if (_outputError != null) throw new MemoryVideoOutputException(_outputError);
-            throw;
+            if (_timeout) throw new TimeoutException("视频编码管道长时间没有写入进展", error);
+            // If the encoder closed stdin its stderr and exit code are the only
+            // actionable diagnostics retained when the pipeline falls back.
+            string status = _process.HasExited ? $"退出码 {_process.ExitCode}" : "尚未退出";
+            throw new IOException($"编码管道中断（{status}，已编码 {EncodedFrames} 帧）{_lastError} {error.Message}", error);
         }
         finally { _timer.Change(Timeout.Infinite, Timeout.Infinite); }
     }

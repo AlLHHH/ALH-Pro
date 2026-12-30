@@ -372,11 +372,17 @@ public class VideoUpscaleSelectionCheckTests
         int length = Math.Min(video.Length - start, 4200);
         string around = video.Substring(start, length);
 
+        int snapAt = video.IndexOf("private VideoRunSnapshot CaptureRunSnapshot(", StringComparison.Ordinal);
+        Assert.True(snapAt > 0);
+        string snapBlock = video.Substring(snapAt, Math.Min(2600, video.Length - snapAt));
+        Assert.Contains("VideoRealcuganModelCombo", snapBlock);
+        Assert.Contains("VideoEsrganModelCombo", snapBlock);
+        Assert.Contains("scaleIdx switch { 1 => 2, 2 => 3, 3 => 4, _ => 1 }", snapBlock);
+
         Assert.Contains("if (up)", around);
-        Assert.Contains("SelectedEngineName", around);
-        Assert.Contains("VideoRealcuganModelCombo", around);
-        Assert.Contains("VideoEsrganModelCombo", around);
-        Assert.Contains("VideoScaleRadios.SelectedIndex switch { 1 => 2, 2 => 3, 3 => 4, _ => 1 }", around);
+        Assert.Contains("string selEngine = snap.Engine;", around);
+        Assert.Contains("string selModel = snap.Model;", around);
+        Assert.Contains("double targetScale = snap.Scale;", around);
         Assert.Contains("FormatVideoSelectionMessage(selEngine, selCheck)", around);
         Assert.Contains("ShowPauseHintAsync(selIssue)", around);
         Assert.Contains("if (interp && VideoService.RifePath is null)", around);

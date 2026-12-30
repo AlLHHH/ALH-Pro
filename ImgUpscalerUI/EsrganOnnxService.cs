@@ -945,22 +945,24 @@ public static class EsrganOnnxService
     /// 那批会话就是按它建的)。null = 未告知,由 RunTile 自行按 gpuId 解析。见 RunTile 的 C-2 说明。</summary>
     public static async Task UpscaleAsync(string input, string output, double scale,
         int gpuId = -1, IProgress<(int pct, string msg)>? progress = null, CancellationToken ct = default,
-        string? modelPath = null, InferenceSession? sessionOverride = null, int? dmlDeviceHint = null)
+        string? modelPath = null, InferenceSession? sessionOverride = null, int? dmlDeviceHint = null, int? tileHint = null)
     {
+        ct.ThrowIfCancellationRequested();
         modelPath ??= FindModel()
             ?? throw new FileNotFoundException("缺少超分模型:RealESRGAN_x4plus.onnx。");
         // -2 = 自动选设备(按输入尺寸)
         try
         {
-            if (gpuId == -2)
+            if (gpuId == -2 && sessionOverride == null)
             {
                 using var probe = new System.Drawing.Bitmap(input);
                 gpuId = PickDevice(probe.Width, probe.Height);
             }
         }
         catch { }
+        ct.ThrowIfCancellationRequested();
         progress?.Report((5, "加载 ONNX 模型..."));
-        await Task.Run(() => RunCore(input, output, scale, modelPath, gpuId, progress, ct, sessionOverride, dmlDeviceHint), ct);
+        await Task.Run(() => RunCore(input, output, scale, modelPath, gpuId, progress, ct, sessionOverride, dmlDeviceHint, tileHint), ct);
         progress?.Report((100, "完成"));
     }
 
@@ -987,18 +989,6 @@ public static class EsrganOnnxService
         bool auto = gpuId == -2;
         // 决定会话数:GPU 走 2 路并行(DirectML 多会话);CPU 保持 1(CPU 多会话每帧建会增加开销)
         bool wantGpu = auto ? true : gpuId >= 0;
-        // 【F3】并行路数按【可用显存】动态定(旧口径只看"有效显存≥12 才 3 路,否则 2 路"):
-        // 真机诊断(RTX 5060 Laptop 8GB,显存墙 6.0GB)上 8GB 卡照样开 2 路 → 每路各持一份 DirectML 工作集
-        // → 反复 E_OUTOFMEMORY(0x8007000E) → 逐帧回退源帧缩放(用户看到的是"成功",实际超分等于没放大)。
-        // 新口径:预算 = min(有效显存, 实测空闲显存),≥12GB→3 路、≥8GB→2 路、否则 1 路。
-        // 取舍(用速度换不失败):路数减少会让吞吐下降(实测 2 路 ≈1.25x),但一次爆显存丢掉的是整帧的超分结果。
-        double? freeVramMeasured = SafeRender.FreeVramMeasured ? SafeRender.FreeVramGB : null;
-        int concurrency = AlhPro.Core.RenderPolicy.OnnxSessionConcurrency(wantGpu, SafeRender.EffectiveVramGB, freeVramMeasured);
-        // 【诊断】把 ONNX 路线的实际配置写进日志:排查"GPU 占用低/慢"时要看它(路数少 = GPU 吃不饱);
-        // 同时把"为什么是这么多路"的依据(有效/空闲显存 → 预算 → 档位)一并写出,免得只看到一个数字无从判断。
-        AppLogger.Info($"ONNX 超分路线:{(wantGpu ? "DirectML GPU" : "CPU")},并行 {concurrency} 路会话"
-            + $"(依据:{AlhPro.Core.RenderPolicy.OnnxConcurrencyRule(wantGpu, SafeRender.EffectiveVramGB, freeVramMeasured)};"
-            + "分块大小见下一条「大图分块」日志)");
         // 【熔断快速失败】DirectML 已被系统摘除/挂死(887A0005/887A0006):本进程内不可能恢复,再建会话、再逐帧试
         // 都必然失败。立刻抛出让调用方按【批次】回退源帧(几十秒),而不是每批重来一遍(几小时)。
         // wantGpu=false 表示调用方明确要 CPU(本机无 GPU 可用)——那是唯一允许用 CPU 的场景,不在此列。
@@ -1022,6 +1012,12 @@ public static class EsrganOnnxService
             throw new InvalidOperationException(
                 $"ONNX 超分:无法把 GPU 编号 {gpuId} 映射到可用的 DirectML 设备(不降级到慢速 CPU)——"
                 + "请在设置里重新选择显卡(或改选 CPU)后重试;独显被系统/GPU 模式关掉(Eco 模式、仅核显模式、被禁用)时也会出现这条。");
+        // 在 DirectML 设备确定后一次性计算整批会话与分块，防止把 Vulkan 编号用作 DXGI 编号。
+        var dmlVram = SafeRender.GetVramSnapshotForDml(dmDevice);
+        int concurrency = AlhPro.Core.RenderPolicy.OnnxSessionConcurrency(wantGpu, dmlVram.EffectiveGb, dmlVram.FreeGb);
+        int batchTile = SafeRender.GetOnnxTileSize(dmlVram);
+        AppLogger.Info($"ONNX 超分路线:{(wantGpu ? $"DirectML #{dmDevice}" : "CPU")},并行 {concurrency} 路会话"
+            + $"(依据:{AlhPro.Core.RenderPolicy.OnnxConcurrencyRule(wantGpu, dmlVram.EffectiveGb, dmlVram.FreeGb)};分块 {batchTile})");
         // 预创建独立会话池(每个并行 worker 一个;绕开共享缓存锁,支持并发 Run)
         // 计时起点:用于"会话已就绪(启动 X.Xs)"这一行进度(每批都会重建会话 = 每批一笔固定开销)。
         var poolStartAt = DateTime.UtcNow;
@@ -1191,7 +1187,7 @@ public static class EsrganOnnxService
                         {
                             var sess = sessions[wi];
                             int sessDml = sessionDml[wi];   // 该会话【真实】所在的 DML 号(-1 = 其实是 CPU 会话)
-                            UpscaleAsync(files[i], outPath, scale, auto ? -2 : gpuId, null, ct, modelPath, sess, sessDml)
+                            UpscaleAsync(files[i], outPath, scale, auto ? -2 : gpuId, null, ct, modelPath, sess, sessDml, batchTile)
                                 .GetAwaiter().GetResult();
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -1296,21 +1292,14 @@ public static class EsrganOnnxService
 
     private static void RunCore(string input, string output, double scale, string modelPath, int gpuId,
         IProgress<(int pct, string msg)>? progress, CancellationToken ct, InferenceSession? sessionOverride = null,
-        int? dmlDeviceHint = null)
+        int? dmlDeviceHint = null, int? tileHint = null)
     {
+        ct.ThrowIfCancellationRequested();
         using var src = new System.Drawing.Bitmap(input);
         int sw = src.Width, sh = src.Height;
         int ow = (int)Math.Round(sw * scale), oh = (int)Math.Round(sh * scale);
         bool hasAlpha = src.PixelFormat.HasFlag(System.Drawing.Imaging.PixelFormat.Alpha)
             || src.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppArgb;
-
-        if (hasAlpha)
-        {
-            // ===== 透明底保护:ONNX 只处理 RGB(alpha 会丢/脏),这里分离处理 =====
-            // ① 提取 alpha 通道(缩放后恢复用) ② RGB 填白(防透明区超分成脏色) ③ 超分 ④ 恢复 alpha
-            RunCoreAlphaSafe(src, output, scale, modelPath, gpuId, progress, ct, TileFor(sw, sh, gpuId), 64, sessionOverride, dmlDeviceHint);
-            return;
-        }
 
         // ===== 分块保护(实测:GPU 整帧喂 1080p → DirectML OOM 进程退出;CPU 慢到 210s/帧)=====
         // 【分块改为按显存自适应】此前这里写死 const int Tile = 512,而自适应函数 TileFor() 只被透明底路径用到 ——
@@ -1318,46 +1307,59 @@ public static class EsrganOnnxService
         // (见 AlhPro.Core.RenderPolicy.OnnxTileSize 的实测锚点与"为什么上限就钉 1024")。
         const int Overlap = 64;   // 32→64:分块共享上下文更多,接缝过渡带更宽、高纹理更难看出"分块"(代价:边缘计算略增)
         // ===== 【F3】分块真降档阶梯(auto → 512 → 256 → 128)=====
-        // 【要修的事】v1.3.5 公告的"显存不足自动降分块 auto→512→256→128 真降档"实际只做在【ncnn 引擎路径】
-        // (EngineService.RunEngAsync —— 日志里那句"显存不足,分块 512→256 在 GPU 上重试"就是它)。
-        // ONNX(DirectML)路径从来没有这条:TileFor() 按显存只算一次,失败就直接抛,逐帧 worker 只好把该帧
-        // "回退源帧缩放"(尺寸对、但等于没放大)。真机诊断(RTX 5060 Laptop 8GB)里 ONNX 侧几十次
-        // E_OUTOFMEMORY(0x8007000E)后整段等于没超分,根因就在这里。现在补上:显存不足 → 真降块重试,
-        // 只有整条阶梯都失败才把异常抛给调用方(调用方再按帧回退)。
-        // 【取舍(用速度换不失败)】块越小,每次 Run 的固定开销(DirectML 往返 + 张量拷贝)重复得越多
-        // (实测 1080p:整帧 480ms vs 512 分块 1078ms)→ 所以阶梯【只在失败后】走,正常帧一字不变;
-        // 最低到 AlhPro.Core.RenderPolicy.MinOnnxTile(128)就停(再小纯亏,显存收益已趋平)。
+        // 透明图片(hasAlpha)与普通 RGB 共用同一条降档阶梯，不再提前返回绕过显存不足缩块重试。
+        // 将透明图 alphaBmp 提取与直通 RGB 扩色提升到降档循环外只计算一次，避免 OOM 重试重复扩色与额外内存峰值。
         // 设备摘除(887A0005/6)不降档:那是不可恢复故障,必须原样上抛走熔断。
-        int autoTile = TileFor(sw, sh, gpuId);
-        var tileLadder = AlhPro.Core.RenderPolicy.OnnxTileLadder(autoTile);
-        for (int li = 0; li < tileLadder.Length; li++)
+        System.Drawing.Bitmap? alphaBmp = null;
+        System.Drawing.Bitmap? rgbSrc = null;
+        try
         {
-            int tile = tileLadder[li];
-            try
+            if (hasAlpha)
+                (alphaBmp, rgbSrc) = PrepareAlphaSafeBitmaps(src, ct);
+
+            int autoTile = tileHint ?? TileFor(sw, sh, gpuId);
+            var tileLadder = AlhPro.Core.RenderPolicy.OnnxTileLadder(autoTile);
+            for (int li = 0; li < tileLadder.Length; li++)
             {
-                if (sw > tile || sh > tile)
+                ct.ThrowIfCancellationRequested();
+                int tile = tileLadder[li];
+                try
                 {
-                    RunCoreTiled(src, output, scale, modelPath, gpuId, progress, ct, tile, Overlap, sessionOverride, dmlDeviceHint);
-                }
-                else
-                {
-                    // 单块(整图 ≤ Tile):直接推理
-                    using var tileBmp = RunTile(src, modelPath, gpuId, ct, sessionOverride, dmlDeviceHint);
-                    int tW = tileBmp.Width, tH = tileBmp.Height;
-                    if (Math.Abs(tW - ow) > 1 || Math.Abs(tH - oh) > 1)
-                        SaveScaled(tileBmp, output, ow, oh, ct);
+                    if (hasAlpha)
+                    {
+                        // ===== 透明底保护:ONNX 只处理 RGB(alpha 会丢/脏),复用已扩色直通 RGB 分离处理 =====
+                        RunCoreAlphaSafe(alphaBmp!, rgbSrc!, output, scale, modelPath, gpuId, progress, ct, tile, Overlap, sessionOverride, dmlDeviceHint);
+                    }
+                    else if (sw > tile || sh > tile)
+                    {
+                        RunCoreTiled(src, output, scale, modelPath, gpuId, progress, ct, tile, Overlap, sessionOverride, dmlDeviceHint);
+                    }
                     else
-                        SaveFrameAtomic(tileBmp, output, ct);
+                    {
+                        // 单块(整图 ≤ Tile):直接推理
+                        using var tileBmp = RunTile(src, modelPath, gpuId, ct, sessionOverride, dmlDeviceHint);
+                        ct.ThrowIfCancellationRequested();
+                        int tW = tileBmp.Width, tH = tileBmp.Height;
+                        if (Math.Abs(tW - ow) > 1 || Math.Abs(tH - oh) > 1)
+                            SaveScaled(tileBmp, output, ow, oh, ct);
+                        else
+                            SaveFrameAtomic(tileBmp, output, ct);
+                    }
+                    progress?.Report((100, "完成"));
+                    return;
                 }
-                progress?.Report((100, "完成"));
-                return;
+                catch (Exception ex) when (li + 1 < tileLadder.Length
+                    && AlhPro.Core.GpuFault.IsVramShortage(ex))   // 只对"显存不足"降档;设备摘除原样上抛
+                {
+                    AppLogger.Warn($"⚠ ONNX 超分:显存不足,分块 {tile}→{tileLadder[li + 1]} 真降档重试"
+                        + $"(图像 {sw}×{sh},自动档 {autoTile}{(hasAlpha ? ",含透明通道" : "")};原因:{ex.Message.Split('\n')[0]}。不是停住,是自动降分块保出图)");
+                }
             }
-            catch (Exception ex) when (li + 1 < tileLadder.Length
-                && AlhPro.Core.GpuFault.IsVramShortage(ex))   // 只对"显存不足"降档;设备摘除原样上抛
-            {
-                AppLogger.Warn($"⚠ ONNX 超分:显存不足,分块 {tile}→{tileLadder[li + 1]} 真降档重试"
-                    + $"(图像 {sw}×{sh},自动档 {autoTile};原因:{ex.Message.Split('\n')[0]}。不是停住,是自动降分块保出图)");
-            }
+        }
+        finally
+        {
+            rgbSrc?.Dispose();
+            alphaBmp?.Dispose();
         }
     }
 
@@ -1370,42 +1372,96 @@ public static class EsrganOnnxService
         return Math.Max(512, SafeRender.GetOnnxTileSize(gpuId >= 0 ? gpuId : -1));
     }
 
-    /// <summary>透明底保护:提取 alpha → RGB 填白 → 超分 → 恢复 alpha(输出 32bpp Argb)。</summary>
-    private static void RunCoreAlphaSafe(System.Drawing.Bitmap src, string output, double scale, string modelPath,
+    /// <summary>预处理透明图：一次性克隆直通 32bpp Argb 并生成边缘扩色后的 24bpp RGB 位图。
+    /// 中间字节数组（bgraBytes / bledBgr）在本方法内释放，进入推理或降档循环前即可回收，避免重复扩色与额外峰值。</summary>
+    private static (System.Drawing.Bitmap alphaBmp, System.Drawing.Bitmap rgbSrc) PrepareAlphaSafeBitmaps(
+        System.Drawing.Bitmap src, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        int sw = src.Width, sh = src.Height;
+        System.Drawing.Bitmap? alphaBmp = null;
+        System.Drawing.Bitmap? rgbSrc = null;
+        try
+        {
+            // 克隆为直通 32bpp Argb（不经过 Graphics.DrawImage，避免半透明混色）
+            alphaBmp = src.Clone(new System.Drawing.Rectangle(0, 0, sw, sh), System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            // 提取 BGRA 字节并做直通 RGB 边缘颜色扩展（A>0 原样保留，A==0 向外扩散邻域均值，彻底去掉白底污染）
+            int tightBgraStride = checked(sw * 4);
+            byte[]? bgraBytes = new byte[checked(tightBgraStride * sh)];
+            var srcRect = new System.Drawing.Rectangle(0, 0, sw, sh);
+            var aSrcData = alphaBmp.LockBits(srcRect, System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < sh; y++)
+                {
+                    if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
+                    IntPtr rowPtr = IntPtr.Add(aSrcData.Scan0, y * aSrcData.Stride);
+                    System.Runtime.InteropServices.Marshal.Copy(rowPtr, bgraBytes, y * tightBgraStride, tightBgraStride);
+                }
+            }
+            finally
+            {
+                alphaBmp.UnlockBits(aSrcData);
+            }
+            byte[]? bledBgr = AlhPro.Core.AlphaColorBleed.BleedTransparentEdgesToBgr24(bgraBytes, sw, sh, tightBgraStride, ct: ct);
+            bgraBytes = null; // 扩色完成后立即释放源 BGRA 缓冲，避免与 rgbSrc 同时占位
+            ct.ThrowIfCancellationRequested();
+            rgbSrc = new System.Drawing.Bitmap(sw, sh, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            int tightBgrStride = checked(sw * 3);
+            var rgbSrcData = rgbSrc.LockBits(srcRect, System.Drawing.Imaging.ImageLockMode.WriteOnly,
+                System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            try
+            {
+                for (int y = 0; y < sh; y++)
+                {
+                    if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
+                    IntPtr rowPtr = IntPtr.Add(rgbSrcData.Scan0, y * rgbSrcData.Stride);
+                    System.Runtime.InteropServices.Marshal.Copy(bledBgr, y * tightBgrStride, rowPtr, tightBgrStride);
+                }
+            }
+            finally
+            {
+                rgbSrc.UnlockBits(rgbSrcData);
+            }
+            bledBgr = null; // 已写入 rgbSrc，释放中间扩色数组
+            return (alphaBmp, rgbSrc);
+        }
+        catch
+        {
+            rgbSrc?.Dispose();
+            alphaBmp?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>透明底保护:复用预先提取的直通 alphaBmp 与扩色后的 rgbSrc 超分，再拼回缩放后的原始直通 alpha(输出 32bpp Argb)。</summary>
+    private static void RunCoreAlphaSafe(System.Drawing.Bitmap alphaBmp, System.Drawing.Bitmap rgbSrc, string output, double scale, string modelPath,
         int gpuId, IProgress<(int pct, string msg)>? progress, CancellationToken ct, int tile, int overlap,
         InferenceSession? sessionOverride = null, int? dmlDeviceHint = null)
     {
-        int sw = src.Width, sh = src.Height;
+        ct.ThrowIfCancellationRequested();
+        int sw = rgbSrc.Width, sh = rgbSrc.Height;
         int ow = (int)Math.Round(sw * scale), oh = (int)Math.Round(sh * scale);
-        // 提取 alpha(经图像缩放,带插值,透明边缘柔和)
-        using var alphaBmp = new System.Drawing.Bitmap(sw, sh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using (var g = System.Drawing.Graphics.FromImage(alphaBmp))
-        {
-            g.Clear(System.Drawing.Color.Transparent);
-            g.DrawImage(src, 0, 0);
-        }
-        // RGB 填白(透明区 → 白,防 ONNX 把透明区超分成黑边/脏色)
-        using var rgbSrc = new System.Drawing.Bitmap(sw, sh, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
-        using (var g = System.Drawing.Graphics.FromImage(rgbSrc))
-        {
-            g.Clear(System.Drawing.Color.White);
-            g.DrawImage(src, 0, 0);
-        }
         // 超分 RGB(临时文件)
         var tmpRgb = Path.Combine(EngineService.TempRoot, $"alh_alpha_{Guid.NewGuid():N}.png");
         try
         {
+            ct.ThrowIfCancellationRequested();
             if (sw > tile || sh > tile)
                 RunCoreTiled(rgbSrc, tmpRgb, scale, modelPath, gpuId, null, ct, tile, overlap, sessionOverride, dmlDeviceHint);
             else
             {
                 using var tileBmp = RunTile(rgbSrc, modelPath, gpuId, ct, sessionOverride, dmlDeviceHint);
-                if (Math.Abs(tileBmp.Width - ow) > 1 || Math.Abs(tileBmp.Height - oh) > 1)
+                ct.ThrowIfCancellationRequested();
+                // 严格对齐 (ow, oh)：即使仅差 1px 也必须缩放，避免下方 rgbFull.LockBits(0,0,ow,oh) 越界抛错
+                if (tileBmp.Width != ow || tileBmp.Height != oh)
                     SaveScaled(tileBmp, tmpRgb, ow, oh, ct);
                 else
                     SaveFrameAtomic(tileBmp, tmpRgb, ct);
             }
-            // 输出 32bpp:超分 RGB + 缩放后的 alpha(高效:LockBits 指针写 BGRA,不用逐像素 SetPixel)
+            ct.ThrowIfCancellationRequested();
+            // 输出 32bpp:超分 RGB + 缩放后的原始直通 alpha(高效:LockBits 指针写 BGRA,不用逐像素 SetPixel)
             using var outBmp = new System.Drawing.Bitmap(ow, oh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             using var rgbFull = new System.Drawing.Bitmap(tmpRgb);
             using var scaledAlpha = new System.Drawing.Bitmap(alphaBmp, ow, oh);   // 缩放 alpha(带插值)
@@ -1425,6 +1481,7 @@ public static class EsrganOnnxService
                     byte* alpha = (byte*)aData.Scan0;
                     for (int y = 0; y < oh; y++)
                     {
+                        if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
                         byte* dRow = dst + y * dstData.Stride;
                         byte* rRow = rgb + y * rgbData.Stride;
                         byte* aRow = alpha + y * aData.Stride;
@@ -1448,9 +1505,8 @@ public static class EsrganOnnxService
         }
         finally
         {
-            try { File.Delete(tmpRgb); } catch { }
+            try { if (File.Exists(tmpRgb)) File.Delete(tmpRgb); } catch { }
         }
-        progress?.Report((100, "完成"));
     }
 
     /// <summary>分块超分:大图切 Tile 网格(步长=Tile-Overlap),逐块推理后按"邻块左/上边缘 smoothstep 羽化"贴回。
@@ -1464,6 +1520,7 @@ public static class EsrganOnnxService
         int gpuId, IProgress<(int pct, string msg)>? progress, CancellationToken ct, int tile, int overlap,
         InferenceSession? sessionOverride = null, int? dmlDeviceHint = null)
     {
+        ct.ThrowIfCancellationRequested();
         int sw = src.Width, sh = src.Height;
         int ow = (int)Math.Round(sw * scale), oh = (int)Math.Round(sh * scale);
         using var outBmp = new System.Drawing.Bitmap(ow, oh, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
@@ -1503,6 +1560,7 @@ public static class EsrganOnnxService
                                 g.DrawImage(src, new System.Drawing.Rectangle(0, 0, tw, th),
                                     new System.Drawing.Rectangle(x0, y0, tw, th), System.Drawing.GraphicsUnit.Pixel);
                             using var tileOut = RunTile(cropped, modelPath, gpuId, ct, sessionOverride, dmlDeviceHint);
+                            ct.ThrowIfCancellationRequested();
                             // ①缩放到目标倍率:模型固有倍率 != 用户 scale 时先 resize(显式 24bpp,保证 LockBits 格式)
                             var tileFinal = tileOut;
                             if (Math.Abs(modelScale - scale) > 0.001)
@@ -1528,6 +1586,7 @@ public static class EsrganOnnxService
                                 int tStride = tData.Stride;
                                 for (int py = 0; py < thd; py++)
                                 {
+                                    if ((py & 63) == 0) ct.ThrowIfCancellationRequested();
                                     int cy = dy + py;
                                     if (cy >= oh) break;
                                     byte* tRow = tP0 + py * tStride;
@@ -1571,8 +1630,8 @@ public static class EsrganOnnxService
         }
         finally { outBmp.UnlockBits(cData); }
 
-        // 兜底:舍入致输出尺寸与 ow/oh 略有出入时精确缩放回去
-        if (Math.Abs(ow - outBmp.Width) > 1 || Math.Abs(oh - outBmp.Height) > 1)
+        // 兜底:确保输出尺寸严格等于 (ow, oh)，避免下游 LockBits 矩形越界
+        if (ow != outBmp.Width || oh != outBmp.Height)
             SaveScaled(outBmp, output, ow, oh, ct);
         else
             SaveFrameAtomic(outBmp, output, ct);
@@ -1619,6 +1678,7 @@ public static class EsrganOnnxService
     private static System.Drawing.Bitmap RunTile(System.Drawing.Bitmap src, string modelPath, int gpuId, CancellationToken ct,
         InferenceSession? sessionOverride = null, int? dmlDeviceHint = null)
     {
+        ct.ThrowIfCancellationRequested();
         int inW = src.Width, inH = src.Height;
         // 【C-3】-2 = "自动选设备",那是【调用方的请求】,不等于"要 CPU":UpscaleAsync 的自动探测一旦抛异常被吞,
         // gpuId 就会以 -2 落到这里,而下面所有 `gpuId >= 0` 判定在 -2 上全为假 → 静默建出 CPU 会话,
@@ -1792,6 +1852,7 @@ public static class EsrganOnnxService
                 // 【第 4 项②】CPU 会话的推理必须在"本进程内 CPU 计算"作用域里跑:它决定 SafeRender 的
                 // CPU 硬上限是否压到 CpuComputeCapPct(65%)。GPU 会话(dmlSession=true)不进作用域,
                 // GPU 路径的上限仍是原来的 85%(不拖慢正常情况)。
+                ct.ThrowIfCancellationRequested();
                 using var cpuScope = dmlSession ? null : SafeRender.EnterOwnCpuCompute();
                 if (sessionOverride != null)
                 {
@@ -1892,6 +1953,7 @@ public static class EsrganOnnxService
                         int stride = data.Stride;
                         for (int y = 0; y < oH; y++)
                         {
+                            if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
                             for (int x = 0; x < oW; x++)
                             {
                                 float r = outTensor[0, 0, y, x];

@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Xunit;
 
 namespace AlhPro.Tests;
@@ -32,6 +33,53 @@ public class FileIoRetryTests
 
     private const int SharingViolation = unchecked((int)0x80070020);   // ERROR_SHARING_VIOLATION
     private const int LockViolation = unchecked((int)0x80070021);      // ERROR_LOCK_VIOLATION
+
+    [Fact]
+    public void Run_canceled_before_start_never_touches_the_file()
+    {
+        var ct = new CancellationToken(canceled: true);
+        int attempts = 0;
+        var ex = Assert.Throws<OperationCanceledException>(() =>
+            IO_RETRY.Run("替换帧", "frame_1.jpg", () => attempts++, null, ct));
+        Assert.Equal(ct, ex.CancellationToken);
+        Assert.Equal(0, attempts);
+    }
+
+    [Fact]
+    public void Run_cancellation_interrupts_backoff_without_another_attempt()
+    {
+        using var stop = new CancellationTokenSource();
+        int attempts = 0;
+        var elapsed = new System.Diagnostics.Stopwatch();
+        var ex = Assert.Throws<OperationCanceledException>(() =>
+            IO_RETRY.Run("读取帧", "frame_2.jpg", () =>
+            {
+                // 进入较长的一次退避，给计时留出足够余量。
+                if (++attempts == 6)
+                {
+                    elapsed.Start();
+                    stop.CancelAfter(30);
+                }
+                throw new IOException("locked", LockViolation);
+            }, null, stop.Token));
+        Assert.Equal(stop.Token, ex.CancellationToken);
+        Assert.Equal(6, attempts);
+        Assert.True(elapsed.ElapsedMilliseconds < IO_RETRY.DelayMsFor(6),
+            $"取消仍等待了 {elapsed.ElapsedMilliseconds} ms");
+    }
+
+    [Fact]
+    public void Run_preserves_disk_full_even_when_cancellation_races_the_write()
+    {
+        using var stop = new CancellationTokenSource();
+        var failure = new IOException("Disk full", unchecked((int)0x80070070));
+        var error = Assert.Throws<IOException>(() => IO_RETRY.Run("写帧", "frame_3.jpg", () =>
+        {
+            stop.Cancel();
+            throw failure;
+        }, null, stop.Token));
+        Assert.Same(failure, error);
+    }
 
     [Fact]
     public void IoException_sharing_violation_is_transient()

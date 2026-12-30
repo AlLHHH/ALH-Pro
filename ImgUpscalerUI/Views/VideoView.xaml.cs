@@ -114,11 +114,15 @@ public sealed class VideoItem : System.ComponentModel.INotifyPropertyChanged
     /// <summary>把暂存输入正式应用到 CustomFps。</summary>
     public void CommitFps()
     {
-        if (double.TryParse(_draftFps, System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var f) && f > 0)
-            CustomFps = f;
-        else if (string.IsNullOrWhiteSpace(_draftFps))
+        // 未编辑该行（_draftFps 为 null）时保留现有 CustomFps，避免清空批量统一设置。
+        if (_draftFps is null) return;
+        if (string.IsNullOrWhiteSpace(_draftFps))
             CustomFps = null;
+        else if (double.TryParse(_draftFps, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var f) && double.IsFinite(f) && f > 0)
+            CustomFps = f;
+        _draftFps = null;
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(FpsEditText)));
     }
 
     /// <summary>清空暂存输入(恢复显示原帧率)。</summary>
@@ -396,6 +400,7 @@ public sealed partial class VideoView : UserControl
     private bool _viewSyncing;
     private bool _effHasResult;
     private string? _effForPath;
+    private double _effResultFps;
     private string _muteStateKey = "";
     private bool _loopSeg = true;
     private long _cmpLastWrapAt;
@@ -416,8 +421,24 @@ public sealed partial class VideoView : UserControl
     private DispatcherTimer? _autoPreviewTimer;
     private readonly AlhPro.Core.SeekCoalescer _seeks = new AlhPro.Core.SeekCoalescer(110L, 900L);
 
+    // 收起或关闭运动模糊时仍保存调好的值，只有处理快照和估时需要考虑开关。
+    private MotionBlurSettings CurrentBlurOptions => new(BlurAlgorithmCombo.SelectedIndex,
+        (int)BlurRateSlider.Value, (int)BlurBlendSlider.Value, BlurDirectionCombo.SelectedIndex);
+
+    private MotionBlurSettings SelectedBlur => BlurToggle?.IsChecked == true ? CurrentBlurOptions : default;
+    private const string CpuBlurMessage = VideoService.CpuBlurMessage;
+
+    private void ApplyBlurOptions(MotionBlurSettings blur)
+    {
+        BlurAlgorithmCombo.SelectedIndex = blur.HighQuality ? 1 : 0;
+        BlurRateSlider.Value = blur.Rate;
+        BlurBlendSlider.Value = blur.Blend;
+        BlurDirectionCombo.SelectedIndex = (int)blur.Direction;
+    }
+
+    private bool HasVideoWork => UpscaleToggle.IsChecked == true || InterpToggle.IsChecked == true
+        || DedupCheck.IsChecked == true || SelectedBlur.Active;
     /// <summary>预览入口统一门槛：非忙碌、素材不短于 2.5 秒、有效片段不短于 1.99 秒。</summary>
-    private bool HasVideoWork => UpscaleToggle.IsChecked == true || InterpToggle.IsChecked == true || DedupCheck.IsChecked == true;
     private bool CanRunPreview => !_effBusy && !_savingPreview && !_loadingPreview && HasVideoWork && !_effTooShort && _effRealLen >= 1.99;
 
     /// <summary>预览覆盖层是否真的可见且宿主页面已加载（避免隐藏/离页后后台自动预览、起播或出声）。</summary>
@@ -759,8 +780,8 @@ public sealed partial class VideoView : UserControl
     private int _gpuCount;
 
     // ---- 暂停/恢复:暂停后停在下一个视频之前,可删除"未处理"的项目 ----
-    private bool _paused;
-    private TaskCompletionSource<bool>? _resumeTcs;
+    private VideoService.VideoRunPause? _runPause;
+    private bool _paused => _runPause?.Paused == true;
     private VideoItem[]? _runItems;   // 本次任务的快照(删除列表项不影响遍历)
 
     public VideoView()
@@ -798,6 +819,8 @@ public sealed partial class VideoView : UserControl
             // 必须放在**最前面**(下面有 `if (_dupRefreshRun) return;` 的提前返回路径)。
             _uiLogReady = true;
             try { FlushPendingLogLines(); } catch { }
+            // 设置页切换计算设备后会重新挂载视频页，即使素材探测已跑过也要刷新设备提示。
+            UpdateBlurHint(InterpToggle.IsChecked == true, CurrentBlurOptions);
             // 【2026-11-12】提权运行时 Windows 会直接掐掉资源管理器拖入(光标是个叉),事件根本进不来,
             // 日志里也不会有任何一行 ⇒ 只能在这里主动说一句,否则用户只看到「拖不进去」。
             try
@@ -937,14 +960,10 @@ public sealed partial class VideoView : UserControl
             FoldAnimator.Attach(UpscaleOptionsPanel);
             FoldAnimator.Attach(DenoiseOptionsPanel);
             FoldAnimator.Attach(PostOptionsPanel);
+            FoldAnimator.Attach(BlurOptionsPanel);
             FoldAnimator.Attach(InterpOptionsPanel);
             FoldAnimator.Attach(DedupOptionsPanel);
             FoldAnimator.Attach(SceneOptionsPanel);
-            bool anyPost = SharpenSlider.Value > 0 || ClaritySlider.Value > 0 || UsmSlider.Value > 0
-                || DetailSlider.Value > 0 || PostEdgeSlider.Value > 0;
-            _suppressEvents = true;
-            try { if (PostAdjustToggle != null) PostAdjustToggle.IsChecked = anyPost; }
-            finally { _suppressEvents = false; }
             SyncFoldPanels(instant: true);
             _foldReady = true;
         }
@@ -962,6 +981,7 @@ public sealed partial class VideoView : UserControl
             FoldAnimator.SetOpen(UpscaleOptionsPanel, UpscaleToggle?.IsChecked == true, instant);
             FoldAnimator.SetOpen(DenoiseOptionsPanel, DenoiseToggle?.IsChecked == true, instant);
             FoldAnimator.SetOpen(PostOptionsPanel, PostAdjustToggle?.IsChecked == true, instant);
+            FoldAnimator.SetOpen(BlurOptionsPanel, BlurToggle?.IsChecked == true, instant);
             FoldAnimator.SetOpen(InterpOptionsPanel, InterpToggle?.IsChecked == true, instant);
             FoldAnimator.SetOpen(DedupOptionsPanel, DedupCheck?.IsChecked == true, instant);
             FoldAnimator.SetOpen(SceneOptionsPanel, InterpToggle?.IsChecked == true && SceneCheck?.IsChecked == true, instant);
@@ -1065,8 +1085,7 @@ public sealed partial class VideoView : UserControl
     {
         // 【任务 M2 · 2026-09-13】去重可以单独跑(不超分、不补帧):只勾去重也允许开始处理。
         // 下游本来就支持"只去重导出"(拆帧→去重→按内容帧率合帧,时长不变),这里只是把入口放开。
-        bool anyWork = UpscaleToggle.IsChecked == true || InterpToggle.IsChecked == true
-            || DedupCheck.IsChecked == true;
+        bool anyWork = HasVideoWork;
         // 【2026-09-16 用户裁决:帧率框不许留空】启动期(构造/恢复设置)还没填值时也先锁住按钮 + 给提示。
         // 与 RunBtn_Click 里那道拦截是同一个判据,两道都在:这里负责"让用户看得见为什么不能点",
         // 那里负责"已经点下去也要拦住"(用户可能先填了值再清空)。
@@ -1083,12 +1102,12 @@ public sealed partial class VideoView : UserControl
             if (showRunHint)
                 RunHint.Text = targetFpsMissing && anyWork
                     ? "输出帧率选了「指定帧率」,请填一个目标帧率(如 60 / 120),或改回「按倍率」"
-                    : "⚠ 至少启用一项处理(超分、补帧或去重)";   // 与 XAML 里的默认文案逐字一致
+                    : "⚠ 至少启用一项处理(超分、补帧、去重或运动模糊)";   // 与 XAML 里的默认文案逐字一致
         }
         // 只勾去重(超分/补帧都关)时说明会导出什么:帧率变成内容帧率、时长不变
         if (DedupOnlyHint != null)
             DedupOnlyHint.Visibility = _videos.Count > 0 && !_running && anyWork
-                && UpscaleToggle.IsChecked != true && InterpToggle.IsChecked != true
+                && UpscaleToggle.IsChecked != true && InterpToggle.IsChecked != true && !SelectedBlur.Active
                 ? Visibility.Visible : Visibility.Collapsed;
         // 耗时提示(黄色):启用耗时的功能时,提示处理时间会增加(开什么显示什么)
         if (SpeedHint != null)
@@ -1099,9 +1118,11 @@ public sealed partial class VideoView : UserControl
             if (interp && AlhPro.Core.InterpScaleMap.IsHighRate(CurrentScaleIndex())) slow.Add("高倍率补帧");
             if (interp && SceneCheck.IsChecked == true) slow.Add("转场识别");
             if (DenoiseToggle.IsChecked == true) slow.Add("视频降噪");
-            if ((int)SharpenSlider.Value > 0 || (int)ClaritySlider.Value > 0 || (int)UsmSlider.Value > 0
-                || (int)DetailSlider.Value > 0
-                || PostEdgeSlider.Value > 0)
+            if (SelectedBlur.Active && SelectedBlur.HighQuality) slow.Add("高质量运动模糊");
+            if (PostAdjustToggle?.IsChecked == true
+                && ((int)SharpenSlider.Value > 0 || (int)ClaritySlider.Value > 0 || (int)UsmSlider.Value > 0
+                    || (int)DetailSlider.Value > 0
+                    || PostEdgeSlider.Value > 0))
                 slow.Add("后处理");
             // 【2026-09-21 已删】原先这里还有两行:「运动模糊」「画面去抖」(果冻修复)。整块功能按用户要求删除。
             if (_videos.Count > 0 && slow.Count > 0 && anyWork && !_running)
@@ -1231,10 +1252,8 @@ public sealed partial class VideoView : UserControl
     // 暂停:当前批次(几秒~十几秒)跑完即停;暂停期间可删除未处理的项目
     private void PauseBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (!_running || _paused || _previewRun != null) return;   // 预览期间「暂停」无意义
-        _paused = true;
-        _resumeTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        VideoService.SuspendActiveProcess();   // 冻结当前子进程:随点随停,进度零丢失
+        if (!_running || _paused || _previewRun != null || _cts?.IsCancellationRequested != false) return;
+        _runPause?.Pause();
         VideoStatus.Text = "已暂停(进程已冻结,可点「恢复」继续)";
         Log("⏸ 已暂停:已冻结当前处理进程,点「恢复」从原处继续");
         UpdateRunState();
@@ -1244,10 +1263,7 @@ public sealed partial class VideoView : UserControl
     private void ResumeBtn_Click(object sender, RoutedEventArgs e)
     {
         if (!_running || !_paused || _previewRun != null) return;
-        _paused = false;
-        VideoService.ResumeActiveProcess();   // 解冻:从冻结点继续,不重算
-        _resumeTcs?.TrySetResult(true);
-        _resumeTcs = null;
+        _runPause?.Resume();
         VideoStatus.Text = "继续处理...";
         Log("▶ 已恢复,继续处理");
         UpdateRunState();
@@ -1257,13 +1273,40 @@ public sealed partial class VideoView : UserControl
     private static bool IsItemDone(VideoItem v)
         => v.Progress >= 100 || v.StatusText.StartsWith("✗");
 
+    private bool _sceneFollowsBlur = true;
+
+    // 只联动界面上的开关，预览、估时和导出用同一份可见设置。手动改过开关后不再联动。
+    private void UpdateBlurSceneChoice(object sender)
+    {
+        if (!_uiReady || _suppressEvents) return;
+        if (ReferenceEquals(sender, SceneCheck))
+        {
+            _sceneFollowsBlur = false;
+            return;
+        }
+        if (!ReferenceEquals(sender, BlurToggle) && !ReferenceEquals(sender, InterpToggle)
+            && !ReferenceEquals(sender, BlurRateSlider) && !ReferenceEquals(sender, BlurBlendSlider)) return;
+        bool scene = MotionBlurRouting.SceneForBlur(_sceneFollowsBlur, SceneCheck.IsChecked == true,
+            InterpToggle.IsChecked == true, SelectedBlur);
+        if (scene == SceneCheck.IsChecked) return;
+        _suppressEvents = true;
+        try { SceneCheck.IsChecked = scene; }
+        finally { _suppressEvents = false; }
+    }
+
     // 所有参数变化统一刷新(CheckBox Checked/Unchecked 等 RoutedEventArgs 事件)
     private void Options_Changed(object sender, RoutedEventArgs e)
-        => OnOptionChanged();
+    {
+        UpdateBlurSceneChoice(sender);
+        OnOptionChanged();
+    }
 
     // 以下事件参数类型各不相同,XBF 反射连接要求精确签名,必须分别提供专用处理器:
     private void Slider_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
-        => OnOptionChanged();
+    {
+        UpdateBlurSceneChoice(sender);
+        OnOptionChanged();
+    }
 
     /// <summary>按超分模型给「边缘增强」推荐强度(用户 2026-09-15 定的:v3 用 0.3,其它四支用 0.6)。
     /// 【依据】实测 1080p→2x 游戏帧:官方 animevideov3 边缘宽度 2.23px、强边缘对比 52.3,
@@ -1284,6 +1327,7 @@ public sealed partial class VideoView : UserControl
     private void ApplyRecommendedEdgeBoost()
     {
         if (PostEdgeSlider == null || VideoEsrganModelCombo == null) return;
+        if (PostAdjustToggle?.IsChecked != true) return;
         var cur = (int)PostEdgeSlider.Value;
         if (cur != 0 && cur != 43 && cur != 86) return;      // 用户自定义过 → 不动(43/86 = 新刻度下的推荐档)
         var tag = (VideoEsrganModelCombo.SelectedItem as Microsoft.UI.Xaml.Controls.ComboBoxItem)?.Tag as string;
@@ -1993,7 +2037,7 @@ public sealed partial class VideoView : UserControl
             return;
         }
         if (InterpScaleRadios != null) InterpScaleRadios.SelectedIndex = TargetFpsScaleIndex;
-        if (TargetFpsBox != null) TargetFpsBox.Text = v.ToString("0.###", CultureInfo.InvariantCulture);
+        if (TargetFpsBox != null) TargetFpsBox.Text = v.ToString("R", CultureInfo.InvariantCulture);
     }
 
     /// <summary>「指定输出帧率」下面那行提示:把"会自动补多少倍 / 大约输出多少"提前摆出来给用户看。
@@ -2030,7 +2074,7 @@ public sealed partial class VideoView : UserControl
         double baseFps = 0;
         // 基准帧率:多视频「单独调整」模式下用输入帧率框;否则用该视频探测到的帧率(与处理端口径一致)
         if (FpsModeRadios.SelectedIndex == 2
-            && double.TryParse(_inputFpsOwner?.FpsProbe ?? InputFpsBox.Text, NumberStyles.Float, inv, out var f) && f > 0)
+            && AlhPro.Core.FfprobeFps.TryParsePositiveFinite(_inputFpsOwner?.FpsProbe ?? InputFpsBox.Text, out var f))
             baseFps = f;
         else
             foreach (var v in _videos)
@@ -2055,6 +2099,49 @@ public sealed partial class VideoView : UserControl
         TargetFpsHint.Text = got >= tf.Value - 0.5
             ? $"自动 {need}x 补帧{auto} → 约 {got:0.##} fps;实际按目标帧率精确补足(不会先多补再裁尾)"
             : $"⚠ 指定 {tf.Value:0.##} fps 达不到:倍率上限 8x,最高约 {got:0.##} fps(成片仍标指定值,但多出来的是重复帧)";
+    }
+
+    private double EstimateBlurOutputFps(bool interp)
+    {
+        if (interp && IsTargetFpsMode() && SelectedTargetFps() is { } tf && tf > 0 && double.IsFinite(tf))
+            return tf;
+        double srcFps = 0;
+        if (interp && _videos.Count == 1
+            && AlhPro.Core.FfprobeFps.TryParsePositiveFinite(_inputFpsOwner?.FpsProbe ?? InputFpsBox?.Text, out var overrideFps))
+            srcFps = overrideFps;
+        if (srcFps <= 0)
+        {
+            int mode = interp && _videos.Count > 1 ? FpsModeRadios.SelectedIndex : 0;
+            foreach (var v in _videos)
+            {
+                AlhPro.Core.FfprobeFps.TryParsePositiveFinite(v.FpsProbe, out var probe);
+                double input = MotionBlurRouting.ListInputFps(mode, probe, FpsOffsetSlider.Value, v.CustomFps) ?? probe;
+                srcFps = Math.Max(srcFps, input);
+            }
+        }
+        if (srcFps <= 0) return 0;
+        return interp ? srcFps * Math.Max(1, AlhPro.Core.InterpScaleMap.Multiplier(CurrentScaleIndex())) : srcFps;
+    }
+
+    private void UpdateBlurHint(bool interp, MotionBlurSettings blur)
+    {
+        bool cpuOnly = MotionBlurRouting.RequiresGpu(blur, AppSettings.GpuIndex);
+        string hint = !blur.Active
+            ? "模糊率或融合效果为 0，运动模糊不生效。"
+            : cpuOnly ? CpuBlurMessage
+            : blur.HighQuality
+                ? "使用显卡运行 RIFE 多次采样，耗时较长。建议先预览短片段。"
+                : "使用 CPU 估算运动轨迹，不改变输出帧率。";
+        if (blur.Active && !cpuOnly && EstimateBlurOutputFps(interp) >= 100)
+            hint += "高帧率下帧间间隔较短，运动模糊耗时增加且拖影较轻。";
+        if (interp && SelectedBlur.Active && !cpuOnly)
+        {
+            if (SceneCheck.IsChecked != true)
+                hint += "转场识别已关闭，窗口跳变或切镜时可能出现补帧重影。";
+            else if (_sceneFollowsBlur)
+                hint += "已联动开启转场识别以减少重影，可在补帧选项中关闭。";
+        }
+        BlurHint.Text = hint;
     }
 
     private void UpdateOptions()
@@ -2190,7 +2277,7 @@ public sealed partial class VideoView : UserControl
         // 「果冻修复为 CPU 逐帧滤镜…」提示的显隐。控件本身已从 XAML 删除,这三行随之删除。
         // 视频帧率:三选一(0=各视频默认帧率 1=帧率偏移 2=单独调整)仅【多视频】才展开选择;
         // 单视频只直接改「输入帧率」框,不出现那 3 个模式选项(那是多视频才有意义的"批量"概念)。
-        int fpsMode = FpsModeRadios.SelectedIndex;
+        int fpsMode = interp ? FpsModeRadios.SelectedIndex : 0;
         bool single = !multi;
         // 切到「单独调整各视频帧率」(模式2)自动进入逐条编辑,免去再点一次按钮;切走再切回会重新进入。
         if (multi && fpsMode == 2 && _lastFpsMode != 2)
@@ -2212,9 +2299,8 @@ public sealed partial class VideoView : UserControl
             double probe = 0;
             double.TryParse(it.FpsProbe, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out probe);
-            double? eff = null;
-            if (fpsMode == 2) eff = it.CustomFps is > 0 ? it.CustomFps : (probe > 0 ? probe : null);
-            else if (fpsMode == 1 && probe > 0) eff = Math.Max(1, probe + offset);
+            double? eff = MotionBlurRouting.ListInputFps(fpsMode, probe, offset, it.CustomFps);
+            if (fpsMode == 2 && eff == null && probe > 0) eff = probe;
             it.SetEffFps(eff);
         }
         // 单视频:只显示「输入帧率」框(默认=该视频探测帧率,可写数字覆盖);多视频走下方模式选择。
@@ -2310,6 +2396,10 @@ public sealed partial class VideoView : UserControl
             .ToString("0.00", CultureInfo.InvariantCulture);
 
         // 视频调整数值
+        var blur = CurrentBlurOptions;
+        BlurRateVal.Text = $"{blur.Rate}%";
+        BlurBlendVal.Text = $"{blur.Blend}%";
+        UpdateBlurHint(interp, blur);
         SharpenVal.Text = SharpenSlider.Value.ToString("0");
         ClarityVal.Text = ClaritySlider.Value.ToString("0");
         UsmVal.Text = UsmSlider.Value.ToString("0");
@@ -2333,11 +2423,21 @@ public sealed partial class VideoView : UserControl
         UpscaleToggle.IsChecked = true;
         VideoEngineRadios.SelectedIndex = 0;
         VideoScaleRadios.SelectedIndex = 1;   // 默认 2x
+        BlurToggle.IsChecked = false;
+        ApplyBlurOptions(new MotionBlurSettings(0, MotionBlurSettings.DefaultRate, 80, 2));
         InterpToggle.IsChecked = false;
         InterpModelCombo.SelectedIndex = 0;
-        InputFpsBox.Text = "30";
-        // 「重置」填的是默认值,不是某个视频的探测值 → 清掉来源标记,让它按用户设定生效(与重置前的行为一致)
-        _inputFpsOwner = null;
+        // 重置不强制改写为 30 fps：有当前选中项探测帧率时恢复并保留归属，否则清空走自动探测。
+        if (_selected != null && !string.IsNullOrWhiteSpace(_selected.FpsProbe))
+        {
+            InputFpsBox.Text = AlhPro.Core.FfprobeFps.Display(_selected.FpsProbe);
+            _inputFpsOwner = _selected;
+        }
+        else
+        {
+            InputFpsBox.Text = "";
+            _inputFpsOwner = null;
+        }
         InterpScaleRadios.SelectedIndex = 0;    // 输出倍率 = 2x(「指定帧率」已并进这一组,选 0 即"不指定")
         _lastScaleIndex = 0;
         TargetFpsBox.Text = "";
@@ -2355,14 +2455,15 @@ public sealed partial class VideoView : UserControl
         DedupFracSlider.Value = 0.33;
         DedupSceneSlider.Value = 0.01;
         ContentFpsBox.Text = "";
-        FpsOffsetSlider.Value = 0;
         // 【默认关(2026-09-15 用户定调)】重置 = 回到默认值,而「转场识别」现在的默认值就是**不勾**
         // (与 XAML 启动默认、AlhPro.Core.SceneDefaultPolicy.DefaultScene 三处必须一致)。
         // 这是"用户主动点重置"⇒ 回到默认(关)是正确语义;要保护的人自己勾上(勾了以后两条路径都生效)。
         SceneCheck.IsChecked = AlhPro.Core.SceneDefaultPolicy.DefaultScene;
+        _sceneFollowsBlur = true;
         // 【2026-09-21 滑块恢复 ⇒ 重置也要把它带回默认档】0.30 = 内置判据(1 倍),
         // 即"没拉过滑块"的那个位置。(原先这里还要把「最短补帧段」开关回默认 —— 那条整块已撤,见 XAML 注释。)
         SceneSlider.Value = SceneThresholdDefault;
+        if (PostAdjustToggle != null) PostAdjustToggle.IsChecked = false;
         SharpenSlider.Value = 0;
         ClaritySlider.Value = 0;
         UsmSlider.Value = 0;
@@ -2403,6 +2504,7 @@ public sealed partial class VideoView : UserControl
     private void PostResetBtn_Click(object sender, RoutedEventArgs e)
     {
         _suppressEvents = true;
+        if (PostAdjustToggle != null) PostAdjustToggle.IsChecked = false;
         SharpenSlider.Value = 0;
         ClaritySlider.Value = 0;
         UsmSlider.Value = 0;
@@ -2470,7 +2572,7 @@ public sealed partial class VideoView : UserControl
     // 多视频「统一输入帧率」:一键把所有视频的输入帧率设为同一个值,并锁定右侧编辑(想个别改:点「恢复」解锁)
     private void AllFpsApplyBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (double.TryParse(AllFpsBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var f) && f > 0)
+        if (AlhPro.Core.FfprobeFps.TryParsePositiveFinite(AllFpsBox.Text, out var f))
         {
             int n = 0;
             foreach (var it in _videos)
@@ -2570,6 +2672,10 @@ public sealed partial class VideoView : UserControl
         public int DedupSmart { get; set; }        // 智能策略:0均衡(默认) 1激进 2保守
         public double DedupThr { get; set; } = 0.01;
         public bool Scene { get; set; }
+        public bool? SceneFollowsBlur { get; set; }
+
+        // 旧预设已有转场选择或已在同时使用补帧和模糊时，保持原选择。
+        public bool ShouldFollowBlur() => SceneFollowsBlur ?? (!Scene && !(Interp && BlurEnabled && GetBlurOptions().Active));
         /// <summary>「转场阈值」滑块值(0.15~0.90,默认 0.30)。**一个数两层含义**:
         /// ① 换算成切点判据(帧差/强切/拉普拉斯比)—— 唯一换算处 <c>AlhPro.Core.SceneThresholdMap</c>;
         /// ② 采样判据不可用时,回退 ffmpeg `scene` 判据的阈值(ffmpeg 的 scene 分数本来就是 0~1)。
@@ -2615,6 +2721,16 @@ public sealed partial class VideoView : UserControl
         public bool DedupOnlyTrueHold { get; set; } = true;  // 只删"真定格"(SSIM≥0.995):研究推荐默认开(低阈值是"虚高+跳帧"根因)
         public bool ManualProtectSmallMotion { get; set; } = true;  // 手动模式"微动防线":默认开(防口型/眨眼误删)
         public bool DedupPhaseAlign { get; set; } = true;   // 网格模式"相位自动对齐":默认开(高置信才启用)
+        public bool? PostAdjustEnabled { get; set; }
+        // Independent of the retired MotionBlur/Jello post-filter fields in legacy presets.
+        public bool BlurEnabled { get; set; }
+        public int BlurAlgorithm { get; set; }
+        public int BlurRate { get; set; } = MotionBlurSettings.DefaultRate;
+        public int BlurBlend { get; set; } = 80;
+        public int BlurDirection { get; set; } = 2;
+        // 免费版只读写基础参数。旧预设中的高级字段由 JSON 反序列化器忽略。
+        public MotionBlurSettings GetBlurOptions() => new(BlurAlgorithm, BlurRate, BlurBlend, BlurDirection);
+
         public int PostSharpen { get; set; }
         public int PostClarity { get; set; }
         public int PostUsm { get; set; }
@@ -3384,6 +3500,8 @@ public sealed partial class VideoView : UserControl
         if (d.VideoDenoiseStrong is >= 0 and <= 3) SetDenoiseStrengthIndex(d.VideoDenoiseStrong);
         else SetDenoiseStrengthIndex(AlhPro.Core.DenoiseStrengthOrder.Weak);
         if (d.DenoiseKind is >= 0 and <= 2 && DenoiseKindCombo != null) DenoiseKindCombo.SelectedIndex = d.DenoiseKind;
+        ApplyBlurOptions(d.GetBlurOptions());
+        BlurToggle.IsChecked = d.BlurEnabled;
         InterpToggle.IsChecked = d.Interp;
         // 0~2=免费 RIFE 模型；3 起为专业版占位项，老设置/旧预设即使写了 3+ 也绝不真正选中。
         if (d.Model is >= 0 and <= 2 && d.Model < InterpModelCombo.Items.Count) InterpModelCombo.SelectedIndex = d.Model;
@@ -3465,12 +3583,16 @@ public sealed partial class VideoView : UserControl
         // 【d.Scene = 用户自己存的值,原样采纳】迁移(MigrateSceneDefault)只对齐版本号、**不改用户的勾选** ——
         // 升级前是勾的就还是勾的、没勾的就还是没勾的(默认值是 false,只作用于"没有历史值"的新用户/重置)。
         SceneCheck.IsChecked = d.Scene;
+        _sceneFollowsBlur = d.ShouldFollowBlur();
         // 【转场阈值滑块 · 2026-09-21 恢复读取】老设置/老预设里的 SceneThr 原样采纳(那是用户自己的选择),
         // 只做两件保护:① 吸附到刻度(老值可能是 0~1 之间的任意数,不是刻度上的点);② Snap 内部把越界值夹进
         // [0.15, 0.90](旧滑块时代的极小值如 0.01 会被夹到 0.15,否则判据会被拉到极端)。
         // 【这一步为什么必须"读回来"】上一版是"忽略 d.SceneThr、写盘写内置 0.3" —— 那时的滑块不存在,
         // 忽略是对的;现在滑块回来了,再忽略就等于"用户调过的值每次启动都被重置",那才是静默改行为。
         SceneSlider.Value = AlhPro.Core.SceneThresholdMap.Snap(d.SceneThr);
+        bool anyPost = d.PostSharpen > 0 || d.PostClarity > 0 || d.PostUsm > 0
+            || d.PostDetail > 0 || d.PostEdge > 0;
+        if (PostAdjustToggle != null) PostAdjustToggle.IsChecked = d.PostAdjustEnabled ?? anyPost;
         if (_foldReady) SyncFoldPanels(instant: true);
     }
 
@@ -3927,7 +4049,7 @@ public sealed partial class VideoView : UserControl
         // 所以把当时手选的倍率一并写出来,并点明"自动":用户一眼能看出该预设与「补帧 2x」那类预设的区别。
         sb.AppendLine("补帧: " + (d.Interp
             ? $"{(d.Model < 0 ? "?" : InterpModelName(d.Model))} · " +
-              (d.Target && double.TryParse(d.TargetFps, NumberStyles.Float, CultureInfo.InvariantCulture, out var tfPre) && tfPre > 0
+              (d.Target && AlhPro.Core.FfprobeFps.TryParsePositiveFinite(d.TargetFps, out var tfPre)
                   ? $"{tfPre.ToString("0.##", CultureInfo.InvariantCulture)} fps(指定,倍率按各片帧率自动定)"
                   : AlhPro.Core.InterpScaleMap.Label(d.InterpScale)) +
               $"{(d.Tta ? " · TTA" : "")}"
@@ -3935,12 +4057,16 @@ public sealed partial class VideoView : UserControl
         sb.AppendLine("去重: " + (d.DedupOn
             ? DedupModelName(d.DedupModel) + (d.DedupModel == 1 ? "·" + DedupAnimeName(d.DedupAnime) : "")
             : "关闭"));
-        sb.AppendLine("后处理: " +
+        bool hasAnyPost = d.PostSharpen > 0 || d.PostClarity > 0 || d.PostUsm > 0
+            || d.PostDetail > 0 || d.PostEdge > 0;
+        string postDisabledNote = d.PostAdjustEnabled == false && hasAnyPost ? "（已停用）" : "";
+        sb.AppendLine($"后处理{postDisabledNote}: " +
             $"锐化{d.PostSharpen} 清晰{d.PostClarity} 钝化蒙版{d.PostUsm} 保留细节{d.PostDetail} " +
             $"边缘增强{d.PostEdge}");
         // 【2026-12-21】自动已删、极高/自定义仅限专业版：摘要显示实际生效的免费档（低/中/高）。
         sb.AppendLine("码率: " + AlhPro.Core.VideoQualityPolicy.ShortLabelStored(d.Quality));
         sb.AppendLine("格式: " + (d.Format == 1 ? "MKV" : "MP4") + " · " + (d.Codec == 1 ? "H.265" : "H.264"));
+        if (d.BlurEnabled) sb.AppendLine($"运动模糊 {d.GetBlurOptions().BasicDescription}");
         if (d.FastMode) sb.AppendLine("兼容模式: 开");
         // 【2026-09-21 整改】摘要里必须写清档位 —— 光写"开"看不出是自动还是手动,而这两者行为完全不同
         // (自动会先体检、干净素材直接跳过;手动手不看素材一律降)。
@@ -4087,6 +4213,7 @@ public sealed partial class VideoView : UserControl
     {
         // 「指定输出帧率」写盘:下拉「不限」= 没指定;「跟随屏幕刷新率」存的是当时那个数(重开时按它对回那一档)
         double? targetFpsStored = SelectedTargetFps();
+        var blur = CurrentBlurOptions;
         return new VideoSettings
         {
             Remember = VideoRememberCheck.IsChecked == true,
@@ -4112,7 +4239,7 @@ public sealed partial class VideoView : UserControl
             // 用 CurrentScaleIndex()(选中"指定帧率"时返回上一个真实倍率)。是否指定帧率由 Target/TargetFps 单独记录。
             InterpScale = CurrentScaleIndex(),
             Target = targetFpsStored is > 0,
-            TargetFps = targetFpsStored?.ToString("0.###", CultureInfo.InvariantCulture) ?? "",
+            TargetFps = targetFpsStored?.ToString("R", CultureInfo.InvariantCulture) ?? "",
             // 【被删掉的三个选项:一律写**内建值**(不再读控件 —— 控件已不存在)】
             //   VfrMode=0(自动) / VfrExpanded=false(面板已删) / FpsBase=0(=真实时间轴插值)。
             // 这样老文件里曾经存过的 1/true 会被就地修正,不会"删了控件却被老值关掉"。
@@ -4137,6 +4264,7 @@ public sealed partial class VideoView : UserControl
             ContentFps = ReadContentFps(),
             DedupThr = DedupSceneSlider.Value,
             Scene = SceneCheck.IsChecked == true,
+            SceneFollowsBlur = _sceneFollowsBlur,
             // 【转场阈值滑块恢复后按真实值写盘】写的是**吸附到刻度后的值** —— 与送进判据的那个数逐字一致
             // (界面 Slider 的裸值带浮点尾巴)。这样"文件里存的是什么、下次跑的就是什么"永远对得上。
             SceneThr = AlhPro.Core.SceneThresholdMap.Snap(SceneSlider.Value),
@@ -4144,6 +4272,12 @@ public sealed partial class VideoView : UserControl
             Tta = false,
             OutDir = _customOutDir ?? "",
             // 【2026-09-25】CustomW/CustomH 不再写入:自定义分辨率已移除(字段仍留在设置模型里,仅为兼容旧文件)。
+            BlurEnabled = BlurToggle.IsChecked == true,
+            BlurAlgorithm = blur.HighQuality ? 1 : 0,
+            BlurRate = blur.Rate,
+            BlurBlend = blur.Blend,
+            BlurDirection = (int)blur.Direction,
+            PostAdjustEnabled = PostAdjustToggle?.IsChecked == true,
             PostSharpen = (int)SharpenSlider.Value,
             PostClarity = (int)ClaritySlider.Value,
             PostUsm = (int)UsmSlider.Value,
@@ -5037,12 +5171,21 @@ private async Task RemoveVideo_ClickImpl(object sender, RoutedEventArgs e)
 
     private void RemoveVideoItem(VideoItem item)
     {
+        bool removingPreview = ReferenceEquals(_previewItem, item)
+            || (!string.IsNullOrEmpty(_effForPath) && string.Equals(_effForPath, item.Path, StringComparison.OrdinalIgnoreCase));
         // 先置回未完成态:模板的 ReRunBtnVisibility 绑定随之立即 Collapsed,
         // 避免 WinUI 列表移除项后残留"幽灵项"悬停时浮出「删除」按钮(模板绑定值未刷新)
         item.IsDone = false;
         _videos.Remove(item);
         if (ReferenceEquals(_selected, item)) _selected = null;
         if (ReferenceEquals(_previewItem, item)) _previewItem = null;
+        if (removingPreview)
+        {
+            if (VideoPreviewOverlay?.Visibility == Visibility.Visible)
+                PreviewClose_Click(this, new RoutedEventArgs());
+            else
+                CleanupEffectResult();
+        }
         // 【任务 P】删掉的正是"用户点过的那个视频"→ 清掉记忆,否则框会一直显示一个已删除视频的帧率
         if (ReferenceEquals(_lastClickedItem, item)) _lastClickedItem = null;
         // 删掉的正是「当前选中项」或「输入帧率框当前值的来源视频」→ 这两处派生值立刻清空。
@@ -7949,7 +8092,7 @@ private async Task VideoList_ItemClickImpl(object sender, ItemClickEventArgs e)
 			EffectRunBtn.Content = (_effHasResult ? "重新生成" : "生成预览");
 			EffectRunBtn.IsEnabled = CanRunPreview;
 			if (PendingQuickRunBtn != null) PendingQuickRunBtn.IsEnabled = CanRunPreview;
-			const string noWork = "请至少启用一项处理（超分、补帧或去重）";
+			const string noWork = "请至少启用一项处理（超分、补帧、去重或运动模糊）";
 			if (!HasVideoWork) PreviewDeckStatus(noWork);
 			else if (EffectStatusText?.Text == noWork) PreviewDeckStatus(_effHasResult ? "可以重新生成预览" : "可以生成预览");
 			if (SavePreviewBtn != null)
@@ -8459,19 +8602,23 @@ private async Task VideoList_ItemClickImpl(object sender, ItemClickEventArgs e)
 				bool showOrig = useInstantPair || (compareMode && (!flag || (num == 3 && !_cmpSingle)));
 				PreviewPlayerHost.Visibility = (showOrig ? Visibility.Visible : Visibility.Collapsed);
 				PreviewPlayerHost.Opacity = ((useInstantPair && num == 1) ? 0.0 : 1.0);
-				if (!flag && compareMode && _previewItem != null && PreviewPlayer != null && PreviewPlayer.Source == null && File.Exists(_previewItem.Path))
+				if (!flag && _previewItem != null && File.Exists(_previewItem.Path))
 				{
-					try
+					MediaPlayerElement? origEl = compareMode ? PreviewPlayer : (num == 0 ? _srcPlayer : null);
+					if (origEl != null && origEl.Source == null)
 					{
-						PreviewPlayer.Source = MediaSource.CreateFromUri(new Uri(_previewItem.Path));
-						if (PreviewPlayer.MediaPlayer != null && PlaybackStart > 0.05)
+						try
 						{
-							PreviewPlayer.MediaPlayer.PlaybackSession.Position = TimeSpan.FromSeconds(PlaybackStart);
+							origEl.Source = MediaSource.CreateFromUri(new Uri(_previewItem.Path));
+							if (origEl.MediaPlayer != null && PlaybackStart > 0.05)
+							{
+								origEl.MediaPlayer.PlaybackSession.Position = TimeSpan.FromSeconds(PlaybackStart);
+							}
 						}
-					}
-					catch (Exception exSrc)
-					{
-						QuietWarn("VideoView.xaml.cs#pendingOrigSrc", exSrc);
+						catch (Exception exSrc)
+						{
+							QuietWarn("VideoView.xaml.cs#pendingOrigSrc", exSrc);
+						}
 					}
 				}
 			}
@@ -14169,9 +14316,19 @@ if (flag3 != _twoFileBoth)
 				}
 				return;
 			}
+			if (_running || _runItems != null)
+			{
+				PreviewDeckStatus("当前正在处理其它任务，请完成后再生成预览。");
+				return;
+			}
+			if (InterpToggle?.IsChecked == true && IsTargetFpsMode() && SelectedTargetFps() is null)
+			{
+				PreviewDeckStatus("已选「指定帧率」，请先输入有效的正数目标帧率。");
+				return;
+			}
 			if (EffectVideoCombo.SelectedItem is VideoItem item)
 			{
-				await StartEffectPreviewAsync(item, _effStart, _effRealLen);
+				await StartEffectPreviewAsync(item, _effStart, _effRealLen, keepOld: true);
 			}
 		}
 		catch (Exception ex)
@@ -14194,8 +14351,29 @@ if (flag3 != _twoFileBoth)
 		}
 	}
 
-	private async Task StartEffectPreviewAsync(VideoItem item, double startSec, double lenSec, bool keepOld = false)
+	private async Task StartEffectPreviewAsync(VideoItem item, double startSec, double lenSec, bool keepOld = true)
 	{
+		// 前置校验必须在 CleanupEffectResult 之前：未通过时保留既有原片与旧结果。
+		if (_running || _runItems != null)
+		{
+			PreviewDeckStatus("当前正在处理其它任务，请完成后再生成预览。");
+			return;
+		}
+		if (!HasVideoWork)
+		{
+			PreviewDeckStatus("请至少启用一项处理（超分、补帧、去重或运动模糊）");
+			return;
+		}
+		if (InterpToggle?.IsChecked == true && IsTargetFpsMode() && SelectedTargetFps() is null)
+		{
+			PreviewDeckStatus("已选「指定帧率」，请先输入有效的正数目标帧率。");
+			return;
+		}
+		if (MotionBlurRouting.RequiresGpu(SelectedBlur, AppSettings.GpuIndex))
+		{
+			PreviewDeckStatus(CpuBlurMessage);
+			return;
+		}
 		int generation = _previewLoadGen;
 		int revision = _paramRev;
 		if (!keepOld)
@@ -14212,6 +14390,7 @@ if (flag3 != _twoFileBoth)
 		string? producedOut = null;
 		string? producedOrig = null;
 		bool committed = false;
+		bool needRestoreView = false;
 		try
 		{
 			_effBusy = true;
@@ -14245,7 +14424,8 @@ if (flag3 != _twoFileBoth)
 					QuietWarn("VideoView.xaml.cs#273", ex);
 				}
 			});
-			string? text2 = await RunPreviewAsync(item, startSec, lenSec, progress, ct);
+			var previewResult = await RunPreviewAsync(item, startSec, lenSec, progress, ct);
+			string? text2 = previewResult?.Path;
 			producedOut = text2;
 			ct.ThrowIfCancellationRequested();
 			if (!IsPreviewOverlayActive)
@@ -14257,7 +14437,11 @@ if (flag3 != _twoFileBoth)
 			{
 				bool flag = _running || _runItems != null;
 				PreviewDeckStatus(ct.IsCancellationRequested ? "已取消预览。" : (flag ? "现在正在处理别的任务(或上一次刚跑完还没收尾)—— 等它结束再点「开始预览」。" : "预览没有生成 —— 请检查左侧参数(超分/补帧/去重是否已启用、引擎是否完整),原因见左下角日志。"));
-				EffectPlayerHint.Text = "点「开始预览」,处理结果会在这里播放";
+				if (!(_effHasResult && !string.IsNullOrEmpty(_effOutPath) && File.Exists(_effOutPath)))
+				{
+					EffectPlayerHint.Text = "点「开始预览」,处理结果会在这里播放";
+					needRestoreView = true;
+				}
 				return;
 			}
 			// 用 FFmpeg 极速切出与成片严格同起点、同段长、无 B 帧的原片对齐短片（约 0.3s），
@@ -14279,7 +14463,7 @@ if (flag3 != _twoFileBoth)
 			_effResultStart = startSec;
 			_effResultLen = lenSec;
 			_effOrigClipPath = producedOrig;
-			_previewColor = VideoService.LastSourceColorSummary;
+			_previewColor = previewResult?.SourceColorSummary;
 			UpdatePreviewLoadWarn();
 			_effOutPath = text2;
 			_ = RefreshResultSpecAsync(text2, generation);
@@ -14320,10 +14504,11 @@ if (flag3 != _twoFileBoth)
 				TryDeleteTempFile(producedOrig, retries: 1);
 				// keepOld=true 且旧结果仍完整有效时保留（并恢复）旧结果；其余一律回到无结果态，绝不让半成品被保存/起播。
 				if (generation != _previewLoadGen) return;
-				if (keepOld && _effHasResult && File.Exists(replaceOut ?? ""))
+				if (keepOld && _effHasResult && !string.IsNullOrEmpty(replaceOut) && File.Exists(replaceOut))
 				{
 					_effOutPath = replaceOut;
 					_effOrigClipPath = replaceOrig;
+					if (EffectPlayerHint != null) EffectPlayerHint.Visibility = Visibility.Collapsed;
 				}
 				else
 				{
@@ -14331,22 +14516,27 @@ if (flag3 != _twoFileBoth)
 					_effForPath = null;
 					_effOutPath = null;
 					_effOrigClipPath = null;
+					_effResultFps = 0;
 					_effDirty = false;
+					needRestoreView = true;
 				}
 			}
 			PreviewDeckStatus("已取消预览。");
 		}
 		catch (Exception ex5)
 		{
+			bool keptOld = false;
 			if (!committed)
 			{
 				TryDeleteTempFile(producedOut, retries: 1);
 				TryDeleteTempFile(producedOrig, retries: 1);
 				if (generation != _previewLoadGen) return;
-				if (keepOld && _effHasResult && File.Exists(replaceOut ?? ""))
+				if (keepOld && _effHasResult && !string.IsNullOrEmpty(replaceOut) && File.Exists(replaceOut))
 				{
 					_effOutPath = replaceOut;
 					_effOrigClipPath = replaceOrig;
+					keptOld = true;
+					if (EffectPlayerHint != null) EffectPlayerHint.Visibility = Visibility.Collapsed;
 				}
 				else
 				{
@@ -14354,13 +14544,15 @@ if (flag3 != _twoFileBoth)
 					_effForPath = null;
 					_effOutPath = null;
 					_effOrigClipPath = null;
+					_effResultFps = 0;
 					_effDirty = false;
+					needRestoreView = true;
 				}
 			}
 			AppLogger.Error("处理效果预览失败", ex5);
 			Log("预览失败，" + ex5.Message);
 			PreviewDeckStatus("预览失败，" + ex5.Message);
-			EffectPlayerHint.Text = "预览失败，详见左下角日志";
+			if (!keptOld && EffectPlayerHint != null) EffectPlayerHint.Text = "预览失败，详见左下角日志";
 		}
 		finally
 		{
@@ -14383,6 +14575,12 @@ if (flag3 != _twoFileBoth)
 			}
 			_effCts = null;
 			Log($"========== 预览处理 结束(用时 {sw.Elapsed.TotalSeconds:0} 秒)==========");
+			if (!committed && generation == _previewLoadGen && IsPreviewOverlayActive
+				&& _previewItem != null && ReferenceEquals(_previewItem, item)
+				&& (needRestoreView || (!_effHasResult && PreviewPlayer?.Source == null && CmpPlayerTop?.Source == null)))
+			{
+				ApplyPreviewView();
+			}
 			UpdatePreviewDeck();
 			if (committed && _effDirty && generation == _previewLoadGen && IsPreviewOverlayActive)
 			{
@@ -14663,14 +14861,18 @@ if (flag3 != _twoFileBoth)
 					fps = _previewItem.CustomFps.Value;
 				}
 				else if (!string.IsNullOrWhiteSpace(_previewItem.FpsProbe)
-					&& double.TryParse(_previewItem.FpsProbe.Trim().Split(' ')[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedFps)
+					&& AlhPro.Core.FfprobeFps.TryParsePositiveFinite(_previewItem.FpsProbe.Trim().Split(' ')[0], out double parsedFps)
 					&& parsedFps > 1.0)
 				{
 					fps = parsedFps;
 				}
 			}
-			double step = Math.Clamp(1.0 / fps, 0.008, 0.2) * delta;
 			bool hasRes = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
+			if (hasRes && _previewViewMode == 1 && _effResultFps > 1.0)
+			{
+				fps = _effResultFps;
+			}
+			double step = Math.Clamp(1.0 / fps, 0.001, 0.2) * delta;
 
 			// 先暂停全部活跃路再精准步进，确保双路帧号严格对齐
 			double origBase = EffectiveOrigStart;
@@ -14994,7 +15196,9 @@ if (flag3 != _twoFileBoth)
 		// 这两种视图下点静音开关完全没有反应:声音开关被写在一个隐藏、而且已经暂停的播放器上。
 		// 现在按当前视图挑出「这个视图里该出声的那一个」,并把双视口的两个播放器也纳入遍历
 		// (右路恒静音,避免左右两条各放一遍同样的声音)。
+		bool hasResult = _effHasResult || !string.IsNullOrEmpty(_effOutPath);
 		MediaPlayerElement 出声 = _trimMode ? PreviewPlayer :
+		    !hasResult ? PreviewPlayer :
 		    _bothMode ? BothPlayerL : _splitMode ? CmpPlayerTop :
 		    _instantPairActive ? (_previewViewMode == 0 ? PreviewPlayer : EffectPlayer) :
 		    _compareMode ? EffectPlayer : _barOnOriginal ? _srcPlayer : _resPlayer;
@@ -15302,9 +15506,12 @@ if (flag3 != _twoFileBoth)
 	{
 		try
 		{
-			var (w, h) = await VideoService.ProbeSizeAsync(path, _previewLoad?.Token ?? default);
+			var token = _previewLoad?.Token ?? default;
+			var (w, h) = await VideoService.ProbeSizeAsync(path, token);
+			string? fpsRaw = await Task.Run(() => VideoService.ProbeFps(path, token));
 			if (generation != _previewLoadGen || path != _effOutPath || !IsPreviewOverlayActive) return;
 			_cmpOutSpec = $"{w}×{h}";
+			_effResultFps = AlhPro.Core.FfprobeFps.TryParsePositiveFinite(fpsRaw, out var resFps) ? resFps : 0;
 			UpdateCompareLabels();
 			UpdatePreviewLoadWarn();
 		}
@@ -16163,13 +16370,19 @@ if (flag3 != _twoFileBoth)
 		}
 		int generation = _previewLoadGen;
 		string sourcePath = _effOutPath;
-		string? originalPath = _previewItem?.Path;
-		bool StillCurrent() => generation == _previewLoadGen && sourcePath == _effOutPath && IsPreviewOverlayActive;
+		string? originalPath = !string.IsNullOrWhiteSpace(_effForPath) ? _effForPath : _previewItem?.Path;
+		if (string.IsNullOrWhiteSpace(originalPath))
+		{
+			PreviewDeckStatus("无法确认预览对应的原片，已停止保存");
+			return;
+		}
+		bool StillCurrent() => generation == _previewLoadGen && sourcePath == _effOutPath && IsPreviewOverlayActive
+			&& (string.IsNullOrWhiteSpace(_effForPath) || string.Equals(originalPath, _effForPath, StringComparison.OrdinalIgnoreCase));
 		_savingPreview = true;
 		try
 		{
 			UpdatePreviewDeck();
-			string fileNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(_previewItem?.Path ?? "视频");
+			string fileNameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(originalPath);
 			string value = EffTime(_effResultStart).Replace(":", "-").Replace(".", "_");
 			string suggested = $"{fileNameWithoutExtension}_预览_{value}_{_effResultLen:0.#}秒";
 			string ext = System.IO.Path.GetExtension(_effOutPath);
@@ -16373,6 +16586,7 @@ if (flag3 != _twoFileBoth)
 		_effHasResult = false;
 		_effDirty = false;
 		_effForPath = null;
+		_effResultFps = 0;
 		_effLoadedPath = null;
 		_effAutoPlay = false;
 		_instantPairActive = false;
@@ -17100,29 +17314,257 @@ if (flag3 != _twoFileBoth)
     }
 
     // ---------- 处理 ----------
+    /// <summary>一次视频处理任务的不可变参数快照：点击开始后同步一次性采集，后续校验、预检、命名、日志与处理全程消费同一份。</summary>
+    private sealed record VideoRunSnapshot
+    {
+        public bool OnlySelected { get; init; }
+        public bool Up { get; init; }
+        public bool Interp { get; init; }
+        public bool DedupOn { get; init; }
+        public int EngineIdx { get; init; }
+        public string Engine { get; init; } = "realesrgan";
+        public string Model { get; init; } = "realesr-animevideov3";
+        public bool IsRealEsrgan => Engine == "realesrgan";
+        public bool IsRealCugan => Engine == AlhPro.Core.RealCugan.EngineName;
+        public int ScaleIdx { get; init; }
+        public int Scale { get; init; }
+        public bool UseOneX { get; init; }
+        public bool UpscaleShrink1x { get; init; }
+        public double Shrink1xScale { get; init; }
+        public bool UseListFps { get; init; }
+        public int FpsMode { get; init; }
+        public double FpsOffset { get; init; }
+        public double? SingleInputFps { get; init; }
+        public VideoItem? SingleInputOwner { get; init; }
+        public string InterpModel { get; init; } = "";
+        public bool IsV4Model { get; init; }
+        public int InterpScaleIdx { get; init; }
+        public int InterpScale { get; init; }
+        public bool IsTargetFpsMode { get; init; }
+        public double? TargetFps { get; init; }
+        public int DedupModel { get; init; }
+        public int DedupAnimeIdx { get; init; }
+        public int DedupAlgo { get; init; }
+        public double AnimeHoldN { get; init; }
+        public double ContentFps { get; init; }
+        public int DedupHi { get; init; }
+        public int DedupLo { get; init; }
+        public double DedupFrac { get; init; }
+        public double DedupSadThr { get; init; }
+        public double DedupSsimThr { get; init; }
+        public double DedupThreshold { get; init; }
+        public int DedupSmartMode { get; init; }
+        public bool ManualProtectSmallMotion { get; init; }
+        public bool PhaseAlign { get; init; }
+        public bool SceneOn { get; init; }
+        public double SceneThreshold { get; init; }
+        public AlhPro.Core.SceneCutOptions? SceneCut { get; init; }
+        public bool VideoDenoiseOn { get; init; }
+        public int VideoDenoise { get; init; }
+        public int DenoiseKind { get; init; }
+        public int QualityUiIdx { get; init; }
+        public int QualityStored { get; init; }
+        public int FormatIdx { get; init; }
+        public string OutExt { get; init; } = ".mp4";
+        public int CodecIdx { get; init; }
+        public int CodecPref { get; init; }
+        public bool Mute { get; init; }
+        public bool FastMode { get; init; }
+        public MotionBlurSettings Blur { get; init; }
+        public bool PostAdjustEnabled { get; init; }
+        public int PostSharpen { get; init; }
+        public int PostClarity { get; init; }
+        public int PostUsm { get; init; }
+        public int PostDetail { get; init; }
+        public int PostEdge { get; init; }
+        public string? CustomOutDir { get; init; }
+        public int RequestedGpu { get; init; }
+        public bool WantGpuEnum => RequestedGpu >= 0;
+        public bool Anime4k1x { get; init; }
+        public bool PostFx => PostSharpen + PostClarity + PostUsm + PostDetail + PostEdge > 0;
+        public double EngineScale => UpscaleShrink1x ? Shrink1xScale : Scale;
+        public double? BlurOutputScale => Up && UpscaleShrink1x ? 1.0 : null;
+
+        public string PerfConfig => PerfMemory.Fingerprint(Engine, EngineScale, 1920, 1080, InterpScale,
+            DedupOn, VideoDenoise, PostFx, Up, Interp, TargetFps, blur: Blur, blurOutputScale: BlurOutputScale);
+
+        public bool ExpectStream(int w, int h, int gpuId, bool fastMode, bool backupApproved)
+        {
+            bool upscaleRuns = MotionBlurRouting.RunsUpscaler(Up, Scale, UpscaleShrink1x);
+            var (outW, outH) = VideoEncodeGuard.PlanOutputSize(w, h, Scale, upscaleRuns);
+            return VideoService.PlanMemoryRoute(w, h, outW, outH, upscaleRuns, UpscaleShrink1x, EngineScale,
+                Anime4k1x, Interp, Blur, gpuId, fastMode, backupApproved, Engine, Model,
+                DedupOn ? DedupModel : 0, DedupAlgo, ContentFps).Eligible;
+        }
+    }
+
+    private VideoRunSnapshot CaptureRunSnapshot(bool onlySelected, bool isPreview)
+    {
+        static string SelModelTag(ComboBox? cb, string fallback)
+        {
+            var tag = (cb?.SelectedItem as ComboBoxItem)?.Tag as string;
+            return !string.IsNullOrEmpty(tag) ? tag : fallback;
+        }
+
+        bool up = UpscaleToggle.IsChecked == true;
+        bool interp = InterpToggle.IsChecked == true;
+        bool dedupOn = DedupCheck.IsChecked == true;
+        int engineIdx = VideoEngineRadios.SelectedIndex;
+        var (engine, rawModel) = engineIdx switch
+        {
+            AlhPro.Core.EngineChoice.UiRealCugan => (AlhPro.Core.RealCugan.EngineName,
+                SelModelTag(VideoRealcuganModelCombo, AlhPro.Core.RealCugan.DefaultTag)),
+            _ => ("realesrgan", SelModelTag(VideoEsrganModelCombo, "realesr-animevideov3")),
+        };
+        string model = rawModel == AlhPro.Core.Upscale1x.RealTag ? AlhPro.Core.Upscale1x.RealEngineModel : rawModel;
+        int scaleIdx = VideoScaleRadios.SelectedIndex;
+        bool useOneX = scaleIdx == 0;
+        int scale = scaleIdx switch { 1 => 2, 2 => 3, 3 => 4, _ => 1 };
+        bool upscaleShrink1x = up && useOneX;
+        double shrink1xScale = upscaleShrink1x ? AlhPro.Core.EngineScalePolicy.Shrink1xEngineScale(engine, model) : scale;
+
+        bool useListFps = _videos.Count > 1;
+        int fpsMode = interp ? FpsModeRadios.SelectedIndex : 0;
+        double fpsOffset = useListFps && fpsMode == 1 ? FpsOffsetSlider.Value : 0.0;
+        double? singleInputFps = null;
+        if (interp && !useListFps)
+        {
+            string rawInFps = _inputFpsOwner?.FpsProbe ?? InputFpsBox.Text;
+            if (AlhPro.Core.FfprobeFps.TryParsePositiveFinite(rawInFps, out var parsedInFps))
+                singleInputFps = parsedInFps;
+        }
+
+        bool isV4Model = IsV4ModelSelected();
+        int interpScaleIdx = CurrentScaleIndex();
+        int interpScale = AlhPro.Core.InterpScaleMap.Multiplier(interpScaleIdx);
+        bool targetMode = IsTargetFpsMode();
+        double? targetFps = interp && targetMode ? SelectedTargetFps() : null;
+
+        int dedupModel = DedupModelCombo.SelectedIndex + 1;
+        int dedupAnimeIdx = DedupAnimeCombo.SelectedIndex;
+        int dedupAlgo = _algoUiToCore[Math.Clamp(DedupAlgoCombo.SelectedIndex, 0, 3)];
+        double animeHoldN = dedupModel == 2
+            ? dedupAnimeIdx switch { 0 => 2, 1 => 3, 2 => 2.5, 3 => 1.6, _ => 4 }
+            : 0;
+        double contentFps = dedupModel == 3 && dedupAlgo == 3 ? ReadContentFps() : 0;
+        bool phaseAlign = dedupModel == 2
+            ? DedupPhaseAlignAnimeCheck.IsChecked == true
+            : DedupPhaseAlignManualCheck.IsChecked == true;
+
+        bool sceneOn = SceneCheck.IsChecked == true;
+        double sceneThr = AlhPro.Core.SceneThresholdMap.Snap(SceneSlider.Value);
+        AlhPro.Core.SceneCutOptions? sceneCut = sceneOn && interp
+            ? new AlhPro.Core.SceneCutOptions(sceneThr)
+            : null;
+
+        bool videoDenoiseOn = DenoiseToggle.IsChecked == true;
+        int videoDenoise = videoDenoiseOn ? AlhPro.Core.DenoiseStrengthOrder.ToPipeline(DenoiseStrengthIndex()) : 0;
+        int denoiseKind = DenoiseKindCombo?.SelectedIndex ?? 0;
+
+        int qualityUiIdx = QualityCombo.SelectedIndex;
+        if (AlhPro.Core.VideoQualityPolicy.IsProUiIndex(qualityUiIdx))
+        {
+            qualityUiIdx = AlhPro.Core.VideoQualityPolicy.DefaultUiIndex;
+            _suppressEvents = true;
+            try { QualityCombo.SelectedIndex = qualityUiIdx; }
+            finally { _suppressEvents = false; }
+            if (BitrateRow != null) BitrateRow.Visibility = Visibility.Collapsed;
+            if (BitrateBox != null) BitrateBox.Text = "";
+        }
+        int qualityStored = AlhPro.Core.VideoQualityPolicy.NormalizeStored(
+            AlhPro.Core.VideoQualityPolicy.UiIndexToStored(qualityUiIdx));
+
+        int formatIdx = FormatCombo.SelectedIndex;
+        int codecIdx = CodecCombo.SelectedIndex;
+        bool postAdjustEnabled = PostAdjustToggle?.IsChecked == true;
+
+        return new VideoRunSnapshot
+        {
+            OnlySelected = !isPreview && onlySelected,
+            Up = up,
+            Interp = interp,
+            DedupOn = dedupOn,
+            EngineIdx = engineIdx,
+            Engine = engine,
+            Model = model,
+            ScaleIdx = scaleIdx,
+            Scale = scale,
+            UseOneX = useOneX,
+            UpscaleShrink1x = upscaleShrink1x,
+            Shrink1xScale = shrink1xScale,
+            UseListFps = useListFps,
+            FpsMode = fpsMode,
+            FpsOffset = fpsOffset,
+            SingleInputFps = singleInputFps,
+            SingleInputOwner = _inputFpsOwner,
+            InterpModel = SelectedInterpModel,
+            IsV4Model = isV4Model,
+            InterpScaleIdx = interpScaleIdx,
+            InterpScale = interpScale,
+            IsTargetFpsMode = targetMode,
+            TargetFps = targetFps,
+            DedupModel = dedupModel,
+            DedupAnimeIdx = dedupAnimeIdx,
+            DedupAlgo = dedupAlgo,
+            AnimeHoldN = animeHoldN,
+            ContentFps = contentFps,
+            DedupHi = (int)DedupHiSlider.Value,
+            DedupLo = (int)DedupLoSlider.Value,
+            DedupFrac = DedupFracSlider.Value,
+            DedupSadThr = DedupSadSlider.Value,
+            DedupSsimThr = DedupSsimSlider.Value,
+            DedupThreshold = DedupSceneSlider.Value,
+            DedupSmartMode = DedupSmartCombo.SelectedIndex,
+            ManualProtectSmallMotion = ManualProtectSmallMotionCheck.IsChecked == true,
+            PhaseAlign = phaseAlign,
+            SceneOn = sceneOn,
+            SceneThreshold = sceneThr,
+            SceneCut = sceneCut,
+            VideoDenoiseOn = videoDenoiseOn,
+            VideoDenoise = videoDenoise,
+            DenoiseKind = denoiseKind,
+            QualityUiIdx = qualityUiIdx,
+            QualityStored = qualityStored,
+            FormatIdx = formatIdx,
+            OutExt = formatIdx == 1 ? ".mkv" : ".mp4",
+            CodecIdx = codecIdx,
+            CodecPref = codecIdx == 1 ? 2 : 0,
+            Mute = MuteCheck.IsChecked == true,
+            FastMode = FastModeCheck.IsChecked == true,
+            Blur = SelectedBlur,
+            PostAdjustEnabled = postAdjustEnabled,
+            PostSharpen = postAdjustEnabled ? (int)SharpenSlider.Value : 0,
+            PostClarity = postAdjustEnabled ? (int)ClaritySlider.Value : 0,
+            PostUsm = postAdjustEnabled ? (int)UsmSlider.Value : 0,
+            PostDetail = postAdjustEnabled ? (int)DetailSlider.Value : 0,
+            PostEdge = postAdjustEnabled ? (int)PostEdgeSlider.Value : 0,
+            CustomOutDir = _customOutDir,
+            RequestedGpu = AppSettings.GpuIndex,
+        };
+    }
+
+    private static double EstimateTrimmedDuration(VideoItem item, double duration)
+    {
+        double start = item.TrimStart > 0.02 ? item.TrimStart : 0;
+        double end = item.TrimEnd > 0.02 && item.TrimEnd < duration - 0.02 ? item.TrimEnd : duration;
+        return Math.Max(0, end - start);
+    }
+
     /// <summary>「开始处理」前的诊断卡片:扫描输入视频,估算【预计占用临时盘】与【预计耗时】,
     /// 命中硬风险(会爆盘 / 高倍率补帧+资源紧 / 弱设备走CPU)才弹卡片给出建议。用户点「取消/改参数」则不启动(返回 false)。
     /// 复用 VideoService.Probe* 与 EstimateProcessSeconds,占盘公式与 C3 临时盘预检一致。</summary>
-    private async Task<bool> ShowPreflightDiagAsync(VideoItem[] items, CancellationToken ct)
+    private async Task<bool> ShowPreflightDiagAsync(VideoItem[] items, CancellationToken ct, VideoRunSnapshot snap, Action? onEnableCompat = null)
     {
         try
         {
-            bool interpOn = InterpToggle.IsChecked == true;
-            bool upOn = UpscaleToggle.IsChecked == true;
-            bool dedupOn = DedupCheck.IsChecked == true;
-            int interpScale = AlhPro.Core.InterpScaleMap.Multiplier(CurrentScaleIndex());
-            int engIdx = VideoEngineRadios.SelectedIndex;
-            var (engine, preModel) = CurrentEngineModelForDisplay();   // 视频页两选一:realesrgan / realcugan(唯一来源)
-            // 倍率:0=1x(超分后缩回) 1=2x 2=3x 3=4x
-            int scale = VideoScaleRadios.SelectedIndex switch { 1 => 2, 2 => 3, 3 => 4, _ => 1 };
-            bool upscaleShrink1x = VideoScaleRadios.SelectedIndex == 0;
-            // 1x 缩回按所选模型的真实原生倍率(4x-only→4、animevideov3/Real-CUGAN→2),与 VideoService 同口径。
-            double shrink1xScale = upscaleShrink1x
-                ? AlhPro.Core.EngineScalePolicy.Shrink1xEngineScale(engine, preModel)
-                : scale;
-            if (upOn && upscaleShrink1x) scale = (int)Math.Max(2, Math.Round(shrink1xScale));
+            bool interpOn = snap.Interp, upOn = snap.Up, dedupOn = snap.DedupOn;
+            int interpScale = snap.InterpScale;
             bool highRate = interpScale >= 4;   // 4x 及以上
-            bool fastModeNow = FastModeCheck.IsChecked == true;   // 只有给"批大小"估算用,别在后台线程读控件
+            bool fastModeNow = snap.FastMode;
+            double? targetFpsNow = snap.TargetFps;
+            int gpuId = EngineService.ResolveEngineGpu(snap.RequestedGpu);
+            string perfConfig = snap.PerfConfig;
+            bool preferMemory = true;
             double totalSec = 0, peakNeedGB = 0;
             // 【2026-11-25 用户反馈「多个视频就提示过 100G」】占盘口径 = **峰值**,不是总和:
             // 多个视频是**一个一个跑**,每片跑完 `VideoService` 的 finally 立刻删掉临时帧,
@@ -17155,31 +17597,34 @@ if (flag3 != _twoFileBoth)
                         // 输出尺寸口径与内联红字(RefreshVideoOutSpec)完全一致:超分开启且非 1x 缩回 → 源×倍率;
                         // 1x 缩回 → 源尺寸(补帧只改帧率,不影响尺寸)。
                         int outW = w, outH = h;
-                        if (upOn)
+                        if (upOn && !snap.UpscaleShrink1x)
                         {
-                            if (!upscaleShrink1x)
-                            {
-                                outW = (int)Math.Round((double)w * scale); outH = (int)Math.Round((double)h * scale);
-                            }
+                            outW = w * snap.Scale;
+                            outH = h * snap.Scale;
                         }
+                        bool expectStream = snap.ExpectStream(w, h, gpuId, fastModeNow, backupApproved: false);
+                        preferMemory &= expectStream;
                         // 按【总像素】判定(3840×2160≈829 万),不按单边 —— 否则 10×33333 这类极端宽高比会误报。
                         // 尺寸探测与时长无关,所以这条判定放在"时长未知就跳过"之前:内联红字同样只看尺寸,
                         // 时长探不出来的视频也超 4K,漏掉它两处提示就不一致了。
                         if (outW > 0 && outH > 0 && (double)outW * outH > 3840.0 * 2160.0)
                             over4k.Add($"{it.Name}({outW}×{outH})");
                         if (dur <= 0) continue;   // 时长未知:下面两项估算(耗时/占盘)都依赖时长
+                        dur = EstimateTrimmedDuration(it, dur);
                         double fps = 30;
                         try { if (double.TryParse(VideoService.ProbeFps(it.Path, ct), NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pf) && pf > 0) fps = pf; } catch { }
                         // 【H · 2026-09-13 / 2026-09-16 清理】阶段顺序不再由界面自己算,ETA 也不接受顺序形参:
                         // 真正生效的顺序由 AlhPro.Core.PipelineOrderPlan.Decide(...) 在处理途中判定,
                         // ETA 按旧顺序(回退值)估 —— 界面既无从传错、也无法另写一份判据。
+                        string perfKey = VideoBatchTiming.HistoryKey(perfConfig, expectStream);
                         totalSec += VideoService.EstimateProcessSeconds(dur, fps, w, h,
-                            upOn, scale, engine, interpOn, interpScale, dedupOn, 0, postFx: false,
-                            freeRamGB: SafeRender.FreeRamGB);   // 传空闲内存 → 估算里计入"每批引擎启动开销 × 批数"
+                            upOn, snap.EngineScale, snap.Engine, interpOn, interpScale, dedupOn,
+                            snap.VideoDenoise, snap.PostFx, SafeRender.FreeRamGB, historyKey: perfKey,
+                            blur: snap.Blur, blurOutputScale: snap.BlurOutputScale, blurTargetFps: targetFpsNow);
                         // 占盘:直接调处理端守门用的**同一个**函数(唯一口径)。
                         // 以前这里手写第二份公式(漏了补帧直出 JPG 的 3.1 倍、也漏了每批并存帧),
                         // 两个数字必然对不上 —— 界面说「装得下」、处理端却拒绝,或反过来。
-                        double outMult = upOn ? (upscaleShrink1x ? shrink1xScale : Math.Max(1.0, scale)) : 1.0;
+                        double outMult = upOn ? snap.EngineScale : 1.0;
                         long baseFrames = (long)Math.Ceiling(Math.Max(1.0, dur * fps));
                         // 【2026-11-27 审查发现】这里以前把 batchFrames 传 0,漏了「一批里同时占盘的两侧」;
                         // 而处理端守门用的是真实批大小(VideoService.cs 的 perfBatchFrames,上限 700 帧)。
@@ -17395,15 +17840,13 @@ if (flag3 != _twoFileBoth)
 
             bool weakGpu = SafeRender.Profile == SafeRender.DeviceProfile.UltraLow
                 || CurrentIsIntegratedGpu() || SafeRender.TotalVramGB < 6.5;
-            bool resourceRisk = interpOn && (highRate || (SelectedTargetFps() is { } tfRes && tfRes >= 90))
+            bool resourceRisk = interpOn && (highRate || (targetFpsNow is { } tfRes && tfRes >= 90))
                 && weakGpu;
             // 【2026-10-17 用户裁决】4GB 显存一档("能跑但慢")只留黄字;卡片只给
             // 显存<4GB / 只有核显 / 确认没有 GPU 的机器(判据见 SafeRender.NeedsStartCardForWeakDevice)。
-            bool weakDevice = SafeRender.NeedsStartCardForWeakDevice && FastModeCheck.IsChecked != true;
+            bool weakDevice = SafeRender.NeedsStartCardForWeakDevice && !fastModeNow;
 
             // 无硬风险 → 不弹,直接开始
-            bool preferMemory = VideoService.MemoryVideoEnabled && !fastModeNow &&
-                (!upOn || preModel != "anime4k") && (!(upOn || interpOn) || CurrentGpuId >= 0);
             if (preferMemory) diskRisk = false; // 文件路线会在真正拆帧前按实际空间再核查
             if (!diskRisk && !resourceRisk && !weakDevice) return true;
 
@@ -17464,7 +17907,7 @@ if (flag3 != _twoFileBoth)
                 }
                 catch { }
             }
-            bool offerCompatibility = FastModeCheck.IsChecked != true && (resourceRisk || weakDevice);
+            bool offerCompatibility = !fastModeNow && (resourceRisk || weakDevice);
             if (resourceRisk)
                 lines.Add(offerCompatibility
                     ? "高倍率补帧可能耗尽显存。建议开启兼容模式，或降低补帧倍率或目标帧率。"
@@ -17503,6 +17946,7 @@ if (flag3 != _twoFileBoth)
             if (shownDiag && r == Microsoft.UI.Xaml.Controls.ContentDialogResult.Secondary)
             {
                 FastModeCheck.IsChecked = true;   // 一键开启兼容模式(源头降资源)
+                onEnableCompat?.Invoke();
                 Log("⚠ 已开启「兼容模式」(降低分块/批大小,处理更稳)。");
                 if (CompatHint != null) CompatHint.Text = "⚠ 已开启「兼容模式」:降低分块/批大小,处理更稳更省资源。";
                 if (CompatHintPanel != null) CompatHintPanel.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
@@ -17581,12 +18025,14 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         public IProgress<(int pct, string msg)> Progress = null!;
         public CancellationToken Token;
         /// <summary>预览结束交回临时成片路径;跑失败时为异常;参数校验没通过/被取消 → 永不完成。</summary>
-        public TaskCompletionSource<string> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<PreviewResult> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // 预览不该改动右侧列表里这一项的显示状态(完成标记/进度),收尾时按这三个值原样还原
         public string SavedStatus = "";
         public string SavedEta = "";
         public double SavedProgress;
     }
+
+    private sealed record PreviewResult(string Path, string? SourceColorSummary);
 
     /// <summary>当前正在跑的预览(null = 不是预览):让「暂停/恢复」在预览期间失效(预览不接受暂停)。</summary>
     private PreviewRun? _previewRun;
@@ -17595,7 +18041,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
     /// 用当前界面参数真跑一小段,返回临时成片路径。失败抛异常;参数校验没通过/被取消 → 返回 null。
     /// 复用 RunBatchAsync ⇒ 预览与「开始处理」逐字同参数、同流程。
     /// </summary>
-    private async Task<string?> RunPreviewAsync(VideoItem item, double startSec, double lengthSec,
+    private async Task<PreviewResult?> RunPreviewAsync(VideoItem item, double startSec, double lengthSec,
         IProgress<(int pct, string msg)> progress, CancellationToken token)
     {
         // 【2026-09-23 修 B2】这两条早退原来**一声不吭**(连日志都没有),而调用方却提示用户
@@ -17654,6 +18100,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
     /// </summary>
     private async Task RunBatchCoreAsync(PreviewRun? pv)
     {
+        if (_running) return;
         // 只处理选中的项(勾选后):否则处理全部未完成的(已完成/灰色的默认跳过,不重复跑;点「重新激活」可调起)
         // (预览只跑用户点中的那一个视频,「只处理选中的项目」这个开关对它没有意义)
         bool onlySelected = pv == null && SelectedOnlyCheck.IsChecked == true;
@@ -17661,6 +18108,22 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             ? new[] { pv.Item }
             : (onlySelected ? VideoList.SelectedItems.Cast<VideoItem>() : _videos)
                 .Where(v => !v.IsDone).ToArray();
+        // 在任何第一个 await（弹窗、设备枚举、预检）之前一次性采集不可变快照并取得互斥锁与令牌，
+        // 避免校验与实际处理读取不同时刻的参数，并确保所有早退路径由统一 finally 释放状态。
+        var snap = CaptureRunSnapshot(onlySelected, pv != null);
+        _running = true;
+        _runItems = items;
+        var runPause = _runPause = new VideoService.VideoRunPause();
+        RunBtn.IsEnabled = false;
+        var cts = pv != null
+            ? CancellationTokenSource.CreateLinkedTokenSource(pv.Token)
+            : new CancellationTokenSource();
+        _cts = cts;
+        CancelBtn.IsEnabled = true;
+
+        int okCount = 0, failCount = 0;
+        try
+        {
         if (onlySelected && items.Length == 0)
         {
             string hint = VideoList.SelectedItems.Count == 0
@@ -17677,44 +18140,37 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             await ShowPauseHintAsync(hint);
             return;
         }
-        if (_running) return;
         var inv = CultureInfo.InvariantCulture;
-        var up = UpscaleToggle.IsChecked == true;
-        var interp = InterpToggle.IsChecked == true;
-        var dedupOn = DedupCheck.IsChecked == true;
-        if (!up && !interp && !dedupOn)
+        var up = snap.Up;
+        var interp = snap.Interp;
+        var dedupOn = snap.DedupOn;
+        if (snap.Blur.Active) Log($"运动模糊 {snap.Blur.BasicDescription}");
+        if (MotionBlurRouting.RequiresGpu(snap.Blur, snap.RequestedGpu))
         {
-            Log("请至少启用一项处理（超分、补帧或去重）");
+            if (pv != null) throw new InvalidOperationException(CpuBlurMessage);
+            Log("⚠ " + CpuBlurMessage);
+            VideoStatus.Text = CpuBlurMessage;
+            await ShowPauseHintAsync(CpuBlurMessage);
+            return;
+        }
+        if (!up && !interp && !dedupOn && !snap.Blur.Active)
+        {
+            Log("请至少启用一项处理（超分、补帧、去重或运动模糊）");
             return;
         }
         // 【用户裁决:帧率框不许留空】选了「指定帧率」却没填(或填了非正数)→ 拦下并说清,不静默当"按倍率"跑。
-        // 放在这里(而不是只靠置灰按钮)是因为用户可能先填了值再清空 —— 那种情况下按钮仍可点。
-        if (interp && IsTargetFpsMode() && SelectedTargetFps() is null)
+        if (interp && snap.IsTargetFpsMode && snap.TargetFps is null)
         {
             Log("⚠ 输出帧率选了「指定帧率」但没填数值 —— 请填一个目标帧率(如 60 / 120),或改回「按倍率」。");
             await ShowPauseHintAsync("输出帧率选了「指定帧率」,但输入框是空的。\n请填一个目标帧率(如 60 / 120),或改回「按倍率」。");
             return;
         }
-        // 超分前置校验:按当前选中的引擎、模型和倍率精确核对 ncnn 程序/配套权重。
-        // 只查当前选择所需组件(无关引擎/其它倍率权重不拦;Anime4K 着色器不要求 Real-ESRGAN exe/权重;不新增纯 ONNX 通道)。
+        // 超分前置校验:使用快照中的引擎、模型和倍率精确核对 ncnn 程序/配套权重。
         if (up)
         {
-            string selEngine = SelectedEngineName;
-            string selModel;
-            if (SelectedEngineIsRealCugan)
-            {
-                selModel = (VideoRealcuganModelCombo?.SelectedItem as Microsoft.UI.Xaml.Controls.ComboBoxItem)?.Tag as string ?? "";
-                if (string.IsNullOrEmpty(selModel)) selModel = AlhPro.Core.RealCugan.DefaultTag;
-            }
-            else
-            {
-                selModel = (VideoEsrganModelCombo?.SelectedItem as Microsoft.UI.Xaml.Controls.ComboBoxItem)?.Tag as string ?? "";
-                if (string.IsNullOrEmpty(selModel)) selModel = "realesr-animevideov3";
-            }
-            if (selModel == AlhPro.Core.Upscale1x.RealTag)
-                selModel = AlhPro.Core.Upscale1x.RealEngineModel;
-            // 与主流程 RunBatchCoreAsync 的 scale 映射同源:1x 档真实超分倍率由 EngineScalePolicy.Decide 定。
-            double targetScale = VideoScaleRadios.SelectedIndex switch { 1 => 2, 2 => 3, 3 => 4, _ => 1 };
+            string selEngine = snap.Engine;
+            string selModel = snap.Model;
+            double targetScale = snap.Scale;
             var selCheck = DeviceUpscaleAvailability.CheckVideoUpscaleSelection(selEngine, selModel, targetScale);
             string? selIssue = AlhPro.Core.UpscaleComponentAvailability.FormatVideoSelectionMessage(selEngine, selCheck);
             if (selIssue != null)
@@ -17734,75 +18190,38 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 return;
             }
         }
-        // 设备提示(仅"提示",不改用户设置):【2026-09-26 修 · 依据用户诊断包 ALHPro_Diag_20260926_1704】
-        //   原先这里是一句 `if (Profile == UltraLow || !VulkanCheck.GpuAvailable) Log("⚠ 无 GPU/弱设备:
-        //   视频超分/补帧将用 CPU 计算…")` —— **把两件不同的事混成一句话**:
-        //     ① 真的没有可用 GPU(那时才走 CPU);
-        //     ② 设备偏弱(UltraLow 的另一半语义:显存<3GB 或内存标称<8GB)—— 超分/补帧照旧走 GPU。
-        //   那台 GTX 1050 Ti 机 GPU 探测通过、RIFE 走 官方 GPU 引擎、DirectML 也建会话成功,用户却读到
-        //   「无 GPU…将用 CPU 计算」⇒ 观感就是"10 系显卡检测不到"。现在文案由 SafeRender.DeviceHintText
-        //   统一给(纯函数、有定点案例):**只有"没有可用 GPU"才允许说"将用 CPU"**,偏弱就只说偏弱。
-        //   【判据收紧 · 2026-10-17 再修】"没有可用 GPU"必须**自检给出结论**且结论是不可用才成立。
-        //   上一版写成 `Done && !GpuAvailable`,而 `Done` 在探测【进入时】就为 true、`GpuAvailable` 要等
-        //   引擎枚举完才有值 ⇒ 启动早期把"还不知道"读成"确定没有 GPU":用户真机日志里同一秒先出现
-        //   「⚠ 检测到设备配置较低(未检测到可用 GPU(Vulkan))」,紧接着才是「补枚举成功/GPU 引擎可用」。
-        //   现在统一走 VulkanCheck.NoComputeDeviceDetected(= Vulkan 不可用 **且** DirectML 也不可用):
-        //   光 Vulkan 挂掉不许说"将用 CPU",那种机器上 ONNX(DirectML)照旧跑 GPU。
-        if (AppSettings.GpuIndex >= 0 && ALHPro.VulkanCheck.Devices.Count == 0)
-            await Task.Run(() => ALHPro.VulkanCheck.EnsureEnumerated(3000));
+        // 设备提示:仅当尚未完成枚举且选中 GPU 时等待，返回后立刻检查取消。
+        if (snap.WantGpuEnum && ALHPro.VulkanCheck.Devices.Count == 0 && (!ALHPro.VulkanCheck.Done || !ALHPro.VulkanCheck.ProbeConcluded))
+            await Task.Run(() => ALHPro.VulkanCheck.EnsureEnumerated(3000)).WaitAsync(cts.Token);
+        cts.Token.ThrowIfCancellationRequested();
         bool noGpu = ALHPro.VulkanCheck.NoComputeDeviceDetected;
         string devHint = SafeRender.DeviceHintText(noGpu, SafeRender.Profile, SafeRender.WeakDeviceReason);
         if (devHint.Length > 0) Log(devHint);
-        // 高倍率补帧与显存风险统一放在批处理的开始前诊断中，短预览不再额外弹窗。
         // ===== Real-ESRGAN 在本机 GPU 上【实测】跑不通时提前提示 =====
-        // 【不再按型号猜】原先这里是 "IsBlackwellGpu() 就弹窗",等于 50 系一律假定不兼容:
-        // 引擎路由已改成真机探测(EngineService.EnsureNcnnProbeAsync),提示也必须以【实测结论】为准 ——
-        // 只有已经测出"这台机的 realesrgan ncnn 不可用"(TryGetNcnnVerdict == false)才弹窗;
-        // 没测过就交给运行时探测去定并明确告知,避免"先弹窗说不兼容、结果实测跑得通"的说反话。
-        int curGpuBeforeRun = CurrentGpuId;
-        if (up && SelectedEngineIsReal
+        int curGpuBeforeRun = EngineService.ResolveEngineGpu(snap.RequestedGpu);
+        if (up && snap.IsRealEsrgan
             && curGpuBeforeRun >= 0
             && EngineService.TryGetNcnnVerdict("realesrgan", curGpuBeforeRun) == false)
         {
-            // 【2026-09-25 视频页移除 waifu2x 后】这里原来"好的 = 换成 waifu2x";现在视频页只有
-            // Real-ESRGAN / Real-CUGAN **两支都是 官方 GPU 引擎**,换过去在同一张卡上大概率同样跑不通
-            // ⇒ 不再拿"换引擎"当出路:这个对话框只如实告知"会自动改用 ONNX 稳定引擎"。
             await AskBlackwellOldEngineAsync("Real-ESRGAN");
         }
-        // 【2026-12-21】极高画质 / 自定义码率为专业版功能：界面点击已拦截回滚；
-        // 这里再做一次兜底归一化，确保任何异常状态都不会把专业版档位带进导出参数。
-        if (AlhPro.Core.VideoQualityPolicy.IsProUiIndex(QualityCombo.SelectedIndex))
-        {
-            _suppressEvents = true;
-            try { QualityCombo.SelectedIndex = AlhPro.Core.VideoQualityPolicy.DefaultUiIndex; }
-            finally { _suppressEvents = false; }
-            if (BitrateRow != null) BitrateRow.Visibility = Visibility.Collapsed;
-            if (BitrateBox != null) BitrateBox.Text = "";
-        }
+        cts.Token.ThrowIfCancellationRequested();
 
         var multi = pv == null && items.Length > 1;   // 预览永远是单视频:不建独立批次输出文件夹
 
-        // 手动-内容帧率采样:输入留空 → 在 _running 置真【之前】拦截(防止界面永久长时间无响应)
+        // 手动-内容帧率采样:输入留空 → 拦截(均来自同一份快照)
+        if (dedupOn && snap.DedupModel == 3 && snap.DedupAlgo == 3 && snap.ContentFps <= 0)
         {
-            var dOn2 = DedupCheck.IsChecked == true;
-            var dModel2 = DedupModelCombo.SelectedIndex + 1;
-            var dAlgo2 = _algoUiToCore[Math.Clamp(DedupAlgoCombo.SelectedIndex, 0, 3)];
-            if (dOn2 && dModel2 == 3 && dAlgo2 == 3 &&
-                ReadContentFps() <= 0)
-            {
-                Log("手动-内容帧率采样:请先填写素材真实内容帧率(如 12);也可用快捷按钮按源帧率算,或改用「动漫模式」选一拍N");
-                return;
-            }
+            Log("手动-内容帧率采样:请先填写素材真实内容帧率(如 12);也可用快捷按钮按源帧率算,或改用「动漫模式」选一拍N");
+            return;
         }
-        var fpsOffset = 0.0;
+        var fpsOffset = snap.FpsOffset;
 
-        VideoService.LastDedupReport = null;   // 清掉上次的报告,避免误显示
-
-        // 多视频:自动创建独立输出文件夹(避免文件混杂)——创建/校验必须在 _running=true 之前(早退不长时间无响应)
+        // 多视频:自动创建独立输出文件夹(避免文件混杂)
         // 预览:输出到 %TEMP%\ALHPro\preview(跑完交回界面播放、随后删除),绝不往素材目录里扔文件
         var baseDir = pv != null
             ? Path.Combine(VideoService.PickTempRoot(), "ALHPro", "preview")
-            : (_customOutDir ?? Path.GetDirectoryName(items[0].Path)!);
+            : (snap.CustomOutDir ?? Path.GetDirectoryName(items[0].Path)!);
         if (multi)
         {
             baseDir = Path.Combine(baseDir, $"视频输出_{DateTime.Now:yyyyMMdd_HHmmss}");
@@ -17825,27 +18244,71 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             }
             return;
         }
-        VideoService.LastDedupShort = null;
-        // 开始前诊断卡片(硬风险:会爆盘/高倍率补帧+资源紧/弱设备):用户取消则不启动。
-        // 先置 _running=true + 禁用 RunBtn,防止诊断扫描(非模态长await)期间用户再次点击并发启动。
-        _running = true;
-        _runItems = items;
-        RunBtn.IsEnabled = false;
-        var cts = pv != null
-            ? CancellationTokenSource.CreateLinkedTokenSource(pv.Token)
-            : new CancellationTokenSource();
-        _cts = cts;
-        CancelBtn.IsEnabled = true;
+        var engine = snap.Engine;
+        var model = snap.Model;
+        bool upscaleShrink1x = snap.UpscaleShrink1x;
+        bool anime4k1x = false;   // 1x 修复档:走 Anime4K 着色器(探测通过才置 true)
+        var scale = snap.Scale;
+        int? outWidth = null, outHeight = null;
+        double shrink1xScale = snap.Shrink1xScale;
+        var scaleLabel = upscaleShrink1x ? $"1x({shrink1xScale:0.##}x超分后缩回)" : $"{scale:0.##}x";
+        // ===== Item 33:1x 档全模型放开 =====
+        //   · 选「动漫 · Anime4K 修复」且着色器探测通过 ⇒ libplacebo 着色器原分辨率修复+锐化(不放大、不缩回);
+        //   · 选 Anime4K 但探测失败 ⇒ 回退官方 realesr-animevideov3 按 2x 超分后缩回(并写日志);
+        //   · 选其他免费模型(Real-ESRGAN 5 支 / Real-CUGAN 3 支) ⇒ 严格保留所选 engine/model,
+        //     按各自原生倍率(4x-only→4x、animevideov3/Real-CUGAN→2x)超分后高质量缩回原尺寸。
+        if (snap.UseOneX && up)
+        {
+            bool wantAnime4k = AlhPro.Core.Upscale1x.UsesAnime4kShader(model);
+            if (wantAnime4k && await EngineService.EnsureAnime4kProbeAsync(cts.Token))
+            {
+                anime4k1x = true;
+                upscaleShrink1x = false;
+                try { Log($"1x 修复:{AlhPro.Core.Anime4k.DisplayName} 着色器可用 ⇒ 本批在原分辨率做修复+锐化(不放大、不缩回)"); } catch { }
+            }
+            else
+            {
+                anime4k1x = false;
+                upscaleShrink1x = true;
+                if (wantAnime4k)
+                {
+                    // Anime4K 着色器失败 ⇒ 回退官方 realesr-animevideov3 按 2x 超分缩回。
+                    // 回退前用同一套选择判定核对 Real-ESRGAN exe 与 x2 成对权重;缺任一项就停下(避免 exit=0 无效画面)。
+                    var fallbackCheck = DeviceUpscaleAvailability.CheckVideoUpscaleSelection(
+                        "realesrgan", AlhPro.Core.Upscale1x.RealEngineModel, 2.0);
+                    string? fallbackIssue = AlhPro.Core.UpscaleComponentAvailability.FormatVideoSelectionMessage(
+                        "realesrgan", fallbackCheck);
+                    if (fallbackIssue != null)
+                    {
+                        await ShowPauseHintAsync(fallbackIssue);
+                        return;
+                    }
+                    // Anime4K 着色器不可用:Tag `anime4k` 不是真权重,必须换成官方 realesr-animevideov3 回退。
+                    model = AlhPro.Core.Upscale1x.RealEngineModel;
+                }
+                shrink1xScale = AlhPro.Core.EngineScalePolicy.Shrink1xEngineScale(engine, model);
+                if (wantAnime4k)
+                {
+                    try { Log($"⚠ 本机 Anime4K 着色器不可用(需要可用的 Vulkan 显卡/libplacebo)⇒ 本批自动改为「按 {shrink1xScale:0.##}x 超分后缩回原尺寸」(用的是官方模型 {AlhPro.Core.Upscale1x.RealEngineModel})"); } catch { }
+                }
+                else
+                {
+                    try { Log($"1x 修复:按 {shrink1xScale:0.##}x 超分后缩回原尺寸(模型 {model})"); } catch { }
+                }
+            }
+            // 诊断、预览、正式估时和处理全部消费同一次探测结果。
+            snap = snap with { Model = model, Anime4k1x = anime4k1x, UpscaleShrink1x = upscaleShrink1x, Shrink1xScale = shrink1xScale };
+            scaleLabel = anime4k1x ? "1x(Anime4K 修复)" : $"1x({shrink1xScale:0.##}x超分后缩回)";
+        }
+        bool fastNow = snap.FastMode;
         bool startUp = true;
         // 前置诊断卡片(爆盘/资源紧/弱设备)只对正式批处理有意义:预览就一小段,先问一堆风险只会碍事
         if (pv == null)
         {
-            try { startUp = await ShowPreflightDiagAsync(items, cts.Token).ConfigureAwait(true); }
+            try { startUp = await ShowPreflightDiagAsync(items, cts.Token, snap, () => fastNow = true).ConfigureAwait(true); }
             catch { startUp = true; }
         }
         if (!startUp || cts.IsCancellationRequested) return;
-        _paused = false;
-        _resumeTcs = null;
         // 预览:不动列表里该项的进度/状态(那是正式处理的显示位,预览改它会让用户以为已经处理完了)
         if (pv == null)
             foreach (var it in items) { it.Progress = 0; it.StatusText = ""; it.EtaText = ""; }   // 重跑时清掉上次状态
@@ -17869,170 +18332,56 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         var vfrSnapshot = items.ToDictionary(it => it, it => !it.VfrKnown || it.IsVfr);
         var customFpsSnapshot = items.ToDictionary(it => it, it => it.CustomFps);
 
-        // 从下拉 Tag 取模型名(Content 含体量/快慢展示,Tag 才是纯模型名)
-        string SelModel(ComboBox cb, string fallback)
+        // 全部处理参数严格消费开跑前采集的同一份快照，不再二次回读 UI 控件。
+        double? inFps = snap.SingleInputFps;
+        int fpsMode = snap.FpsMode;
+        bool useListFps = snap.UseListFps;
+        if (!useListFps && inFps != null && snap.SingleInputOwner != null && !ReferenceEquals(snap.SingleInputOwner, items[0]))
         {
-            var it = cb.SelectedItem as ComboBoxItem;
-            var tag = it?.Tag as string;
-            return !string.IsNullOrEmpty(tag) ? tag : fallback;
+            Log($"⚠ 「输入帧率」框里的 {inFps:0.##}fps 是视频「{snap.SingleInputOwner.Name}」的探测值,与本次要处理的「{items[0].Name}」不是同一个 —— 已忽略,改按本视频自身帧率自动探测。");
+            inFps = null;
         }
-        // 分支用 AlhPro.Core.EngineChoice 的**常量**、禁止写死数字:索引与 XAML 项顺序必须一致
-        // (两处不一致会出现"界面说 A、实跑 B"——本仓库最忌讳的那类静默错位)。
-        // 【2026-09-25】视频页只剩两项:Real-ESRGAN(0) / Real-CUGAN(1) —— waifu2x 那一支已删除。
-        var (engine, model) = VideoEngineRadios.SelectedIndex switch
-        {
-            // Real-CUGAN(界面第二项)。Tag 形如 `models-se:-1`,
-            // 由 AlhPro.Core.RealCugan 解析成 `-m <权重目录> -n <降噪档>`;默认走保守档。
-            AlhPro.Core.EngineChoice.UiRealCugan => (AlhPro.Core.RealCugan.EngineName,
-                  SelModel(VideoRealcuganModelCombo!, AlhPro.Core.RealCugan.DefaultTag)),
-            // Real-ESRGAN(界面上排第一,也是默认):从模型下拉 Tag 读模型名(默认 realesr-animevideov3)
-            _ => ("realesrgan", SelModel(VideoEsrganModelCombo, "realesr-animevideov3")),
-        };
-        // 【Rev10】(2026-10-14 更新)「现实 · 1x 修复」**不是真模型**:它内部按 2x 跑再缩回原尺寸
-        //   ⇒ 下发给引擎的必须是真正的权重名,否则引擎会去找一个不存在的模型(找不到权重时 exit=0、只出无效画面
-        //     —— 本仓库踩过)。它原来借自训的 alhpro-real2x,那支已按用户要求删除 ⇒
-        //     Upscale1x.RealEngineModel 现指官方 realesr-animevideov3(见那边的类注释:官方唯一带原生 2x 权重的)。
-        if (model == AlhPro.Core.Upscale1x.RealTag)
-            model = AlhPro.Core.Upscale1x.RealEngineModel;
-        // 视频降噪由现有「启用视频降噪 + 强度(弱/中/强)」统一驱动,不再单开一个 waifu2x 专用下拉(割裂):
-        // 【2026-09-25】waifu2x 分支保留在管线里(图片页 / 旧预设在用),但**视频页选不到它** ⇒
-        // 视频任务的降噪一律走拆帧滤镜链(waifu2x 自带降噪档只在图片页出现)。
-        // 拆帧阶段 nlmeans。映射与执行都在 VideoService 里完成。
-        // 倍率:0=1x 修复(Anime4K,不变尺寸) 1=2x 2=3x 3=4x(第 5 项「自定义分辨率」已于 2026-09-25 移除)
-        bool upscaleShrink1x = false;
-        bool anime4k1x = false;   // 1x 修复档:走 Anime4K 着色器(探测通过才置 true,见下方 RunBatchAsync 里的探测)
-        var scale = VideoScaleRadios.SelectedIndex switch
-        {
-            1 => 2,
-            2 => 3,
-            3 => 4,
-            _ => 1,
-        };
-        // 【2026-09-25】自定义分辨率已移除 ⇒ outWidth/outHeight 恒为 null
-        // (ProcessVideoAsync 的这两个参数保留 —— 管线本身仍支持"缩放到指定尺寸",1x 缩回也在用同一套)。
-        int? outWidth = null, outHeight = null;
-        if (VideoScaleRadios.SelectedIndex == 0)
-        {
-            // 1x 修复:Anime4K 走原分辨率着色器;其他免费模型按各自原生倍率超分后缩回原尺寸。
-            // 先按"缩回路线"打底,RunBatchAsync 的 1x 块里仅在选 Anime4K 且探测通过时翻成 anime4k1x=true。
-            upscaleShrink1x = true;
-        }
-        double shrink1xScale = upscaleShrink1x
-            ? AlhPro.Core.EngineScalePolicy.Shrink1xEngineScale(engine, model)
-            : scale;
-        var scaleLabel = upscaleShrink1x ? $"1x({shrink1xScale:0.##}x超分后缩回)" : $"{scale:0.##}x";
-        // 视频帧率:0=各视频默认帧率(原帧率) 1=帧率偏移(统一减) 2=单独调整(单视频输入框/多视频右侧逐个)
-        double? inFps = null;
-        int fpsMode = FpsModeRadios.SelectedIndex;
-        // 单视频:只显示「输入帧率」框(默认=探测值,可写数字覆盖),直接取框值,不区分模式;
-        // 多视频:模式1(偏移)用滑条;模式2(单独调整)按右侧 CustomFps(见下方逐条取值)。
-        double f;
-        bool useListFps = _videos.Count > 1;
-        if (!useListFps)
-        {
-            inFps = double.TryParse(_inputFpsOwner?.FpsProbe ?? InputFpsBox.Text, NumberStyles.Float, inv, out f) && f > 0 ? f : null;
-            // 【残留防线】框里的值若是从【别的视频】探测来的(上一个视频的残留值),绝不能当本视频的输入帧率用:
-            // 输入帧率参与节奏换算(内容帧率 = 输入帧率 ÷ 拍数),用错会直接算错去重/补帧 —— 不只是显示错。
-            // 常见触发:上一个视频处理完变灰(未删除)+ 新拖入一个 → 列表有 2 项、框已隐藏,但本次只处理未完成的
-            // 那一个,框里的旧值就会被当成它的输入帧率。用户手填的值 owner 为 null,不受影响。
-            if (inFps != null && _inputFpsOwner != null && !ReferenceEquals(_inputFpsOwner, items[0]))
-            {
-                Log($"⚠ 「输入帧率」框里的 {inFps:0.##}fps 是视频「{_inputFpsOwner.Name}」的探测值,与本次要处理的「{items[0].Name}」不是同一个 —— 已忽略,改按本视频自身帧率自动探测。");
-                inFps = null;
-            }
-        }
-        else if (fpsMode == 1)
-            fpsOffset = FpsOffsetSlider.Value;
-        var interpScale = AlhPro.Core.InterpScaleMap.Multiplier(CurrentScaleIndex());
-        double? targetFps = SelectedTargetFps();
-        var interpModel = SelectedInterpModel;
-        // 去重可单独使用(不勾补帧也能只去重导出);转场/指定输出帧率仅补帧时有效
-        var dedupModel = DedupModelCombo.SelectedIndex + 1;   // 服务端:1智能 2动漫 3手动(内含内容帧率采样)
-        // 手动模式:算法(核心语义 0=重复帧检测 1=画面变化阈值 2=帧差+SSIM 3=内容帧率采样;UI 顺序见 _algoUiToCore)
-        var dedupAlgo = _algoUiToCore[Math.Clamp(DedupAlgoCombo.SelectedIndex, 0, 3)];
-        // 动漫模式:动画帧率变种档(0=一拍二,1=一拍三,2=混合拍二+三,3=半拍二≈15fps,4=全动画);
-        // 手动-内容帧率采样:纯手动输入
-        double animeHoldN = dedupModel == 2
-            ? DedupAnimeCombo.SelectedIndex switch { 0 => 2, 1 => 3, 2 => 2.5, 3 => 1.6, _ => 4 }
-            : 0;
-        double contentFpsNow = dedupModel == 3 && dedupAlgo == 3 ? ReadContentFps() : 0;
-        // 内容帧率留空的拦截已提前到 _running 之前(此处不再 return,避免界面永久长时间无响应)
-        var dedupHi = (int)DedupHiSlider.Value;
-        var dedupLo = (int)DedupLoSlider.Value;
-        var dedupFrac = DedupFracSlider.Value;
-        var dedupSadThr = DedupSadSlider.Value;
-        var dedupSsimThr = DedupSsimSlider.Value;
-        var dedupPanThr = 8;   // 手动-语义运动分析:镜头运动阈值(高级项已移除,保留固定默认)
+        var interpScale = snap.InterpScale;
+        double? targetFps = interp ? snap.TargetFps : null;
+        var interpModel = snap.InterpModel;
+        var dedupModel = snap.DedupModel;
+        var dedupAlgo = snap.DedupAlgo;
+        double animeHoldN = snap.AnimeHoldN;
+        double contentFpsNow = snap.ContentFps;
+        var dedupHi = snap.DedupHi;
+        var dedupLo = snap.DedupLo;
+        var dedupFrac = snap.DedupFrac;
+        var dedupSadThr = snap.DedupSadThr;
+        var dedupSsimThr = snap.DedupSsimThr;
+        var dedupPanThr = 8;
         var dedupPanOn = false;
-        var dedupAnimeThr = 0.0;   // 动漫模式已改为"一拍N"预设,SSIM 强度档已废弃
-        var dedupThreshold = DedupSceneSlider.Value;   // 手动-scene 阈值(其他算法忽略)
-        // 【2026-09-21 用户要求:滑块加回来、并且**真的生效**】勾上「转场识别」时把这一组选项交给处理端:
-        //   · Threshold = 滑块值(0.15~0.90)→ 由 Core.SceneThresholdMap 换算成帧差/拉普拉斯判据
-        //     (默认档 0.30 逐字等于原来的内置值 ⇒ 不拉滑块行为不变)。
-        //   (原先这一组里还有 `MergeShortSegments` = 「最短补帧段 60 帧」勾选框 —— 2026-09-22 用户裁决整块撤掉。)
-        // 打包成一个具名记录(而不是裸 double)的理由见 AlhPro.Core.SceneCutOptions 的类注释:
-        // 这条链上的选项会成组变化,别再往那个六十多参数的签名里塞裸形参。
-        // 值先过 Snap(吸附到刻度两位小数):Slider 会把值算成 0.30000000000000004 这种带浮点尾巴的数,
-        // 不吸附就命中不了"默认档 = 内置判据"那条契约。
-        var sceneThresholdNow = AlhPro.Core.SceneThresholdMap.Snap(SceneSlider.Value);
-        AlhPro.Core.SceneCutOptions? sceneCut = SceneCheck.IsChecked == true && interp
-            ? new AlhPro.Core.SceneCutOptions(sceneThresholdNow)
-            : null;
-        double? timeStep = null;   // 时间步功能已移除(引擎目录模式下 -s 无效),补帧用引擎默认时间步
-        var tta = false;   // 2026-11-22 用户裁决:TTA 整体下架 —— 界面不再提供,处理端永不开启
-        if (!interp) targetFps = null;   // 指定输出帧率只在补帧时有意义(与去重可单独用不同)
-
-        // 多视频输出目录/校验已提前到 _running 之前(见上方 baseDir 计算)
-        // 预览:与预览面板的「取消」联动(任一处取消都能停),其余与正式处理逐字一致
-        // ===== 参数快照(关键):处理中切换界面【不影响本批】——以下全部在开始时一次性读取,
-        // 循环/ProcessOneAsync 只使用快照变量;不这样做,处理中改编码/后处理/VFR 等会
-        // 让批内后面的视频悄悄用新值(批级日志与实际不符)。
-        var dedupSmartModeNow = DedupSmartCombo.SelectedIndex;
-        var manualProtectNow = ManualProtectSmallMotionCheck.IsChecked == true;
-        var phaseAlignNow = DedupPhaseAlignManualCheck.IsChecked == true;
-        // 【补帧输出帧率基准固定为"真实时间轴插值"】(下拉已删,内部 fpsMode=2)
+        var dedupAnimeThr = 0.0;
+        var dedupThreshold = snap.DedupThreshold;
+        var sceneThresholdNow = snap.SceneThreshold;
+        AlhPro.Core.SceneCutOptions? sceneCut = snap.SceneCut;
+        double? timeStep = null;
+        var tta = false;
+        var dedupSmartModeNow = snap.DedupSmartMode;
+        var manualProtectNow = snap.ManualProtectSmallMotion;
+        var phaseAlignNow = snap.PhaseAlign;
         var fpsBaseNow = 2;
-        var outExtNow = FormatCombo.SelectedIndex == 1 ? ".mkv" : ".mp4";
-        var muteNow = MuteCheck.IsChecked == true;
-        // 【2026-09-21 果冻修复整块已删】原先这里有两个快照 `mblurNow` / `deshakeNow`,以及下面那条
-        // 「果冻修复:运动模糊弱/画面去抖(CPU 逐帧滤镜…)」的日志行。功能删除后它们一并删除 ——
-        // 日志里也不再出现"果冻/去抖"字样(验收判据之一:老设置文件启动一次,日志里不该再有这些参数行)。
-        var vdenoiseNow = DenoiseToggle.IsChecked == true ? AlhPro.Core.DenoiseStrengthOrder.ToPipeline(DenoiseStrengthIndex()) : 0;
-        var denoiseKindNow = DenoiseKindCombo?.SelectedIndex ?? 0;   // 0=两者 1=仅空间 2=仅时间
+        var outExtNow = snap.OutExt;
+        var muteNow = snap.Mute;
+        var vdenoiseNow = snap.VideoDenoise;
+        var denoiseKindNow = snap.DenoiseKind;
         // 【2026-12-21】存盘/编码用历史码率环(1=低 2=中 3=高)，经策略归一化；免费版不传自定义码率。
-        var qualityNow = AlhPro.Core.VideoQualityPolicy.NormalizeStored(
-            AlhPro.Core.VideoQualityPolicy.UiIndexToStored(QualityCombo.SelectedIndex));
-        var fastNow = FastModeCheck.IsChecked == true;
-        // 【平滑时间轴:恒开(2026-09-15 用户定调,界面已移除该勾选框)】不再是用户可见选项 ——
-        // 它不是偏好而是"输出时间轴与源片对齐"的正确性修正:只在源时间轴不均匀(有缺口)时才动手,
-        // 源本来就均匀时逐字走老路径(实测 CFR 无缺口素材日志:`时间轴:无缺口,按原样`)。
-        // 关掉它具体会失去什么,见 SceneDefaultPolicy/VideoView.xaml 里那段说明与 flatten 路径的注释。
+        var qualityNow = AlhPro.Core.VideoQualityPolicy.NormalizeStored(snap.QualityStored);
         var smoothTimelineNow = true;
-        var codecNow = CodecCombo.SelectedIndex == 1 ? 2 : 0;   // 0=H.264,1=H.265
+        var codecNow = snap.CodecPref;
         var bitrateNow = 0.0;   // 自定义码率仅限专业版：免费版永不传自定义码率(入口另有防线)
-        // 【可变帧率保护面板已删 ⇒ 不再读 VfrModeRadios】固定"自动":是否按真实时间戳排帧由处理端
-        // 按**源素材探测**(item.IsVfr)决定,不再有用户开关。
-        int postSP = (int)SharpenSlider.Value, postCL = (int)ClaritySlider.Value, postUM = (int)UsmSlider.Value,
-            postDT = (int)DetailSlider.Value, postDB = 0,
-            // 【边缘抗锯齿滑条已删(2026-09-19)】恒 0:视频页不再有这一档(实测肉眼不可见而 4K 每帧仍要
-            // 27~35ms)。这里保留同名局部量,流水线签名与"后处理指纹"的口径都不用改(最小改动)。
+        int postSP = snap.PostSharpen, postCL = snap.PostClarity, postUM = snap.PostUsm,
+            postDT = snap.PostDetail, postDB = 0,
             postAA = 0,
-            postEdge = (int)PostEdgeSlider.Value;   // 【边缘增强】0=关;默认由模型决定(见 RecommendedEdgeBoost)
-        bool useOneX = VideoScaleRadios.SelectedIndex == 0;
+            postEdge = snap.PostEdge;
         _midRunWarned = false;
-        var gpuId = CurrentGpuId;
-        // ===== 超分引擎 GPU 兼容探测(全设备,不猜型号) =====
-        // 任何显卡(50系/AMD/Intel/老驱动)只要当前引擎 realesrgan 在 GPU 上跑不通,
-        // 处理前提示(2026-09-25 起只告知,不再切引擎):「知道了」→ 照跑,处理中自动降级其它GPU→CPU。
-        // ⚠ 此处【禁止】ConfigureAwait(false):探测后还要接着读下面一大段 UI 控件(参数快照),
-        //   留在后台线程会抛 0x8001010E(已真机复现:选 Real-ESRGAN 视频必崩)——await 不带
-        //   ConfigureAwait(false),让方法自然地回到 UI 线程;内部改 SelectedIndex 的 DispatcherQueue
-        //   兜底保留(双保险,即使未来路径变化也不跨线程改控件)。
-        // 【2026-09-24】Real-CUGAN 也走这一段(它同样是 官方 GPU 引擎 引擎、同样会"小图能跑、真帧尺寸出全黑画面",
-        // 而且它**没有 ONNX 兜底**)⇒ 预检必须覆盖它,否则选 Real-CUGAN 的用户连一句提示都看不到。
-        // waifu2x 不在此列:它的探测入口在别处(denoise 路径)/(与既有行为一致,本次不改)。
+        var gpuId = EngineService.ResolveEngineGpu(snap.RequestedGpu);
         _backupEngineApproved = false;
-        if (up && (SelectedEngineIsReal || SelectedEngineIsRealCugan))
+        if (up && (snap.IsRealEsrgan || snap.IsRealCugan))
         {
             // 【口径统一到与处理流水线同一个入口(2026-09-12 自检发现)】这里原来调的是
             // EngineService.IsEngineGpuUsableAsync(engine, gpuId, ct) 这个 3 参重载 = fullFrame:false =
@@ -18060,13 +18409,13 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             var probePlan = AlhPro.Core.NcnnProbePlan.For(model);
             // 【2026-09-24】探测目标引擎 = **本次真正要跑的那支**(原来写死 "realesrgan"):
             // Real-CUGAN 是独立引擎、有自己的权重名域(models-se),拿 realesrgan 的键去探会写脏结论。
-            string probeEngine = SelectedEngineName;
+            string probeEngine = snap.Engine;
             string probeLabel = EngineService.EngineLabel(probeEngine);
             willProbe = probePlan.ShouldProbe;
             try { if (willProbe) willProbe = EngineService.NcnnProbeWillRun(probeEngine, gpuId, probePlan.Model); } catch { }
             if (willProbe)
             {
-                TaskSummary.Text = $"正在检测 {probeLabel} 显卡兼容性(首次约 15~60 秒,结论会记住)…";
+                if (pv == null) TaskSummary.Text = $"正在检测 {probeLabel} 显卡兼容性(首次约 15~60 秒,结论会记住)…";
                 try { Log($"正在检测 {probeLabel} 显卡兼容性(按生产帧尺寸实测,首次较慢,结论会记住)…"); } catch { }
             }
             else
@@ -18128,7 +18477,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 // 【Real-CUGAN 没有 ONNX 版本】探测失败时不能像 Real-ESRGAN 那样"自动换稳定引擎":
                 // 它只剩 官方 GPU 引擎 一条路(重编版的 CPU 档实测会退出)⇒ 处理时会被**明确拒绝**。
                 // 所以在开跑前就把话说清楚,并给出替代方案 —— 不让用户等一轮之后才被告知失败。
-                if (SelectedEngineIsRealCugan)
+                if (snap.IsRealCugan)
                 {
                     await ShowPauseHintAsync($"{probeLabel} 在本机 GPU 上实测跑不通,而它只有 官方 GPU 引擎 权重"
                         + "(没有 ONNX 版本可换、CPU 档也不可用)。这一批会被拒绝处理。"
@@ -18148,58 +18497,12 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     else
                     {
                         try { Log("用户选择:取消本次(超分只剩备用引擎,慢 20~60 倍)"); } catch { }
-                        VideoStatus.Text = "已取消:超分只剩备用引擎(慢 20~60 倍)。先重启电脑或更新显卡驱动,再点开始。";
                         if (pv != null) throw new OperationCanceledException();
+                        VideoStatus.Text = "已取消:超分只剩备用引擎(慢 20~60 倍)。先重启电脑或更新显卡驱动,再点开始。";
                         return;
                     }
                 }
             }
-        }
-        // ===== Item 33:1x 档全模型放开 =====
-        //   · 选「动漫 · Anime4K 修复」且着色器探测通过 ⇒ libplacebo 着色器原分辨率修复+锐化(不放大、不缩回);
-        //   · 选 Anime4K 但探测失败 ⇒ 回退官方 realesr-animevideov3 按 2x 超分后缩回(并写日志);
-        //   · 选其他免费模型(Real-ESRGAN 5 支 / Real-CUGAN 3 支) ⇒ 严格保留所选 engine/model,
-        //     按各自原生倍率(4x-only→4x、animevideov3/Real-CUGAN→2x)超分后高质量缩回原尺寸。
-        if (useOneX && up)
-        {
-            bool wantAnime4k = AlhPro.Core.Upscale1x.UsesAnime4kShader(model);
-            if (wantAnime4k && await EngineService.EnsureAnime4kProbeAsync(cts.Token))
-            {
-                anime4k1x = true;
-                upscaleShrink1x = false;
-                try { Log($"1x 修复:{AlhPro.Core.Anime4k.DisplayName} 着色器可用 ⇒ 本批在原分辨率做修复+锐化(不放大、不缩回)"); } catch { }
-            }
-            else
-            {
-                anime4k1x = false;
-                upscaleShrink1x = true;
-                if (wantAnime4k)
-                {
-                    // Anime4K 着色器失败 ⇒ 回退官方 realesr-animevideov3 按 2x 超分缩回。
-                    // 回退前用同一套选择判定核对 Real-ESRGAN exe 与 x2 成对权重;缺任一项就停下(避免 exit=0 无效画面)。
-                    var fallbackCheck = DeviceUpscaleAvailability.CheckVideoUpscaleSelection(
-                        "realesrgan", AlhPro.Core.Upscale1x.RealEngineModel, 2.0);
-                    string? fallbackIssue = AlhPro.Core.UpscaleComponentAvailability.FormatVideoSelectionMessage(
-                        "realesrgan", fallbackCheck);
-                    if (fallbackIssue != null)
-                    {
-                        await ShowPauseHintAsync(fallbackIssue);
-                        return;
-                    }
-                    // Anime4K 着色器不可用:Tag `anime4k` 不是真权重,必须换成官方 realesr-animevideov3 回退。
-                    model = AlhPro.Core.Upscale1x.RealEngineModel;
-                }
-                shrink1xScale = AlhPro.Core.EngineScalePolicy.Shrink1xEngineScale(engine, model);
-                if (wantAnime4k)
-                {
-                    try { Log($"⚠ 本机 Anime4K 着色器不可用(需要可用的 Vulkan 显卡/libplacebo)⇒ 本批自动改为「按 {shrink1xScale:0.##}x 超分后缩回原尺寸」(用的是官方模型 {AlhPro.Core.Upscale1x.RealEngineModel})"); } catch { }
-                }
-                else
-                {
-                    try { Log($"1x 修复:按 {shrink1xScale:0.##}x 超分后缩回原尺寸(模型 {model})"); } catch { }
-                }
-            }
-            scaleLabel = anime4k1x ? "1x(Anime4K 修复)" : $"1x({shrink1xScale:0.##}x超分后缩回)";
         }
         InitTaskStages(up, interp, dedupOn, sceneCut != null);
         _taskTotalCount = items.Length;
@@ -18230,13 +18533,10 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         // 预计总时长初始估算:根据启用的处理项 + 每个视频的时长/帧率/分辨率,
         // 一开始就显示合理数值(偏保守,随时间慢慢对齐),不是从小变大校准
         double etaInitTotal = 0;
-        var perfConfig = PerfMemory.Fingerprint(engine, upscaleShrink1x ? shrink1xScale : scale, 1920, 1080,
-            interpScale, dedupOn, vdenoiseNow, postSP + postCL + postUM + postDB + postAA + postEdge > 0, up, interp, targetFps);
-        bool expectStream = VideoService.MemoryVideoEnabled && (!(up || interp) || (!fastNow && gpuId >= 0))
-            && (!up || (!_backupEngineApproved && (engine is "realesrgan" or "realcugan"))) && postAA == 0;
-        var perfKey = VideoBatchTiming.HistoryKey(perfConfig, expectStream);
-        double? perFrameHist = PerfMemory.PerFrameFor(perfKey);   // 同配置上次实测(秒/帧,1080p 基准)
-        double weightedFramesEst = 0;
+        // 运动模糊在缩回原尺寸后执行。超分本身仍按模型的实际放大倍率估时。
+        var perfConfig = snap.PerfConfig;
+        string EstimateKey(int w, int h) => VideoBatchTiming.HistoryKey(perfConfig,
+            snap.ExpectStream(w, h, gpuId, fastNow, _backupEngineApproved));
         foreach (var it in items)
         {
             try
@@ -18245,35 +18545,15 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 var fpsS = await Task.Run(() => VideoService.ProbeFps(it.Path, cts.Token));
                 double fps = double.TryParse(fpsS, NumberStyles.Float, inv, out var pf) && pf > 0 ? pf : 30;
                 var (w, h) = await VideoService.ProbeSizeAsync(it.Path, cts.Token);
-                double startSec = it.TrimStart > 0.02 ? it.TrimStart : 0;
-                double endSec = it.TrimEnd > 0.02 && it.TrimEnd < dur - 0.02 ? it.TrimEnd : dur;
-                dur = pv != null ? pv.Length : Math.Max(0, endSec - startSec);
-                weightedFramesEst += Math.Max(1, Math.Round(dur * fps)) * VideoBatchTiming.FrameArea(w, h);
+                dur = pv != null ? pv.Length : EstimateTrimmedDuration(it, dur);
                 // 【H · 2026-09-13 / 2026-09-16 清理】顺序交给单一判据(见 VideoService.EstimateProcessSeconds 的注释):
                 // 界面不再自己算"是否走新顺序"(那份判据会与管线各写一份,回退时必然漏改一处)。
                 etaInitTotal += VideoService.EstimateProcessSeconds(dur, fps, w, h,
                     up, upscaleShrink1x ? shrink1xScale : scale, engine, interp, interpScale, dedupOn,
-                    DenoiseToggle.IsChecked == true ? AlhPro.Core.DenoiseStrengthOrder.ToPipeline(DenoiseStrengthIndex()) : 0,
-                    postSP + postCL + postUM + postDB + postAA + postEdge > 0,
-                    SafeRender.FreeRamGB, historyKey: perfKey);   // 传空闲内存 → 估算里计入"每批引擎启动开销 × 批数"
+                    vdenoiseNow, snap.PostFx, SafeRender.FreeRamGB, historyKey: EstimateKey(w, h), blur: snap.Blur,
+                    blurOutputScale: snap.BlurOutputScale, blurTargetFps: targetFps);
             }
             catch { etaInitTotal += 60; }
-        }
-        // 经验库校准:同配置有实测记录 → 按实测秒/帧重算。
-        // 【取较大者,不做加权平均】:初始 ETA 宁可能偏保守 —— 一开始显示得乐观,后面只会一路"涨",
-        // 观感就是"剩余时间越等越久";偏保守则单调往下收敛,越跑越准。(旧的 0.5/0.5 会把偏低的公式值拉进来。)
-        if (perFrameHist.HasValue && weightedFramesEst > 0)
-        {
-            double estHistory = perFrameHist.Value * weightedFramesEst;
-            if (estHistory > 1 && estHistory > etaInitTotal)
-            {
-                etaInitTotal = estHistory;
-                AppLogger.Info($"ETA 经验库:配置[{perfKey}] 上次实测 {perFrameHist.Value:0.###} 秒/帧 → 取保守值 {etaInitTotal:0} 秒(≥公式估算)");
-            }
-            else
-            {
-                AppLogger.Info($"ETA 经验库:配置[{perfKey}] 上次实测 {perFrameHist.Value:0.###} 秒/帧(估算 {estHistory:0} 秒)低于公式估算,按公式 {etaInitTotal:0} 秒(取较大者)");
-            }
         }
 
         // ===== 【2026-09-21 用户要求】预览开跑前先给「预计用时」 =====
@@ -18293,10 +18573,10 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 double fps0 = 30;
                 if (double.TryParse(it0.FpsProbe, NumberStyles.Float, inv, out var pf0) && pf0 > 0) fps0 = pf0;
                 var (w0, h0) = await VideoService.ProbeSizeAsync(it0.Path, cts.Token);
-                bool postFx0 = postSP + postCL + postUM + postDB + postAA + postEdge > 0;
                 double est0 = VideoService.EstimateProcessSeconds(dur0, fps0, w0, h0,
                     up, upscaleShrink1x ? shrink1xScale : scale, engine, interp, interpScale, dedupOn,
-                    vdenoiseNow, postFx0, SafeRender.FreeRamGB, historyKey: perfKey);
+                    vdenoiseNow, snap.PostFx, SafeRender.FreeRamGB, historyKey: EstimateKey(w0, h0), blur: snap.Blur,
+                    blurOutputScale: snap.BlurOutputScale, blurTargetFps: targetFps);
                 if (est0 > 0.5)
                 {
                     // 文案与"本阶段预计还剩"同族:说清是**这一段**的预计,别让人误当成整片
@@ -18477,7 +18757,8 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     double fine = AlhPro.Core.ProgressBands.OfStageName(emStage) is var (fLo, fHi) && fHi > fLo
                         ? fLo + (fHi - fLo) * ratio
                         : -1;
-                    if (fine >= 0) pctFine = fine;
+                    // 动态调整超分和补帧的先后顺序时，以实际阶段上报值为准，只补小数精度。
+                    if (fine >= 0 && Math.Abs(fine - t.pct) <= 1) pctFine = fine;
                 }
             }
             // 阶段结束消息(不含"第N/共M"):把当前步骤行就地转成 "✓ 完成语",不再停留在旧数字
@@ -18640,7 +18921,6 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             catch (Exception ex) { NoteUiRefreshFailure("任务进度刷新(整体)", ex); }
         });
 
-        int okCount = 0, failCount = 0;
         _failReasons.Clear();   // 本次任务的失败原因,清空重来
         var outputFiles = new System.Collections.Generic.List<string>();   // 本次成功生成的输出文件(弹窗高亮用)
         // 【P2-3】隐藏日志面板不再做任何 TextBlock 写入（日志只落文件）。
@@ -18650,59 +18930,46 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         try { gpuName = GpuInfo.GetEngineDeviceName(gpuId); } catch { }
         string devStr = gpuId >= 0 ? (gpuName.Length > 0 ? gpuName : $"GPU {gpuId}") : "CPU (软件计算)";
         Log($"开始处理:共 {items.Length} 个视频,计算设备:{devStr},版本:v{UpdateChecker.CurrentVersion}");
-        Log($"输出设置:编码格式={(CodecCombo.SelectedIndex == 1 ? "H.265" : "H.264")},封装={(FormatCombo.SelectedIndex == 1 ? "MKV" : "MP4")}," +
+        Log($"输出设置:编码格式={(snap.CodecIdx == 1 ? "H.265" : "H.264")},封装={(snap.FormatIdx == 1 ? "MKV" : "MP4")}," +
             $"码率={AlhPro.Core.VideoQualityPolicy.LabelStored(qualityNow)}," +
-            $"静音={(MuteCheck.IsChecked == true ? "是" : "否")}");
-        // 去重人类可读描述(实际算法的完整参数)
+            $"静音={(muteNow ? "是" : "否")}");
+        // 去重人类可读描述(严格消费快照，避免与实际处理不一致)
         string dedupDesc = dedupOn
             ? dedupModel == 3
                 ? "手动-" + (dedupAlgo switch
                 {
-                    3 => $"内容帧率采样 {contentFpsNow:0.##}fps" + (DedupPhaseAlignManualCheck.IsChecked == true ? "+相位对齐" : ""),
-                    2 => $"帧差+SSIM(快筛{dedupSadThr:0.0}/相似{dedupSsimThr:0.000})" + (ManualProtectSmallMotionCheck.IsChecked == true ? "+微动防线" : ""),
+                    3 => $"内容帧率采样 {contentFpsNow:0.##}fps" + (phaseAlignNow ? "+相位对齐" : ""),
+                    2 => $"帧差+SSIM(快筛{dedupSadThr:0.0}/相似{dedupSsimThr:0.000})" + (manualProtectNow ? "+微动防线" : ""),
                     1 => $"变化阈值 {dedupThreshold:0.000}",
                     _ => $"重复帧检测(判线{dedupHi}/{dedupLo} 比例{dedupFrac:0.00})",
                 })
                 : dedupModel switch
                 {
-                    1 => $"智能(策略{new[] { "均衡", "激进", "保守" }[Math.Min(DedupSmartCombo.SelectedIndex, 2)]})",
-                    2 => $"动漫-一拍{animeHoldN:0.##}" + (DedupPhaseAlignAnimeCheck.IsChecked == true ? "+相位对齐" : ""),
+                    1 => $"智能(策略{new[] { "均衡", "激进", "保守" }[Math.Clamp(dedupSmartModeNow, 0, 2)]})",
+                    2 => $"动漫-一拍{animeHoldN:0.##}" + (phaseAlignNow ? "+相位对齐" : ""),
                     _ => "关",
                 }
             : "关";
         Log($"▶ 参数:设备={devStr} | " +
-            // 【2026-10-14】这句原先还拼 Core.ExperimentalEsrgan.LogSuffix(model)(给自训模型补"名字 + 实测速度"的括号,
-            // 用户 2026-09-15 要求括号里写速度不写"测试")。四支自训 2x 已按用户要求删除 ⇒ 没有模型需要这个后缀了。
-            // 【2026-09-24】Real-CUGAN 的 model 是 `models-se:-1` 这种 Tag(不能直读成模型名),
-            // 所以这里补上引擎名 + 该 Tag 的人话名 —— 日志必须能一眼看出"这一批用的是哪条引擎、哪支模型"。
             $"超分={(up ? $"开({EngineService.EngineLabel(engine)}·{AlhPro.Core.RealCugan.DisplayOrSelf(model)}·{scaleLabel})" : "关")}" + " | " +
             $"补帧={(interp ? $"{interpModel}·{interpScale}x{(tta ? "·TTA" : "")}·时间步{(timeStep ?? 0):0.00}" : "关")} | " +
             $"去重={dedupDesc} | " +
-            // 【2026-09-21】转场识别这一项不止印开关:阈值(滑块值)也印出来 ——
-            // 用户拉了滑块到底有没有生效,事后看这一行就能对上账。
-            // (原先这里还印"(最短段不限)" —— 「最短补帧段」整块已于 2026-09-22 撤掉。)
             $"转场识别={(sceneCut != null ? $"{sceneCut.Threshold:0.00}" : "关")} | " +
             $"目标帧率={(targetFps is > 0 ? $"{targetFps:0.##}fps" : "随倍率")} | " +
             $"输出基准=真实时间轴(原帧率×倍率)(内置) | " +
-            $"兼容模式={(FastModeCheck.IsChecked == true ? "开" : "关")} | " +   // 文案与界面控件名一致(界面叫「兼容模式」,内部字段仍叫 FastMode)
-            // 【平滑时间轴:2026-09-15 起从界面移除、固定启用】日志里不再有"开/关"两态,但仍要留下这一项,
-            // 否则排查"这次时间轴是怎么排的"就少了一条线索(读日志的人只需知道它是内置启用的)。
+            $"兼容模式={(fastNow ? "开" : "关")} | " +
             $"平滑时间轴=开(内置) | " +
-            // 【可变帧率保护面板已删 ⇒ 日志改为打印内建口径】仍保留这一项、信息不丢:
-            // "自动"= 源是 VFR 就按真实时间戳排帧;括号里报告本次列表里是否检出 VFR 素材(与改动前同一口径)。
             $"VFR=自动({(items.Any(i => i.IsVfr) ? "检测到可变帧率" : "未检测到")};内置)");
         var trimmedCount = items.Count(i => i.IsTrimmed);
         if (trimmedCount > 0)
             Log($"裁剪:{trimmedCount} 个视频已应用裁剪范围(导出为裁剪后内容)");
         var postList = new System.Collections.Generic.List<string>();
-        if ((int)SharpenSlider.Value > 0) postList.Add($"锐化{(int)SharpenSlider.Value}");
-        if ((int)ClaritySlider.Value > 0) postList.Add($"清晰{(int)ClaritySlider.Value}");
-        if ((int)UsmSlider.Value > 0) postList.Add($"钝化蒙版{(int)UsmSlider.Value}");
-        if ((int)DetailSlider.Value > 0) postList.Add($"保留细节{(int)DetailSlider.Value}");
-        if ((int)PostEdgeSlider.Value > 0) postList.Add($"边缘增强{(int)PostEdgeSlider.Value}");
+        if (postSP > 0) postList.Add($"锐化{postSP}");
+        if (postCL > 0) postList.Add($"清晰{postCL}");
+        if (postUM > 0) postList.Add($"钝化蒙版{postUM}");
+        if (postDT > 0) postList.Add($"保留细节{postDT}");
+        if (postEdge > 0) postList.Add($"边缘增强{postEdge}");
         if (postList.Count > 0) Log("后处理:" + string.Join(",", postList));
-        // 【2026-09-21 已删】原先这里打一行「果冻修复:运动模糊…/画面去抖…(CPU 逐帧滤镜…)」。
-        // 整块功能按用户要求删除,日志行随之删除(不留下"处理时还在偷偷跑"的任何痕迹)。
 
         try
         {
@@ -18712,8 +18979,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 progressIndex = i;
 
                 // 暂停门控:暂停时停在这里,点「恢复」立即续上;取消会从这里抛出
-                while (_resumeTcs != null)
-                    await _resumeTcs.Task.WaitAsync(cts.Token);
+                await runPause.WaitAsync(cts.Token);
                 // 暂停期间被删除的项目:直接跳过,不再处理
                 if (!_videos.Contains(item))
                 {
@@ -18742,7 +19008,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                             srcFpsForName = fp0;
                         effScaleForName = AlhPro.Core.VideoPipeline.InterpScaleForTargetFps(
                             targetFps.Value, srcFpsForName, srcFpsForName,
-                            IsV4ModelSelected());   // 与处理端同一判据(补帧模型是不是 v4 架构)
+                            snap.IsV4Model);   // 与处理端同一判据(来自快照，不二次回读控件)
                     }
                     catch { effScaleForName = interpScale; }
                 }
@@ -18757,6 +19023,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 var suffix = (up ? $"_超分{scaleLabel}_{UpscaleView.ModelShort(engine)}" : "")
                     + (interp ? $"_补帧{interpLabelForName}_{UpscaleView.ModelShort(interpModel)}" : "")
                     + (dedupOn ? DedupSuffix(dedupModel, dedupAnimeThr, contentFpsNow, animeHoldN) : "")
+                    + (snap.Blur.Active ? $"_运动模糊_{(snap.Blur.HighQuality ? "RIFE" : "ALHFrame")}" : "")
                     + (sceneCut != null ? "_转场" : "");
                 var outExt = outExtNow;
                 var outName = Path.GetFileNameWithoutExtension(item.Path) + suffix + outExt;
@@ -18791,14 +19058,11 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     ? Path.Combine(baseDir, $"preview_{Guid.NewGuid():N}{outExtNow}")
                     : Path.Combine(baseDir, outName);
                 string? committedPath = null;
+                VideoRunReport? report = null;
                 Log($"→ ({i + 1}/{items.Length}) {item.Name}");
                 Log($"   计划输出 → {outPath}");
                 // 暂停等待:暂停时停在「当前批次/段」之间(几秒~十几秒),恢复立即续上;取消可从中退出
-                async Task PauseWaitAsync()
-                {
-                    if (_paused && _resumeTcs != null)
-                        await _resumeTcs.Task.WaitAsync(cts.Token);
-                }
+                Task PauseWaitAsync() => runPause.WaitAsync(cts.Token);
                 // 单个视频完整处理(局部函数:「去重帧过少,仍要进行」时用 allowFew 跳过保护重跑)
                 async Task ProcessOneAsync(bool allowFew, double? tStart, double? tEnd, double? itemFps)
                 {
@@ -18861,6 +19125,9 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                         askBackupEngine: _backupEngineApproved ? null :
                             (title, reason) => AskBackupEngineAsync(title, reason, pv?.Token ?? default),
                         onOutputCommitted: path => committedPath = path,
+                        onReport: value => report = value,
+                        motionBlur: snap.Blur,
+                        requestedBlurGpu: snap.RequestedGpu,
                         onTiming: timings.Add,
                         pauseWait: pv != null ? null : PauseWaitAsync));
                     // 预览:成片直接交回预览面板播放 —— 不标完成、不自动移除、不写列表状态
@@ -18869,7 +19136,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     //   它会在预览面板写好"✓ 预览已就绪(…MB · 用时 …秒)"之后才跑,把好信息覆盖掉(已真机复现)。
                     if (pv != null)
                     {
-                        pv.Done.TrySetResult(outPath);
+                        pv.Done.TrySetResult(new PreviewResult(outPath, report?.SourceColorSummary));
                     }
                     else
                     {
@@ -18885,8 +19152,8 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                         // 注:ProbeVideoInfoAsync 内部已经是 return await Task.Run(...),本身不堵 UI 线程,无需再包一层
                         var outInfo = await VideoService.ProbeVideoInfoAsync(outPath, cts.Token);
                         var mb = new FileInfo(outPath).Length / 1048576.0;
-                        var dedupShort = VideoService.LastDedupShort;
-                        var dedupNote = VideoService.LastDedupReport;
+                        var dedupShort = report?.DedupShort;
+                        var dedupNote = report?.DedupReport;
                         item.OutputInfo = $"输出:{outInfo} · {mb:0.0} MB" +
                             (dedupShort != null ? $" · {dedupShort}" : "");
                         if (dedupNote != null) Log($"  {dedupNote}");   // 完整细节写入日志区,不再一闪而过
@@ -18899,7 +19166,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     UpdateTaskPanel("完成", finished: true);
                     outputFiles.Add(outPath);   // 记录成功输出(弹窗高亮/列名用)
                     Log($"  ✓ {Path.GetFileName(outPath)}");
-                    Log($"    计算设备:{devStr} · 压缩编码器:{VideoService.LastVideoEncoderInfo}");
+                    Log($"    计算设备:{devStr} · 压缩编码器:{report?.EncoderInfo}");
                     okCount++;
                     }   // ← if (pv != null) / else 的收尾(预览分支不走到这里)
                 }
@@ -18915,18 +19182,15 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                     // 多视频:按所选「视频帧率」模式取值——模式2(单独调整)才用右侧保存的 CustomFps;
                     // 模式0(默认)用各视频原帧率;模式1(偏移)用原帧率+偏移。
                     // (之前 CustomFps 始终优先:切回「默认帧率」后仍被旧值覆盖,模式语义不干净)
-                    if (useListFps)
+                    if (interp && useListFps)
                     {
-                        if (fpsMode == 2 && customFpsSnapshot[item] is > 0)
-                            itemFpsNow = customFpsSnapshot[item];
-                        else if (fpsMode == 1)
+                        double sourceRate = 0;
+                        if (fpsMode == 1)
                         {
                             var probe = await Task.Run(() => VideoService.ProbeFps(item.Path, cts.Token));
-                            itemFpsNow = double.TryParse(probe, NumberStyles.Float, inv, out var pf) && pf > 0
-                                ? Math.Max(1, pf + fpsOffset) : null;
+                            AlhPro.Core.FfprobeFps.TryParsePositiveFinite(probe, out sourceRate);
                         }
-                        else
-                            itemFpsNow = null;   // 模式0:各视频用原帧率
+                        itemFpsNow = MotionBlurRouting.ListInputFps(fpsMode, sourceRate, fpsOffset, customFpsSnapshot[item]);
                     }
                     try
                     {
@@ -18950,7 +19214,7 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                         if (pv != null)
                         {
                             Log($"  ⚠ 收尾出错,但预览成片已产出:{ex.Message}");
-                            pv.Done.TrySetResult(outPath);
+                            pv.Done.TrySetResult(new PreviewResult(outPath, report?.SourceColorSummary));
                             return;
                         }
                         long doneBytes = 0;
@@ -19032,8 +19296,8 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
             double processSeconds = Math.Max(0, taskSpan.TotalSeconds - encSeconds - calibSeconds - idleSeconds);
             AppLogger.Info(timings.Describe(taskSpan.TotalSeconds, calibSeconds));
             if (timings.StreamCount > 0) processSeconds = Math.Max(0, timings.StreamSeconds - idleSeconds);
-            if (okCount == items.Length && failCount == 0 && timings.CanRecord(okCount)
-                && processSeconds > 10 && (timings.StreamCount > 0) == expectStream)
+            if (okCount == items.Length && failCount == 0 && processSeconds > 10
+                && MotionBlurRouting.RecordedHistoryKey(perfConfig, timings, okCount) is { } perfKey)
             {
                 // 只统计实际处理区间。导出后不再整片探测，避免把裁剪样本当成整片训练。
                 int totalFramesEst = (int)timings.SourceFrames;
@@ -19046,11 +19310,17 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
                 : $"✓ 全部完成({okCount} 个视频)";
             await ShowResultAsync(okCount, failCount, baseDir, outputFiles);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (pv == null)
         {
             VideoStatus.Text = "已取消";
-            var cancelSpan = DateTime.Now - taskStart;
-            Log($"⚠ 已取消:成功 {okCount},失败 {failCount},未处理 {Math.Max(0, _taskTotalCount - okCount - failCount)} 个,耗时 {(int)cancelSpan.TotalMinutes}分{cancelSpan.Seconds}秒");
+            Log($"⚠ 已取消:成功 {okCount},失败 {failCount},未处理 {Math.Max(0, _taskTotalCount - okCount - failCount)} 个");
+            TaskSummary.Text = $"已取消:成功 {okCount} 个,失败 {failCount} 个,未处理 {Math.Max(0, _taskTotalCount - okCount - failCount)} 个";
+        }
+        }
+        catch (OperationCanceledException) when (pv == null)
+        {
+            VideoStatus.Text = "已取消";
+            Log($"⚠ 已取消:成功 {okCount},失败 {failCount},未处理 {Math.Max(0, _taskTotalCount - okCount - failCount)} 个");
             TaskSummary.Text = $"已取消:成功 {okCount} 个,失败 {failCount} 个,未处理 {Math.Max(0, _taskTotalCount - okCount - failCount)} 个";
         }
         finally
@@ -19076,11 +19346,11 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
 
     private void ReleaseVideoRun()
     {
+        _runPause?.Resume();
+        _runPause = null;
         _cts?.Dispose();
         _cts = null;
         _running = false;
-        _paused = false;
-        _resumeTcs = null;
         _runItems = null;
         CancelBtn.IsEnabled = false;
         UpdateListButtons();
@@ -19152,7 +19422,9 @@ private async Task RunBtn_ClickImpl(object sender, RoutedEventArgs e) => await R
         // 「强制结束」始终停止当前任务(包括休息中);跳过休息请用底部右侧专属「跳过休息」按钮
         VideoStatus.Text = "正在停止...";
         Log("用户点击「强制结束」,正在停止任务");
-        _cts?.Cancel();
+        var pause = _runPause;
+        try { _cts?.Cancel(); }
+        finally { pause?.Resume(); }
     }
 
 }

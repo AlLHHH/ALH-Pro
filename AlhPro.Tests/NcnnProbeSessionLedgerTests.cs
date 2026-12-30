@@ -193,7 +193,7 @@ public class NcnnProbeSessionLedgerTests
         int fast = code.IndexOf("if (!force && TargetGpuIsPlainNvidia(gpuId, engine)) return Available;", probe, StringComparison.Ordinal);
         int cache = code.IndexOf("var cached = TryGetNcnnVerdict(engine, gpuId, model);", probe, StringComparison.Ordinal);
         int skip = code.IndexOf("if (SessionAlreadyTriedNotConcluded(engine, gpuId, model))", probe, StringComparison.Ordinal);
-        int vram = code.IndexOf("if (VramTooLowForProductionProbe(out double freeGb, out double needGb))", probe, StringComparison.Ordinal);
+        int vram = code.IndexOf("if (VramTooLowForProductionProbe(gpuId, out double freeGb, out double needGb))", probe, StringComparison.Ordinal);
         int runCount = code.IndexOf("int runNo = Interlocked.Increment(ref _productionProbeRuns);", probe, StringComparison.Ordinal);
         Assert.True(fast > probe && cache > fast, "快速通道与缓存检查必须最前");
         Assert.True(skip > cache, "跳过闸必须在缓存检查之后(有结论的机器照旧沿用结论)");

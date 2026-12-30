@@ -1,11 +1,13 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using AlhPro.Core;
 
 namespace ALHPro;
 
@@ -199,6 +201,9 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
     private readonly string _outDir;
     private bool _disposed;
 
+    private static readonly ConcurrentDictionary<(string exe, string model, int gpuId, string sizeBucket), bool>
+        ExternalProbeCache = new();
+
     internal static bool CanUse(string? rifeExe, string model, bool rifeFailedProbe, out string modelDir)
     {
         modelDir = "";
@@ -211,6 +216,50 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// 外部 RIFE 微窗首次合成画面探测：按 (可执行文件, 模型, 原始 GPU 编号, 尺寸档) 缓存结论，
+    /// 真实调用 rifeExe 执行 2× 补帧并校验中间帧；全黑/失真则缓存 false 并抛 NotSupportedException。
+    /// </summary>
+    internal static Task EnsureProbedAsync(
+        string rifeExe, string model, string modelDir, int gpuId, int width, int height, CancellationToken ct)
+        => EnsureProbedAsync(rifeExe, model, modelDir, gpuId, width, height, ExternalProbeCache, fakeRunner: null, ct);
+
+    /// <summary>供单测注入假引擎与独立缓存的外部微窗探测入口。</summary>
+    internal static Task EnsureProbedAsync(
+        string rifeExe, string model, string modelDir, int gpuId, int width, int height,
+        ConcurrentDictionary<(string exe, string model, int gpuId, string sizeBucket), bool> cache,
+        Func<byte[], byte[], int, int, CancellationToken, Task<byte[]>>? fakeRunner,
+        CancellationToken ct)
+    {
+        return MemoryVideoLimits.EnsureMicroWindowProbedAsync(
+            cache, rifeExe, model, gpuId, width, height,
+            fakeRunner ?? (async (left, right, w, h, token) =>
+            {
+                byte[]? captured = null;
+                try
+                {
+                    using var probeWin = new MemoryRifeMicroWindow(rifeExe, modelDir, gpuId);
+                    await probeWin.RunWindowAsync(new[] { left, right }, 2, w, h, 2, pause: null, token,
+                        (pair, step, interpBuf) =>
+                        {
+                            if (pair == 0 && step == 1 && captured == null)
+                            {
+                                int frameBytes = checked(w * h * 3);
+                                captured = new byte[frameBytes];
+                                Buffer.BlockCopy(interpBuf, 0, captured, 0, frameBytes);
+                            }
+                            return Task.CompletedTask;
+                        }).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && !token.IsCancellationRequested)
+                {
+                    throw new NotSupportedException($"外部 RIFE 微窗探测失败：{ex.Message}", ex);
+                }
+                return captured ?? Array.Empty<byte>();
+            }),
+            ct);
+    }
+
     internal MemoryRifeMicroWindow(string rifeExe, string modelDir, int gpuId)
     {
         _rifeExe = rifeExe;
@@ -219,8 +268,7 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
         _rootDir = Path.Combine(EngineService.TempRoot, $"alh_rwin_{Guid.NewGuid():N}");
         _inDir = Path.Combine(_rootDir, "in");
         _outDir = Path.Combine(_rootDir, "out");
-        Directory.CreateDirectory(_inDir);
-        Directory.CreateDirectory(_outDir);
+        MemoryVideoLimits.CreateMicroWindowDirs(_rootDir, _inDir, _outDir);
     }
 
     private static void ClearDirectoryFiles(string dir)
@@ -250,11 +298,17 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
         ClearDirectoryFiles(_inDir);
         ClearDirectoryFiles(_outDir);
         int expectedOut = checked((count - 1) * multiplier + 1);
+        int engineCount = MemoryVideoLimits.RifeEngineCount(_rifeExe, count, multiplier, expectedOut);
         byte[] readBuf = ArrayPool<byte>.Shared.Rent(checked(width * height * 3));
         try
         {
-            // 1) 并行写出无压缩 PNG 源帧到 OS 页缓存
-            Parallel.For(0, count, i =>
+            // 1) 并行写出无压缩 PNG 源帧到 OS 页缓存（限制并发度以封顶 ArrayPool raw+zlib 暂存峰值）
+            var writeOptions = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = MemoryVideoLimits.MicroWindowWriteConcurrency(Environment.ProcessorCount),
+                CancellationToken = ct
+            };
+            Parallel.For(0, count, writeOptions, i =>
             {
                 ct.ThrowIfCancellationRequested();
                 FastStorePng.WriteRgb24(Path.Combine(_inDir, $"frame_{i + 1:D6}.png"), sourceFrames[i], width, height);
@@ -263,7 +317,9 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
             if (pause != null) await pause().WaitAsync(ct).ConfigureAwait(false);
 
             // 2) 调用原厂 rife-ncnn-vulkan（接入 App.ActiveProcesses 统一管控取消/暂停，异步排空 stderr）
-            string args = $"-i \"{_inDir}\" -o \"{_outDir}\" -n {expectedOut} -m \"{_modelDir}\" -g {_gpuId} -j 1:2:2 -f \"frame_%06d.png\"";
+            // 与文件路线共用安全并发。实测并发推理和保存会触发 vkQueueSubmit failed -4，
+            // 即使进程返回成功且所有 PNG 齐全，插值帧也可能偏灰、错行。
+            string args = $"-i \"{_inDir}\" -o \"{_outDir}\" -n {engineCount} -m \"{_modelDir}\" -g {_gpuId}{SafeRender.GetEngineThreadArgs()} -f \"frame_%06d.png\"";
             var psi = new System.Diagnostics.ProcessStartInfo(_rifeExe, args)
             {
                 UseShellExecute = false,
@@ -283,6 +339,7 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
             {
                 // 超时按输出帧数给宽松上界（每帧 5s，最低 120s），暂停期间不计超时
                 var deadline = Environment.TickCount64 + Math.Max(120_000L, expectedOut * 5_000L);
+                var exitTask = proc.WaitForExitAsync(ct);
                 while (!proc.HasExited)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -295,8 +352,9 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
                         try { proc.Kill(entireProcessTree: true); } catch { }
                         throw new TimeoutException("RIFE GPU 微窗补帧超时");
                     }
-                    await Task.WhenAny(proc.WaitForExitAsync(ct), Task.Delay(250, ct)).ConfigureAwait(false);
+                    await Task.WhenAny(exitTask, Task.Delay(250, ct)).ConfigureAwait(false);
                 }
+                await exitTask.ConfigureAwait(false);
                 await Task.WhenAll(outDrain, errDrain).ConfigureAwait(false);
             }
             catch
@@ -309,6 +367,15 @@ internal sealed class MemoryRifeMicroWindow : IDisposable
                 string err = errDrain.IsCompletedSuccessfully ? errDrain.Result : "";
                 throw new IOException($"RIFE GPU 微窗异常退出({proc.ExitCode}): {AlhPro.Core.VideoEncodeGuard.ExtractErrorSummary(err, 2, 240)}");
             }
+
+            // 必须在第一次回调之前拦截，避免下游已经开始对损坏帧做超分、曝光和编码。
+            ct.ThrowIfCancellationRequested();
+            var diagnostics = new RifeVulkanLog();
+            diagnostics.Append(await errDrain.ConfigureAwait(false));
+            diagnostics.Append(await outDrain.ConfigureAwait(false));
+            diagnostics.ThrowIfFailed();
+            if (!File.Exists(Path.Combine(_outDir, $"frame_{engineCount:D6}.png")))
+                throw new InvalidDataException($"RIFE 微窗未完成，缺少引擎末帧 {engineCount}");
 
             // 3) 校验输出文件齐全并按序回传插值帧（j = 1..multiplier-1）
             for (int pair = 0; pair < count - 1; pair++)

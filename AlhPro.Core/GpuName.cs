@@ -122,19 +122,17 @@ public static class GpuName
            && name.StartsWith("Microsoft Direct3D12", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>该显卡名是否属于【核显/集成显卡】(纯字符串判定,可单测)。
-    /// 独立显卡全部返回 false: NVIDIA GeForce/RTX、AMD RX/Radeon Pro、Intel Arc/独显等。
-    /// 与 UI 工程 GpuInfo.IsIntegratedGPU 同口径 —— 统一搬进 Core,供设备路由「选独显不落核显」判定。</summary>
+    /// 供设备路由和显存快照共用。Arc 同时有核显和独显，不能仅凭品牌判定。</summary>
     public static bool IsIntegrated(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return true;
         if (name.Contains("AMD", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase))
         {
-            if (name.Contains("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase)) return true;
-            if (name.Contains("Radeon Graphics", StringComparison.OrdinalIgnoreCase)) return true;
-            // APU 核显:如 Radeon(TM) 680M / 780M / 480M ...(RX 独显不含 "M" 后缀型号)
-            if (System.Text.RegularExpressions.Regex.IsMatch(name,
-                @"Radeon(\(TM\))?\s*(?:[3-9]\d{2}M|1\d{2}M)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            // 型号紧接 Radeon，排除 RX、Pro、R7 M 系列独显；HD 8400M 也不应命中 HD 8400。
+            if (Regex.IsMatch(name,
+                @"\bRadeon(?:\(TM\)|™)?\s*(?:Graphics|[1-9]\d{2}M|80[456]0S|R[57]\s+Graphics|HD\s*(?:8400|7660D))\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 return true;
             // Vega 核显:Vega 3/5/6/7/8/9/10/11(RX Vega 56/64 是独显,必须排除)
             // 【为什么不能写成 (?:3|4|...|11)(?!\s*(?:56|64))】那样交替组只吃掉【一位】数字,
@@ -150,8 +148,9 @@ public static class GpuName
         return name.Contains("UHD", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Iris", StringComparison.OrdinalIgnoreCase)
             || name.Contains("HD Graphics", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Intel(R) Graphics", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Intel(R) Iris", StringComparison.OrdinalIgnoreCase);
+            || Regex.IsMatch(name,
+                @"\bIntel(?:\(R\)|®)?\s+(?:Graphics|Arc(?:\(TM\)|™)?\s+(?:Graphics|1[34]0[VT]|Integrated))\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     /// <summary>设备优先级分数(越大越该用):核显=0(不选),NVIDIA=4,AMD 独显=3,Intel Arc=2,其他独显=1。

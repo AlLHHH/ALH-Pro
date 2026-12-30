@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace AlhPro.Core;
 
@@ -86,7 +90,7 @@ public static class MemoryVideoLimits
         string? gpuDeviceName, double? freeVramGbMeasured = null)
     {
         double budgetVramGb = effectiveVramGb;
-        if (freeVramGbMeasured.HasValue && double.IsFinite(freeVramGbMeasured.Value) && freeVramGbMeasured.Value > 0)
+        if (freeVramGbMeasured.HasValue && double.IsFinite(freeVramGbMeasured.Value) && freeVramGbMeasured.Value >= 0)
             budgetVramGb = Math.Min(budgetVramGb, freeVramGbMeasured.Value);
 
         string trimmedModel = (model ?? "").Trim();
@@ -364,18 +368,182 @@ public static class MemoryVideoLimits
         return (plan.TileSize, plan.TileOverlap);
     }
 
-    /// <summary>
-    /// 计算滚动 RIFE 微窗每批容纳的源帧数，使每窗输出恒 &lt;= maxOutputFrames（最小 2 源帧），
-    /// 将峰值临时磁盘占用控制在几十 MB 内。
-    /// </summary>
+    /// <summary>随包 RIFE 2026 在目录模式按 i*N/n 取样。请求 N*m 才能保持所有原帧的相位。
+    /// 末段时间轴仍只接收 (N-1)*m+1 帧，指定帧率的独立目标不改写。</summary>
+    public static int RifeEngineCount(string executable, int sources, int multiplier, int requested)
+    {
+        if (sources < 2 || multiplier < 2 || requested != VideoPipeline.InterpOutputFrameCount(sources, multiplier)
+            || !string.Equals(Path.GetFileNameWithoutExtension(executable), "rife-ncnn-vulkan-2026", StringComparison.OrdinalIgnoreCase))
+            return requested;
+        return checked(sources * multiplier);
+    }
+
+    /// <summary>按实际落盘的 N*m 帧收敛滚动微窗，每个窗口至少容纳两个源帧。</summary>
     public static int PlanMicroWindowSourceFrames(int multiplier, int maxOutputFrames = 96)
     {
         int m = Math.Max(1, multiplier);
         int cap = Math.Max(2, maxOutputFrames);
-        // N 个源帧在均匀整数倍率 m 下产生 (N - 1) * m + 1 帧，若 m=1 则直接取 cap
-        if (m == 1) return Math.Max(2, cap);
-        int maxPairs = Math.Max(1, (cap - 1) / m);
-        // 至少包含 2 个源帧（1 个插值对），且不超出 (N - 1) * m + 1 <= cap（除非单对本身 > cap）
-        return Math.Max(2, Math.Min(cap, maxPairs + 1));
+        return Math.Max(2, cap / m);
+    }
+
+    /// <summary>微窗无压缩 PNG 并行写盘最大并发度（封顶 4，控制 ArrayPool 暂存峰值）。</summary>
+    public static int MicroWindowWriteConcurrency(int processorCount) => Math.Clamp(processorCount, 1, 4);
+
+    private static long NextPowerOfTwo(long value)
+    {
+        if (value <= 16) return 16;
+        ulong v = (ulong)value;
+        if (v > (1UL << 62)) throw new OverflowException("缓冲区大小超过可估算上限");
+        return checked((long)System.Numerics.BitOperations.RoundUpToPowerOf2(v));
+    }
+
+    /// <summary>
+    /// 估算 RIFE 滚动微窗的主存峰值（字节）：
+    /// 1) 真实并发存活源帧（winFrames + decodedCh(3) + encodeCh(3) + discard(1) + middleBuf(1) = sourceFrames + 8）；
+    /// 2) 写盘并发与读回经 ArrayPool&lt;byte&gt;.Shared.Rent 按 2 的幂实际分配的 raw/zlib/readBuf 桶；
+    /// 3) 当 outputScale &gt; 1 时额外计入放大输出帧缓冲池（outPool(6) + encodeCh(3) = 9 份输出帧）。
+    /// </summary>
+    public static long EstimateMicroWindowBytes(
+        int width, int height, int multiplier, int sourceFrames, int writeConcurrency, int outputScale = 1)
+    {
+        if (width < 2 || height < 2 || sourceFrames < 1 || writeConcurrency < 1 || outputScale is < 1 or > 4)
+            throw new ArgumentOutOfRangeException(nameof(width), "画面尺寸、源帧数、写盘并发度或输出倍率无效");
+        _ = Math.Max(1, multiplier);
+        checked
+        {
+            long frameBytes = (long)width * height * 3;
+            long rawLen = ((long)width * 3 + 1) * height;
+            const int maxBlock = 65535;
+            long blockCount = (rawLen + maxBlock - 1) / maxBlock;
+            long zlibLen = 2 + rawLen + blockCount * 5 + 4;
+
+            long sourceBytes = frameBytes * (sourceFrames + 8);
+            long writeScratchPerWorker = NextPowerOfTwo(rawLen) + NextPowerOfTwo(zlibLen);
+            long writeScratchBytes = writeScratchPerWorker * writeConcurrency;
+            long readBufBytes = NextPowerOfTwo(frameBytes);
+            long outPoolAndChBytes = outputScale > 1 ? 9L * frameBytes * outputScale * outputScale : 0L;
+            return sourceBytes + writeScratchBytes + readBufBytes + outPoolAndChBytes;
+        }
+    }
+
+    /// <summary>
+    /// 结合分辨率、输出倍率与主存预算计算微窗每批源帧数：优先满足 <see cref="EstimateMicroWindowBytes"/> &lt;= budgetBytes，
+    /// 最低保留 2 个源帧（若连 2 源帧都超预算，调用方应拒走微窗并回退常规路线）。
+    /// </summary>
+    public static int PlanMicroWindowSourceFrames(
+        int multiplier, int width, int height, long budgetBytes, int maxOutputFrames = 96, int outputScale = 1)
+    {
+        if (width < 2 || height < 2 || outputScale is < 1 or > 4)
+            throw new ArgumentOutOfRangeException(nameof(width), "画面尺寸或输出倍率无效");
+        int baseCap = PlanMicroWindowSourceFrames(multiplier, maxOutputFrames);
+        const int writeConcurrency = 4;
+        checked
+        {
+            long frameBytes = (long)width * height * 3;
+            long fixedBytes = EstimateMicroWindowBytes(width, height, multiplier, sourceFrames: 1, writeConcurrency, outputScale) - frameBytes;
+            if (budgetBytes <= fixedBytes) return 2;
+            long byBudget = (budgetBytes - fixedBytes) / frameBytes;
+            int cap = (int)Math.Clamp(byBudget, 2L, baseCap);
+            while (cap > 2 && EstimateMicroWindowBytes(width, height, multiplier, cap, writeConcurrency, outputScale) > budgetBytes)
+                cap--;
+            return cap;
+        }
+    }
+
+    /// <summary>估算微窗单批无压缩 PNG 输入与输出（in + out）临时盘占用与保守余量（字节）。</summary>
+    public static long EstimateMicroWindowDiskBytes(int width, int height, int multiplier, int sourceFrames)
+    {
+        if (width < 2 || height < 2 || sourceFrames < 1)
+            throw new ArgumentOutOfRangeException(nameof(width), "画面尺寸或源帧数无效");
+        int m = Math.Max(1, multiplier);
+        checked
+        {
+            long rawLen = ((long)width * 3 + 1) * height;
+            const int maxBlock = 65535;
+            long blockCount = (rawLen + maxBlock - 1) / maxBlock;
+            // PNG 固定开销：签名(8) + IHDR块(25) + IDAT头尾(12) + IEND块(12) = 57 字节
+            long pngBytesPerFrame = 57L + 2L + rawLen + blockCount * 5L + 4L;
+            long outFrames = sourceFrames == 1 ? 1L : (long)sourceFrames * m;
+            long dataBytes = pngBytesPerFrame * (sourceFrames + outFrames);
+            long margin = Math.Max(128L << 20, dataBytes / 5);
+            return dataBytes + margin;
+        }
+    }
+
+    /// <summary>按临时盘剩余空间收缩微窗源帧数；若连 2 源帧都放不下则返回 0（调用方应回退常规路线）。</summary>
+    public static int ClampMicroWindowByDiskFree(
+        int currentWinMax, int width, int height, int multiplier, long freeDiskBytes)
+    {
+        if (freeDiskBytes <= 0 || currentWinMax < 2) return 0;
+        int win = currentWinMax;
+        while (win >= 2 && EstimateMicroWindowDiskBytes(width, height, multiplier, win) > freeDiskBytes)
+            win--;
+        return win >= 2 ? win : 0;
+    }
+
+    /// <summary>
+    /// 创建微窗临时输入/输出子目录；任一步失败立刻递归清理 rootDir 并重抛，绝不残留半截目录。
+    /// </summary>
+    public static void CreateMicroWindowDirs(string rootDir, string inDir, string outDir, Action<string>? createDir = null)
+    {
+        var mkdir = createDir ?? (path => Directory.CreateDirectory(path));
+        try
+        {
+            mkdir(inDir);
+            mkdir(outDir);
+        }
+        catch
+        {
+            try { if (Directory.Exists(rootDir)) Directory.Delete(rootDir, recursive: true); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 规范化外部可执行文件路径键，用于跨调用一致命中微窗探测缓存。
+    /// </summary>
+    public static string NormalizeExeCacheKey(string? exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return "";
+        string trimmed = exePath.Trim();
+        try { return Path.GetFullPath(trimmed).ToLowerInvariant(); }
+        catch { return trimmed.ToLowerInvariant(); }
+    }
+
+    /// <summary>
+    /// 外部 RIFE 微窗首次合成画面探测与缓存（按 可执行文件、模型、原始 GPU 编号、尺寸档 隔离）。
+    /// 使用 <see cref="MemoryRifeProbe.Paint"/> 合成一对同尺寸检测帧，经 <see cref="MemoryRifeProbe.IsSane"/> 校验中间帧；
+    /// 输出全黑/失真/尺寸异常则缓存 false 并抛 <see cref="NotSupportedException"/>，绝不放行坏插帧。
+    /// 外部取消不写入失败缓存。
+    /// </summary>
+    public static async Task EnsureMicroWindowProbedAsync(
+        ConcurrentDictionary<(string exe, string model, int gpuId, string sizeBucket), bool> cache,
+        string rifeExe, string model, int gpuId, int width, int height,
+        Func<byte[], byte[], int, int, CancellationToken, Task<byte[]>> runPairAsync,
+        CancellationToken ct)
+    {
+        string exeKey = NormalizeExeCacheKey(rifeExe);
+        string modelKey = (model ?? "").Trim().ToLowerInvariant();
+        string bucket = NcnnVerdictKey.SizeBucket((long)width * height);
+        var key = (exeKey, modelKey, gpuId, bucket);
+        if (cache.TryGetValue(key, out bool cachedOk))
+        {
+            if (cachedOk) return;
+            throw new NotSupportedException($"外部 RIFE 微窗 ({model}, GPU #{gpuId}, {bucket}) 先前画面探测未通过，改用常规或备用路线");
+        }
+
+        ct.ThrowIfCancellationRequested();
+        int bytes = checked(width * height * 3);
+        byte[] a = new byte[bytes];
+        byte[] b = new byte[bytes];
+        MemoryRifeProbe.Paint(a, width, height, 0);
+        MemoryRifeProbe.Paint(b, width, height, 2);
+        byte[]? mid = await runPairAsync(a, b, width, height, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+
+        bool ok = mid != null && MemoryRifeProbe.IsSane(mid, width, height);
+        cache[key] = ok;
+        if (!ok)
+            throw new NotSupportedException($"外部 RIFE 微窗 ({model}, GPU #{gpuId}, {bucket}) 首次合成画面探测未通过（输出全黑或失真），改用常规或备用路线");
     }
 }

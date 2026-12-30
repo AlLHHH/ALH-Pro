@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace AlhPro.Core;
 
@@ -145,5 +147,55 @@ public sealed class MemoryFramePlan
             if (frame > result[^1] && frame < length) result.Add(frame);
         }
         return result;
+    }
+
+    /// <summary>
+    /// 按时间表逐帧消费解码流：读完 <see cref="Kept"/> 后继续消费被去重合法省略的末尾帧直至 <see cref="Pts"/> 计数，
+    /// 提前 EOF 抛 <see cref="EndOfStreamException"/>；仅在消费满 <see cref="Pts"/> 帧后额外再读一帧仍成功时，
+    /// 才抛 <see cref="InvalidDataException"/>("解码帧数超过时间表")。
+    /// </summary>
+    public async Task ConsumeDecodedFramesAsync(
+        Func<Task<bool>> readDiscardAsync,
+        Func<int, bool, Task<bool>> readKeptAndEmitAsync,
+        Func<Task>? pause,
+        CancellationToken ct,
+        IReadOnlySet<int>? cuts = null)
+    {
+        int decoded = 0;
+        for (int k = 0; k < Kept.Count; k++)
+        {
+            int targetIdx = Kept[k];
+            bool hasCut = false;
+            if (k > 0 && cuts != null && cuts.Count != 0)
+            {
+                for (int i = Kept[k - 1] + 1; i <= targetIdx; i++)
+                    if (cuts.Contains(i)) { hasCut = true; break; }
+            }
+            while (decoded < targetIdx)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (pause != null) await pause().WaitAsync(ct).ConfigureAwait(false);
+                if (!await readDiscardAsync().ConfigureAwait(false))
+                    throw new EndOfStreamException($"解码提前结束 {decoded}/{Pts.Count}");
+                decoded++;
+            }
+            ct.ThrowIfCancellationRequested();
+            if (pause != null) await pause().WaitAsync(ct).ConfigureAwait(false);
+            if (!await readKeptAndEmitAsync(k, hasCut).ConfigureAwait(false))
+                throw new EndOfStreamException($"解码提前结束 {decoded}/{Pts.Count}");
+            decoded++;
+        }
+        // 消费被去重合法省略的末尾帧（例如 Grid + lastHoldStart 省略了末尾重复帧）
+        while (decoded < Pts.Count)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (pause != null) await pause().WaitAsync(ct).ConfigureAwait(false);
+            if (!await readDiscardAsync().ConfigureAwait(false))
+                throw new EndOfStreamException($"解码提前结束 {decoded}/{Pts.Count}");
+            decoded++;
+        }
+        ct.ThrowIfCancellationRequested();
+        if (await readDiscardAsync().ConfigureAwait(false))
+            throw new InvalidDataException("解码帧数超过时间表");
     }
 }

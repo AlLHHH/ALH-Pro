@@ -373,7 +373,7 @@ public class LocalPriceBookTests
         var a = LocalPriceFixture.At1080p("models-se:0", 2, 1.65, backend: UpscaleBackendPlan.NcnnVulkan);
         var b = LocalPriceFixture.At1080p("models-se:0", 2, 5.10, backend: UpscaleBackendPlan.OnnxDml);
         Assert.Contains("后端 ncnn-Vulkan", a.Provenance);
-        Assert.Contains("后端 ONNX 稳定引擎(DirectML GPU,device -2)", b.Provenance);
+        Assert.Contains("后端 ONNX 稳定引擎(DirectML GPU)", b.Provenance);
     }
 
     /// <summary>【I2 · 判定层】已标定,但标定是在**另一条后端**上做的 ⇒ 这次判定**不许采用**它,

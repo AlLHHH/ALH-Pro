@@ -134,9 +134,24 @@ public static class SafeRender
         return published ?? reading;
     }
 
-    /// <summary>当前空闲显存(GB)。<b>只有 NVIDIA 能真测</b>(nvidia-smi);其他厂商测不到时这里返回的是
-    /// 估算值,调用方【必须】先看 FreeVramMeasured 再决定是否拿它当判据。</summary>
-    public static double FreeVramGB { get { EnsureFreeVramProbed(); return _vramFreeGb > 0 ? _vramFreeGb : TotalVramGB * 0.8; } }
+    /// <summary>目标显卡显存快照：区分实测 0.0 GB 空闲与未测，并标明来源。</summary>
+    public readonly record struct GpuVramSnapshot(
+        double TotalGb, double EffectiveGb, double? FreeGb, bool FreeMeasured, string Source)
+    {
+        public double BudgetGb => FreeGb.HasValue ? Math.Min(EffectiveGb, FreeGb.Value) : EffectiveGb;
+        public bool Integrated { get; init; }
+    }
+
+    /// <summary>当前空闲显存(GB)。<b>只有 NVIDIA 能真测</b>(nvidia-smi)或通过 PDH 读取;其他厂商测不到时这里返回的是
+    /// 估算值,调用方【必须】先看 FreeVramMeasured 再决定是否拿它当判据。实测 0.0 GB 必须如实返回 0.0。</summary>
+    public static double FreeVramGB
+    {
+        get
+        {
+            EnsureFreeVramProbed();
+            return Volatile.Read(ref _vramFreeMeasured) != 0 ? Volatile.Read(ref _vramFreeGb) : TotalVramGB * 0.8;
+        }
+    }
 
     /// <summary>FreeVramGB 是否为真实测值(仅 NVIDIA/nvidia-smi 可用时为 true)。
     /// AMD/Intel 没有跨厂商的空闲显存查询接口,原先代码在这种机器上返回"总量×0.8"当实测值用,
@@ -158,6 +173,9 @@ public static class SafeRender
     /// 标志永远 false → ①纯 NVIDIA 机器的自检/诊断包也报"未实测"(v1.3.2 报 7 GB,v1.3.3 报未实测的回归)
     /// ②并发档位的"空闲显存 ≥3G/≥8G"门槛整体失效,显存吃紧时也照样放 2~3 路并行。
     /// 允许极小概率的并发重复探测(结果幂等,代价只是多 spawn 一次 nvidia-smi)。</summary>
+    private sealed record SmiSnapshot(long TickMs, System.Collections.Generic.List<AlhPro.Core.GpuMemCounters.NvidiaSmiGpuMem> Rows);
+    private static SmiSnapshot? _lastSmiSnapshot;
+
     private static void EnsureFreeVramProbed()
     {
         if (Volatile.Read(ref _vramFreeProbed) != 0) return;
@@ -166,24 +184,41 @@ public static class SafeRender
         // 两者都拿不到才保持"未实测"(绝不返回估值冒充实测)。
         // 强制走 PDH 的测试开关:ALH_FORCE_PDH_VRAM=1(开发/诊断用,正常用户不生效)。
         bool forcePdh = Environment.GetEnvironmentVariable("ALH_FORCE_PDH_VRAM") == "1";
-        var smi = forcePdh ? null : ProbeNvidiaSmi("memory.free");
         string src = "nvidia-smi";
-        double free = 0;
-        if (smi is > 0) free = smi.Value;
+        double? free = null;
+        if (!forcePdh)
+        {
+            var csv = RunNvidiaSmiAll("--query-gpu=index,name,memory.total,memory.free --format=csv,noheader,nounits");
+            var rows = AlhPro.Core.GpuMemCounters.ParseNvidiaSmiCsv(csv);
+            if (rows.Count > 0)
+            {
+                Volatile.Write(ref _lastSmiSnapshot, new SmiSnapshot(Environment.TickCount64, rows));
+                free = rows[0].FreeGb;
+            }
+            else
+            {
+                Volatile.Write(ref _lastSmiSnapshot, null);
+            }
+        }
         else
         {
-            var pdh = GpuMemoryPdh.TryGetFreeVramGB(TotalVramGB);
-            if (pdh is > 0) { free = pdh.Value; src = "PDH(GPU Adapter Memory)"; }
+            Volatile.Write(ref _lastSmiSnapshot, null);
         }
-        if (free > 0)
+        // 核显的 Dedicated Usage 只统计预留区，不能从注册表配额推算共享内存余量。
+        if (!free.HasValue && TotalVramGB >= 1 && !OnlyIntegratedGpu())
+        {
+            var pdh = GpuMemoryPdh.TryGetFreeVramGB(TotalVramGB);
+            if (pdh is >= 0) { free = pdh.Value; src = "PDH(GPU Adapter Memory)"; }
+        }
+        if (free.HasValue)
         {
             // 【2026-09-24 · 独立审查抓到】来源串必须**在** measured 置位之前写:measured==1 是"值已就绪"的发布点,
             // 先发布再写来源,并发读者就可能看到一个没有来源标签的数值(诊断串偶发少 "(nvidia-smi)")。
-            _vramFreeGb = free;
+            Volatile.Write(ref _vramFreeGb, free.Value);
             _vramFreeSource = src;
             Volatile.Write(ref _vramFreeMeasured, 1);
         }
-        else { _vramFreeGb = 0; _vramFreeSource = ""; Volatile.Write(ref _vramFreeMeasured, 0); }
+        else { Volatile.Write(ref _vramFreeGb, 0); _vramFreeSource = ""; Volatile.Write(ref _vramFreeMeasured, 0); }
         Volatile.Write(ref _vramFreeProbed, 1);   // 最后置位:别人看到"已探测"时,值必定已写好
     }
 
@@ -250,8 +285,8 @@ public static class SafeRender
     /// <summary>当前空闲物理内存(GB,系统 API 实测);失败按总量的 40% 保守估。</summary>
     public static double FreeRamGB => _ramFree ??= ProbeFreeRam(TotalRamGB * 0.4);
 
-    // 批次画像可以复用，进程内模型分配前需要当下的可用物理内存。
-    internal static double AvailableRamNowGB() => ProbeFreeRam(TotalRamGB * 0.4);
+    // 进程内模型预算用 NaN 表示实测失败，由调用方按保守上限处理。实测为零仍返回零。
+    internal static double AvailableRamNowGB() => ProbeFreeRam(double.NaN);
 
     private static double? _ramFree;
 
@@ -260,7 +295,9 @@ public static class SafeRender
     public static void RefreshFreeResources()
     {
         _ramFree = null;
-        _vramFreeGb = 0;
+        Volatile.Write(ref _lastSmiSnapshot, null);
+        Volatile.Write(ref _vramFreeGb, 0);
+        _vramFreeSource = "";
         Volatile.Write(ref _vramFreeMeasured, 0);   // 重测前必须先复位,否则两次访问之间会读到上一次的陈旧标志
         Volatile.Write(ref _vramFreeProbed, 0);     // 允许本轮重探:上一次 nvidia-smi 偶发失败不该锁死整场任务
     }
@@ -270,10 +307,13 @@ public static class SafeRender
         try
         {
             var mi = new MEMORYSTATUSEX { dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf<MEMORYSTATUSEX>() };
-            if (GlobalMemoryStatusEx(ref mi) && mi.ullAvailPhys > 0)
+            if (GlobalMemoryStatusEx(ref mi))
                 return mi.ullAvailPhys / 1073741824.0;
         }
         catch { }
+        AppLogger.Warn(double.IsNaN(fallback)
+            ? "GlobalMemoryStatusEx 无法读取空闲物理内存，模型分配改用保守预算"
+            : $"GlobalMemoryStatusEx 无法读取空闲物理内存，批次画像按 {fallback:0.##} GB 估算");
         return fallback;
     }
 
@@ -305,10 +345,8 @@ public static class SafeRender
         "nvidia-smi",
     };
 
-    /// <summary>跑一次 nvidia-smi 返回首行输出;不存在/超时/非 NVIDIA 一律 null。
-    /// 【必须带超时】探测在资源自检里同步调用,驱动异常时挂住就等于 UI 长时间无响应;
-    /// 且用异步读——同步 ReadLine 在子进程不输出时会一起挂住,连超时的机会都没有。</summary>
-    private static string? RunNvidiaSmi(string arguments)
+    /// <summary>跑一次 nvidia-smi 返回完整标准输出;不存在/超时/非 NVIDIA 一律 null。</summary>
+    private static string? RunNvidiaSmiAll(string arguments)
     {
         foreach (var exe in NvidiaSmiCandidates)
         {
@@ -325,8 +363,7 @@ public static class SafeRender
                 var result = AlhPro.Core.MediaProbe.RunAsync(psi, 3000, default, App.ActiveProcesses.Start)
                     .GetAwaiter().GetResult();
                 if (result.Code != 0) continue;
-                using var lines = new StringReader(result.Output);
-                return lines.ReadLine()?.Trim();
+                return result.Output;
             }
             catch (TimeoutException) { return null; }
             catch (OperationCanceledException) { return null; }
@@ -335,14 +372,212 @@ public static class SafeRender
         return null;
     }
 
-    /// <summary>nvidia-smi 查询显存字段(MB→GB;仅 NVIDIA 可用);任何失败返回 null —— 绝不返回估算值冒充实测值。</summary>
+    /// <summary>跑一次 nvidia-smi 返回首行输出;不存在/超时/非 NVIDIA 一律 null。
+    /// 【必须带超时】探测在资源自检里同步调用,驱动异常时挂住就等于 UI 长时间无响应;
+    /// 且用异步读——同步 ReadLine 在子进程不输出时会一起挂住,连超时的机会都没有。</summary>
+    private static string? RunNvidiaSmi(string arguments)
+    {
+        var output = RunNvidiaSmiAll(arguments);
+        if (output == null) return null;
+        using var lines = new StringReader(output);
+        return lines.ReadLine()?.Trim();
+    }
+
+    /// <summary>nvidia-smi 查询显存字段(MB→GB;仅 NVIDIA 可用);任何失败返回 null —— 绝不返回估算值冒充实测值。
+    /// <c>memory.free</c> 允许返回实测 <c>0.0 GB</c>。</summary>
     private static double? ProbeNvidiaSmi(string field)
     {
         var line = RunNvidiaSmi($"--query-gpu={field} --format=csv,noheader,nounits");
         if (line != null && double.TryParse(line, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var mb) && mb > 0)
+                System.Globalization.CultureInfo.InvariantCulture, out var mb) && double.IsFinite(mb) && mb >= 0)
+        {
+            if (field == "memory.total" && mb <= 0) return null;
             return mb / 1024.0;
+        }
         return null;
+    }
+
+    internal static double EffectiveVramForTotal(double totalGb) => Mode == 1 && VramCapGB > 0
+        ? Math.Clamp(VramCapGB, 1.0, Math.Max(1.0, totalGb))
+        : Math.Max(1.5, totalGb * 0.75);
+
+    /// <summary>
+    /// 按目标显卡获取显存快照（绝不拿另一张大卡的空闲显存给目标小卡背书）。
+    /// 核显使用共享内存保守预算。独显优先级：① 多卡 nvidia-smi CSV 按目标卡名匹配（同型号多卡保守取最低）；
+    /// ② DXGI LUID + PDH 计数器按目标卡名精确过滤；③ 单卡机沿用全局探测，多卡无法归属时返回保守 4 GB 且空闲标记未测。
+    /// </summary>
+    public static GpuVramSnapshot GetVramSnapshotForGpu(int gpuId, string? gpuName = null, bool refreshFree = false)
+    {
+        string name = !string.IsNullOrWhiteSpace(gpuName) ? gpuName.Trim() : ResolveTargetGpuName(gpuId);
+        return ReadVramSnapshot(gpuId, name, refreshFree);
+    }
+
+    // DirectML 使用 DXGI 原始序号，不能把该序号当成 Vulkan ID，或当成滤掉软件卡后的列表下标。
+    public static GpuVramSnapshot GetVramSnapshotForDml(int dmlDevice, bool refreshFree = false)
+    {
+        if (dmlDevice < 0) return default;
+        return ReadDmlVramSnapshot(dmlDevice, refreshFree, EngineService.HardwareDxgiAdapters());
+    }
+
+    private static GpuVramSnapshot ReadDmlVramSnapshot(int dmlDevice, bool refreshFree,
+        System.Collections.Generic.List<AlhPro.Core.DxgiAdapterInfo> adapters)
+    {
+        var adapter = adapters.FirstOrDefault(a => a.Index == dmlDevice);
+        string? name = adapter.Name;
+        // 枚举为空或序号失效时无法排除核显，仍需限制单次推理的边长。
+        if (string.IsNullOrWhiteSpace(name)) return IntegratedVram(unknownDevice: true);
+        return ReadVramSnapshot(-1, name, refreshFree, adapters);
+    }
+
+    // 普通补帧入口已经持有显存预算，只核对 DXGI 序号对应的卡种，避免再跑一次 nvidia-smi / PDH。
+    internal static bool IsIntegratedDmlDevice(int dmlDevice)
+        => dmlDevice >= 0 && IsIntegratedAdapter(EngineService.HardwareDxgiAdapters().FirstOrDefault(a => a.Index == dmlDevice));
+
+    // 空名称无法排除核显。部分 Intel 驱动只给出 Arc 品牌名，保留小专用预留区的兜底。
+    private static bool IsIntegratedAdapter(AlhPro.Core.DxgiAdapterInfo adapter)
+        => AlhPro.Core.GpuName.IsIntegrated(adapter.Name)
+            || (adapter.DedicatedVramBytes < AlhPro.Core.DmlDeviceRouting.OneGiB
+                && adapter.Name.Contains("Intel", StringComparison.OrdinalIgnoreCase)
+                && adapter.Name.Contains("Arc", StringComparison.OrdinalIgnoreCase));
+
+    // UMA 的专用预留区和共享内存池是两种口径。沿用小显存档的 2 GB 估值与 1.5 GB 自动预算，
+    // 允许用户进一步收紧，绝不把专用配额减 PDH 已用量当成实测空闲。
+    private static GpuVramSnapshot IntegratedVram(bool unknownDevice = false)
+        => new(2.0, Math.Min(1.5, EffectiveVramForTotal(2.0)), null, false,
+            unknownDevice ? "无法确认设备，按核显保守预算(空闲未实测)" : "核显共享内存，保守预算(空闲未实测)")
+            { Integrated = true };
+
+    private static GpuVramSnapshot ConservativeVram()
+        => new(4.0, EffectiveVramForTotal(4.0), null, false, "保守兜底(无法精确归属)");
+
+    private static GpuVramSnapshot ReadVramSnapshot(int gpuId, string targetName, bool refreshFree,
+        System.Collections.Generic.List<AlhPro.Core.DxgiAdapterInfo>? dxgiHw = null)
+    {
+        if (AlhPro.Core.GpuName.IsD3D12Translation(targetName)) return ConservativeVram();
+        if (!string.IsNullOrWhiteSpace(targetName) && AlhPro.Core.GpuName.IsIntegrated(targetName))
+            return IntegratedVram();
+
+        bool forcePdh = Environment.GetEnvironmentVariable("ALH_FORCE_PDH_VRAM") == "1";
+        System.Collections.Generic.List<AlhPro.Core.GpuMemCounters.NvidiaSmiGpuMem>? smiRows = null;
+        bool queriedSmiThisCall = false;
+        if (!forcePdh)
+        {
+            try
+            {
+                var cached = Volatile.Read(ref _lastSmiSnapshot);
+                if (!refreshFree && cached != null && Environment.TickCount64 - cached.TickMs <= 2000)
+                {
+                    smiRows = cached.Rows;
+                }
+                else
+                {
+                    queriedSmiThisCall = true;
+                    var csv = RunNvidiaSmiAll("--query-gpu=index,name,memory.total,memory.free --format=csv,noheader,nounits");
+                    smiRows = AlhPro.Core.GpuMemCounters.ParseNvidiaSmiCsv(csv);
+                    Volatile.Write(ref _lastSmiSnapshot, smiRows.Count > 0 ? new SmiSnapshot(Environment.TickCount64, smiRows) : null);
+                }
+                var smiMatch = AlhPro.Core.GpuMemCounters.MatchNvidiaSmiGpu(smiRows, targetName, gpuId);
+                if (smiMatch.Found)
+                {
+                    int matchCount = string.IsNullOrEmpty(targetName)
+                        ? 1
+                        : smiRows.Count(r => AlhPro.Core.GpuSelectionRules.NameMatches(r.Name, targetName));
+                    string src = matchCount > 1 ? "nvidia-smi(同型号保守最小值)" : "nvidia-smi";
+                    return new GpuVramSnapshot(
+                        smiMatch.TotalGb,
+                        EffectiveVramForTotal(smiMatch.TotalGb),
+                        smiMatch.FreeGb,
+                        FreeMeasured: true,
+                        src);
+                }
+            }
+            catch { }
+        }
+
+        // 其次：DXGI 硬件适配器 + PDH 按 LUID 精确过滤目标卡
+        dxgiHw ??= ALHPro.EngineService.HardwareDxgiAdapters();
+        if (string.IsNullOrEmpty(targetName) && dxgiHw is { Count: 1 } && IsIntegratedAdapter(dxgiHw[0]))
+            return IntegratedVram();
+        if (!string.IsNullOrEmpty(targetName))
+        {
+            double? dxgiFallbackTotal = null;
+            if (dxgiHw != null)
+            {
+                var dxgiMatches = dxgiHw
+                    .Where(a => AlhPro.Core.GpuSelectionRules.NameMatches(a.Name, targetName))
+                    .ToList();
+                if (dxgiMatches.Any(IsIntegratedAdapter))
+                    return IntegratedVram();
+                if (dxgiMatches.Count > 0 && dxgiMatches.All(a => a.DedicatedVramBytes >= AlhPro.Core.DmlDeviceRouting.OneGiB))
+                    dxgiFallbackTotal = dxgiMatches.Min(a => a.DedicatedVramBytes) / 1073741824.0;
+            }
+            try
+            {
+                var pdhMatch = GpuMemoryPdh.TryGetVramForGpu(targetName, dxgiFallbackTotal);
+                if (pdhMatch.Found && pdhMatch.TotalGb > 0)
+                {
+                    string src = pdhMatch.FreeGb.HasValue
+                        ? (pdhMatch.ExactMatch ? "PDH(LUID匹配)" : "PDH(LUID保守最小值)")
+                        : "DXGI(空闲未实测)";
+                    return new GpuVramSnapshot(
+                        pdhMatch.TotalGb,
+                        EffectiveVramForTotal(pdhMatch.TotalGb),
+                        pdhMatch.FreeGb,
+                        pdhMatch.FreeGb.HasValue,
+                        src);
+                }
+            }
+            catch { }
+
+            if (dxgiFallbackTotal is > 0)
+            {
+                return new GpuVramSnapshot(
+                    dxgiFallbackTotal.Value,
+                    EffectiveVramForTotal(dxgiFallbackTotal.Value),
+                    FreeGb: null,
+                    FreeMeasured: false,
+                    "DXGI(空闲未实测)");
+            }
+        }
+
+        // 无法精确归属目标卡时：必须至少有一个真实枚举源确认恰好 1 张卡且无任一源报告 >1 张卡，空表/异常绝不误判为单卡
+        int vkCount = 0;
+        try { vkCount = VulkanCheck.Devices.Count; } catch { }
+        if (AlhPro.Core.GpuMemCounters.CanUseSingleGpuFallback(vkCount, dxgiHw?.Count, smiRows?.Count))
+        {
+            if (gpuId >= 0 && vkCount > 0 && !VulkanCheck.Devices.Any(d => d.Id == gpuId))
+                return ConservativeVram();
+            if (smiRows is { Count: 1 })
+            {
+                // 目标名未命中、或单独的 NVIDIA 行与整机枚举不相符，绝不借用另一张卡。
+                var row = smiRows[0];
+                if (targetName.Length != 0 || dxgiHw is not { Count: 1 }
+                    || !AlhPro.Core.GpuSelectionRules.NameMatches(row.Name, dxgiHw[0].Name))
+                    return ConservativeVram();
+                return new(row.TotalGb, EffectiveVramForTotal(row.TotalGb), row.FreeGb, true, "nvidia-smi(单卡核对)");
+            }
+            if (refreshFree && !queriedSmiThisCall) RefreshFreeVram();
+            else if (refreshFree && queriedSmiThisCall)
+            {
+                // 本次已执行 nvidia-smi 且未命中，单卡回退仅补充 PDH 读数，避免重复拉起 nvidia-smi
+                double total = TotalVramGB;
+                var pdh = total >= 1 && !OnlyIntegratedGpu() ? GpuMemoryPdh.TryGetFreeVramGB(total) : null;
+                if (pdh is >= 0)
+                {
+                    return new GpuVramSnapshot(total, EffectiveVramForTotal(total), pdh.Value, true, "PDH(GPU Adapter Memory)");
+                }
+                return new GpuVramSnapshot(total, EffectiveVramForTotal(total), null, false, "全局估算(单卡)");
+            }
+            bool measured = FreeVramMeasured;
+            return new GpuVramSnapshot(
+                TotalVramGB,
+                EffectiveVramGB,
+                measured ? FreeVramGB : null,
+                measured,
+                measured ? FreeVramSource : "全局估算(单卡)");
+        }
+
+        return ConservativeVram();
     }
 
     /// <summary>【诊断 · 2026-09-16 超分变慢排查】超分阶段采样 GPU 利用率。
@@ -414,7 +649,7 @@ public static class SafeRender
     }
 
     /// <summary>显存总量(GB):①nvidia-smi(NVIDIA 最准)②DXGI DedicatedVideoMemory(唯一跨厂商真值,
-    /// AMD/Intel 独显不再被低估)③注册表 qwMemorySize(核显走这条:报告的是共享内存配额,即核显真实预算)
+    /// AMD/Intel 独显不再被低估)③注册表 qwMemorySize(核显可能仅报告专用预留区)
     /// ④保守 4.0。兜底值从 8.0 降到 4.0 是有意的:全探测失败时低估只让分块变小(慢但安全),
     /// 而高估会让 4GB 卡按 8GB 去开 640 分块 → 爆显存 → 全黑画面/进程退出,代价大得多。
     /// <paramref name="measured"/> 只有在①~③真拿到读数时为 true;走④兜底时为 false，
@@ -433,9 +668,7 @@ public static class SafeRender
     // ---------- 生效中的"墙" ----------
     /// <summary>当前生效的显存墙(GB):自定义=用户值(钳制到本机显存内);
     /// 自动=本机总量的 75%,给系统/其他程序留余量,不会拉满。</summary>
-    public static double EffectiveVramGB => Mode == 1 && VramCapGB > 0
-        ? Math.Clamp(VramCapGB, 1.0, Math.Max(1.0, TotalVramGB))
-        : Math.Max(1.5, TotalVramGB * 0.75);
+    public static double EffectiveVramGB => EffectiveVramForTotal(TotalVramGB);
 
     /// <summary>当前生效的内存墙(GB):自定义=用户值(钳制);
     /// 自动=本机总量的 75%,留余量。</summary>
@@ -469,17 +702,20 @@ public static class SafeRender
         {
             try
             {
-                foreach (var d in VulkanCheck.Devices)
-                    if (d.Id == targetId && !string.IsNullOrWhiteSpace(d.Name)) return d.Name;
+                var devices = VulkanCheck.Devices;
+                foreach (var d in devices)
+                    if (d.Id == targetId) return d.Name ?? "";
+                if (devices.Count > 0) return ""; // 枚举结果优先，不能用旧的设置名覆盖失效编号。
             }
             catch { }
             if (targetId == AppSettings.GpuIndex && !string.IsNullOrWhiteSpace(AppSettings.GpuName)
                 && !AlhPro.Core.GpuName.IsD3D12Translation(AppSettings.GpuName))
                 return AppSettings.GpuName;
+            return "";
         }
         try
         {
-            if (VulkanCheck.Devices.Count > 0)
+            if (VulkanCheck.Devices.Count == 1)
                 return VulkanCheck.Devices[0].Name ?? "";
         }
         catch { }
@@ -491,17 +727,10 @@ public static class SafeRender
     /// 【为什么要单独一个】它与 GetTileSize()(引擎/ncnn 口径的保守估算)不是一回事:
     /// ONNX 分块有【实测锚点】—— 8GB 卡上 1024 是最优点且未溢出,1280 起会静默慢十余倍,见 RenderPolicy.OnnxTileSize。</summary>
     public static int GetOnnxTileSize(int gpuId = -1)
-    {
-        bool integrated = false;
-        try
-        {
-            var n = ResolveTargetGpuName(gpuId);
-            if (!string.IsNullOrWhiteSpace(n))
-                integrated = AlhPro.Core.GpuName.IsIntegrated(n);
-        }
-        catch { /* 枚举失败按独显处理:核显那一路另有 512 下限兜底 */ }
-        return AlhPro.Core.RenderPolicy.OnnxTileSize(TotalVramGB, EffectiveVramGB, integrated);
-    }
+        => GetOnnxTileSize(GetVramSnapshotForGpu(gpuId));
+
+    public static int GetOnnxTileSize(GpuVramSnapshot gpu)
+        => AlhPro.Core.RenderPolicy.OnnxTileSize(gpu.TotalGb, gpu.BudgetGb, gpu.Integrated);
 
     /// <summary>视频逐帧超分专用分块大小【显卡家族感知】:不同显卡家族的 ncnn-Vulkan 稳定性/显存表现不同,
     /// 一刀切 GetTileSize 会让 1660Ti/20系(小显存)和 50系(Blackwell)、A卡(驱动差异)用同一参数,适配差。
@@ -514,8 +743,11 @@ public static class SafeRender
     /// - 大显存(12G+):放大 tile 提速(块少、接缝少、质量更好)
     /// 引擎侧仍保留 OOM 自动降级分块重试(EngineService.vkAllocateMemory→减半),本值只是起始保守上限。</summary>
     public static int GetVideoTileSize(int gpuId = -1)
+        => GetVideoTileSize(gpuId, GetVramSnapshotForGpu(gpuId));
+
+    public static int GetVideoTileSize(int gpuId, GpuVramSnapshot gpu)
     {
-        double v = EffectiveVramGB;
+        double v = gpu.BudgetGb;
         AlhPro.Core.GpuCategory cat = AlhPro.Core.GpuCategory.Other;
         try
         {
@@ -567,15 +799,11 @@ public static class SafeRender
     /// 不新造昂贵探测。实测吞吐优先用 `PerfMemory` 的"秒/帧 @1080p"(由调用方查好传入 ——
     /// 指纹键依赖引擎/倍率/去重等参数,只有调用方知道);没有记录就回退纯内存档。
     /// 显存只认"真测到"的那份(nvidia-smi;AMD/Intel 测不到 → 不参与判定)。</summary>
-    public static AlhPro.Core.PerfScore GetPerfScore(double? measuredSecondsPerFrame1080p, out string reason)
+    public static AlhPro.Core.PerfScore GetPerfScore(double? measuredSecondsPerFrame1080p, out string reason, int gpuId)
     {
-        double? vram = null;
-        bool measured = false;
-        try
-        {
-            if (TotalVramGB > 0) { vram = TotalVramGB; measured = true; }
-        }
-        catch { }
+        var gpu = GetVramSnapshotForGpu(gpuId);
+        bool measured = gpu.FreeMeasured;
+        double? vram = measured ? gpu.TotalGb : null;
         return AlhPro.Core.DevicePerf.Score(FreeRamGB, CpuCoreCount, measuredSecondsPerFrame1080p,
             out reason, vram, measured);
     }
@@ -583,12 +811,13 @@ public static class SafeRender
     /// <summary>视频超分的并行批数(同时几个引擎实例):按显存/内存/核数自动定。
     /// 显存充足 + 内存大 + 多核才多路(每路独立引擎实例,GPU 并行算力翻倍);
     /// 条件不够一律单批(多路会让显存/CPU 吃满,后台卡甚至爆)。快速模式强制 1 路。</summary>
-    public static int GetVideoConcurrency()
+    public static int GetVideoConcurrency(GpuVramSnapshot gpu)
     {
         // 弱机一律单批(GPU 算力节流);Balanced 最多 2 路;只有 High 才允许 3 路。
-        if (Profile is DeviceProfile.UltraLow or DeviceProfile.Low) return 1;
+        var profile = ProfileFor(gpu.TotalGb, TotalRamGB, CpuCoreCount, gpu.TotalGb > 0);
+        if (profile is DeviceProfile.UltraLow or DeviceProfile.Low) return 1;
         double r = EffectiveRamGB;
-        double v = EffectiveVramGB;
+        double v = gpu.EffectiveGb;
         int cores = CpuCoreCount;
         // 【分发给所有用户】放宽"SplitCores 非 High 一律单批":之前一刀切把满足 2 路资源条件
         // (16G 内存/6G 显存/≥8核) 的中端机也卡成单路,浪费算力。改为"资源够才多路",条件仍保守:
@@ -598,8 +827,8 @@ public static class SafeRender
         // 并发是显存的【真约束】(N 路 = N 份分块缓冲同时在显存里),所以这里必须按显存判;
         // 但空闲显存只有 NVIDIA 能真测,AMD/Intel 测不到时不再拿"总量×0.8"这个伪造值当门槛,
         // 退回上面已按 75% 折减的有效显存门槛(v≥6 / v≥10),宁可不加这一层也不要按假数据判。
-        bool vramOk2 = !FreeVramMeasured || FreeVramGB >= 3;
-        bool vramOk3 = !FreeVramMeasured || FreeVramGB >= 8;
+        bool vramOk2 = gpu.FreeGb is null or >= 3;
+        bool vramOk3 = gpu.FreeGb is null or >= 8;
         // 【2026-09-16 实测修正 · 门槛容差】显存墙 = 总量×0.75 是**算出来的**,换算误差会正好卡在门槛上:
         // RTX 4060 Laptop 8GB 实报 8188 MiB → 7.996GB → ×0.75 = **5.997**,与门槛 6.0 只差 3 MB,
         // 却让整张 8GB 卡掉回"单路"(真机日志:批号严格 1→2→3→4→5→6 串行,引擎一个接一个)。
@@ -611,7 +840,7 @@ public static class SafeRender
         // 2 路:显存 ≥6G(实测到空闲时再要求空闲 ≥3G)、内存 ≥16G、核数 ≥8
         bool two = r >= 16 && v >= 6 - vramEps && vramOk2 && cores >= 8;
         // 3 路:仅 High 且更宽裕才上(显存 ≥10G、实测空闲 ≥8G、内存 ≥24G、核数 ≥16)
-        bool three = Profile == DeviceProfile.High && r >= 24 && v >= 10 - vramEps && vramOk3 && cores >= 16;
+        bool three = profile == DeviceProfile.High && r >= 24 && v >= 10 - vramEps && vramOk3 && cores >= 16;
         if (three) return 3;
         if (two) return 2;
         return 1;
@@ -1234,10 +1463,10 @@ public static class SafeRender
         {
             bool hasDiscrete = false;
             if (ALHPro.VulkanCheck.Devices.Count > 0)
-                hasDiscrete = ALHPro.VulkanCheck.Devices.Any(d => GpuInfo.ScoreDeviceName(d.Name) > 0);
+                hasDiscrete = ALHPro.VulkanCheck.Devices.Any(d => AlhPro.Core.GpuName.Score(d.Name) > 0);
             else
                 foreach (var n in GpuInfo.GetAdapterNames())
-                    if (GpuInfo.ScoreDeviceName(n) > 0) { hasDiscrete = true; break; }
+                    if (AlhPro.Core.GpuName.Score(n) > 0) { hasDiscrete = true; break; }
             return !hasDiscrete;
         }
         catch { return false; }

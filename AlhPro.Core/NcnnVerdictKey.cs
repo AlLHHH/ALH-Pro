@@ -32,6 +32,17 @@ public static class NcnnVerdictKey
     public static bool BelongsTo(string key, string engineId, int gpuId)
         => key is not null && key.StartsWith(PrefixFor(engineId, gpuId), System.StringComparison.Ordinal);
 
+    /// <summary>校验结论条目保存的设备名与当前同编号设备名是否仍指同一型号显卡。
+    /// 两端清理后均非空时必须满足 <see cref="GpuSelectionRules.NameMatches"/>（换卡或双卡换序后旧结论失效，回到未测状态）；
+    /// 任意一端为空时返回 true（兼容旧版无设备名记录或设备表尚未枚举完成的瞬间）。</summary>
+    public static bool DeviceMatches(string? recordedDevice, string? currentDevice)
+    {
+        string? rec = GpuSelectionRules.CleanDeviceName(recordedDevice);
+        string? cur = GpuSelectionRules.CleanDeviceName(currentDevice);
+        if (rec is null || cur is null) return true;
+        return GpuSelectionRules.NameMatches(rec, cur);
+    }
+
     /// <summary>补帧(RIFE)探测结论里"尺寸档"那一段 —— 只此一处实现。
     /// <para>
     /// 【2026-10-15 · 5760×5760 毒化事故,真机证据】旧实现只有 sd/fhd/uhd 三档(uhd = ≥3840×2160):

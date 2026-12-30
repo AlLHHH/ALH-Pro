@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using AlhPro.Core;
 
 namespace ALHPro;
 
@@ -95,12 +96,165 @@ internal static class GpuMemoryPdh
         }
     }
 
-    /// <summary>空闲显存(GB):用 PDH 的"已用"与给定总量换算;读不到计数器返回 null。</summary>
-    internal static double? TryGetFreeVramGB(double totalVramGB)
+    internal readonly record struct DxgiAdapterLuidInfo(
+        int Index, string Name, long DedicatedBytes, bool Software, uint LuidHigh, uint LuidLow);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DXGI_ADAPTER_DESC1
+    {
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 128, ArraySubType = UnmanagedType.U2)]
+        public char[] Description;
+        public uint VendorId, DeviceId, SubSysId, Revision;
+        public long DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+        public uint LuidLow;
+        public int LuidHigh;
+        public uint Flags;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DxgiEnumAdapters1Fn(IntPtr self, uint index, out IntPtr adapter);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int DxgiGetDesc1Fn(IntPtr self, out DXGI_ADAPTER_DESC1 desc);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate uint DxgiReleaseFn(IntPtr self);
+
+    [DllImport("dxgi.dll")]
+    private static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr ppFactory);
+
+    private const int SlotRelease = 2;
+    private const int SlotGetDesc1 = 10;
+    private const int SlotEnumAdapters1 = 12;
+    private const uint DxgiAdapterFlagSoftware = 2;
+
+    private static IntPtr VtblSlot(IntPtr comObj, int slot)
+    {
+        var vtbl = Marshal.ReadIntPtr(comObj);
+        return Marshal.ReadIntPtr(vtbl, slot * IntPtr.Size);
+    }
+
+    /// <summary>轻量 vtable 枚举 DXGI 适配器（读取 AdapterLuid 与 DedicatedVideoMemory，不依赖 built-in COM 或 EngineService）。</summary>
+    internal static List<DxgiAdapterLuidInfo> EnumerateDxgiAdapterLuids()
+    {
+        var list = new List<DxgiAdapterLuidInfo>();
+        IntPtr factoryPtr = IntPtr.Zero;
+        try
+        {
+            var riid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); // IDXGIFactory1
+            if (CreateDXGIFactory1(ref riid, out factoryPtr) != 0 || factoryPtr == IntPtr.Zero)
+                return list;
+            try
+            {
+                var enumAdapters1 = Marshal.GetDelegateForFunctionPointer<DxgiEnumAdapters1Fn>(VtblSlot(factoryPtr, SlotEnumAdapters1));
+                for (uint i = 0; ; i++)
+                {
+                    if (enumAdapters1(factoryPtr, i, out var adapterPtr) != 0 || adapterPtr == IntPtr.Zero) break;
+                    try
+                    {
+                        var getDesc1 = Marshal.GetDelegateForFunctionPointer<DxgiGetDesc1Fn>(VtblSlot(adapterPtr, SlotGetDesc1));
+                        if (getDesc1(adapterPtr, out var desc) == 0)
+                        {
+                            string name = desc.Description != null ? new string(desc.Description).TrimEnd('\0', ' ') : "";
+                            if (name.Length > 0)
+                            {
+                                list.Add(new DxgiAdapterLuidInfo(
+                                    (int)i, name, desc.DedicatedVideoMemory,
+                                    (desc.Flags & DxgiAdapterFlagSoftware) != 0,
+                                    unchecked((uint)desc.LuidHigh), desc.LuidLow));
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        try { Marshal.GetDelegateForFunctionPointer<DxgiReleaseFn>(VtblSlot(adapterPtr, SlotRelease))(adapterPtr); } catch { }
+                    }
+                }
+            }
+            finally
+            {
+                try { Marshal.GetDelegateForFunctionPointer<DxgiReleaseFn>(VtblSlot(factoryPtr, SlotRelease))(factoryPtr); } catch { }
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    private static bool HasMatchingLuid(List<(string Name, double Bytes)> instances, (uint High, uint Low) target)
+    {
+        foreach (var (name, _) in instances)
+        {
+            var luid = GpuMemCounters.ParseInstanceLuid(name);
+            if (luid.HasValue && luid.Value.High == target.High && luid.Value.Low == target.Low)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>空闲显存(GB):用 PDH 的"已用"与给定总量换算；指定 luidFilter 时仅在存在该 LUID 实例时返回实测值（含 0.0 GB）。</summary>
+    internal static double? TryGetFreeVramGB(double totalVramGB, (uint High, uint Low)? luidFilter = null)
     {
         var instances = TryReadDedicatedUsage();
         if (instances == null || instances.Count == 0) return null;
-        double used = AlhPro.Core.GpuMemCounters.SumDedicatedBytes(instances.Select(x => (x.Name, x.Bytes)));
-        return AlhPro.Core.GpuMemCounters.FreeVramGB(totalVramGB, used);
+        if (luidFilter.HasValue && !HasMatchingLuid(instances, luidFilter.Value)) return null;
+        double used = GpuMemCounters.SumDedicatedBytes(instances.Select(x => (x.Name, x.Bytes)), luidFilter);
+        return GpuMemCounters.FreeVramGB(totalVramGB, used);
+    }
+
+    /// <summary>按目标显卡名通过 DXGI LUID 匹配对应 PDH 计数器实例，允许返回 0.0 GB 作为合法实测值。</summary>
+    internal static (bool Found, double TotalGb, double? FreeGb, bool ExactMatch) TryGetVramForGpu(
+        string? targetGpuName, double? fallbackTotalGb = null)
+    {
+        string cleaned = GpuSelectionRules.CleanDeviceName(targetGpuName) ?? "";
+        if (cleaned.Length == 0 || GpuName.IsD3D12Translation(cleaned))
+            return (false, 0, null, false);
+
+        var hardware = EnumerateDxgiAdapterLuids().Where(a => !a.Software).ToList();
+        var matches = hardware.Where(a => GpuSelectionRules.NameMatches(a.Name, cleaned)).ToList();
+        if (matches.Count == 0) return (false, 0, null, false);
+
+        var instances = TryReadDedicatedUsage();
+        bool hasPdh = instances != null && instances.Count > 0;
+
+        if (matches.Count == 1)
+        {
+            var m = matches[0];
+            double totalGb = m.DedicatedBytes > 1073741824L
+                ? m.DedicatedBytes / 1073741824.0
+                : (fallbackTotalGb is > 0 ? fallbackTotalGb.Value : 0);
+            if (totalGb <= 0) return (true, 0, null, true);
+
+            double? freeGb = null;
+            var luid = (m.LuidHigh, m.LuidLow);
+            if (hasPdh && HasMatchingLuid(instances!, luid))
+            {
+                double used = GpuMemCounters.SumDedicatedBytes(instances!.Select(x => (x.Name, x.Bytes)), luid);
+                freeGb = GpuMemCounters.FreeVramGB(totalGb, used);
+            }
+            return (true, totalGb, freeGb, true);
+        }
+
+        // 多张同型号硬件适配器：无法仅凭名字唯一确定绑定哪一张，保守取最低总量与最低空闲（须全部命中 PDH LUID 才标记已实测空闲）
+        double minTotal = double.MaxValue;
+        double? minFree = null;
+        bool allHaveTotal = true;
+        bool allHaveFree = hasPdh;
+        foreach (var m in matches)
+        {
+            double totalGb = m.DedicatedBytes > 1073741824L
+                ? m.DedicatedBytes / 1073741824.0
+                : (fallbackTotalGb is > 0 ? fallbackTotalGb.Value : 0);
+            if (totalGb <= 0) { allHaveTotal = false; allHaveFree = false; continue; }
+            if (totalGb < minTotal) minTotal = totalGb;
+
+            if (allHaveFree)
+            {
+                var luid = (m.LuidHigh, m.LuidLow);
+                if (!HasMatchingLuid(instances!, luid)) { allHaveFree = false; continue; }
+                double used = GpuMemCounters.SumDedicatedBytes(instances!.Select(x => (x.Name, x.Bytes)), luid);
+                double? f = GpuMemCounters.FreeVramGB(totalGb, used);
+                if (!f.HasValue) { allHaveFree = false; continue; }
+                minFree = minFree.HasValue ? Math.Min(minFree.Value, f.Value) : f.Value;
+            }
+        }
+        return (true, allHaveTotal && minTotal < double.MaxValue ? minTotal : 0, allHaveFree ? minFree : null, false);
     }
 }

@@ -47,7 +47,7 @@ public class UpscaleDiagnosticsTests
         // 引擎参数如实写出来:旧日志只有"路线=ncnn-Vulkan",分块/线程/输出格式/并发路数全都看不到
         Assert.Contains("SafeRender.GetEngineThreadArgs()", svc);
         Assert.Contains("并发路数", svc);
-        Assert.Contains("批开始空闲显存", svc);
+        Assert.Contains("目标卡空闲显存 {upVram.FreeGb", svc);
     }
 
     /// <summary>③ 采样器必须"静默降级 + 有兜底":采不到返回 null、最多跑 90 分钟自己停(防调用方漏 Dispose)。</summary>
@@ -72,7 +72,7 @@ public class UpscaleDiagnosticsTests
         var sr = ReadRepoFile("ImgUpscalerUI", "SafeRender.cs");
         Assert.Contains("const double vramEps = 0.05;", sr);
         Assert.Contains("bool two = r >= 16 && v >= 6 - vramEps && vramOk2 && cores >= 8;", sr);
-        Assert.Contains("bool three = Profile == DeviceProfile.High && r >= 24 && v >= 10 - vramEps && vramOk3 && cores >= 16;", sr);
+        Assert.Contains("bool three = profile == DeviceProfile.High && r >= 24 && v >= 10 - vramEps && vramOk3 && cores >= 16;", sr);
         // 理由必须留在代码里(否则下一个人不知道这是实测结论,只看到两个魔法数)
         Assert.Contains("8188 MiB", sr);
         Assert.Contains("1.63 倍", sr);

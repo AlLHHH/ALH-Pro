@@ -47,6 +47,17 @@ public static class ProgressBands
     /// <summary>编码段终点(整个任务完成)。</summary>
     public const double EncodeEnd = 100;
 
+    // 文件路线在拆帧之后还要做转场检测和设备探测，完成时已经到 10%。
+    // 顺序互换时保留超分的 47 个百分点，两个阶段都在后处理前结束。
+    public const int InferenceStart = 10;
+    public static (int InterpLo, int InterpHi, int UpscaleLo, int UpscaleHi) ForInference(bool upscaleFirst)
+    {
+        const int split = InferenceStart + (int)(UpscaleEnd - InterpEnd);
+        return upscaleFirst
+            ? (split, (int)UpscaleEnd, InferenceStart, split)
+            : (InferenceStart, (int)InterpEnd, (int)InterpEnd, (int)UpscaleEnd);
+    }
+
     /// <summary>取某阶段的 (起点, 终点)。调用方一律用这个,不要再写数字。</summary>
     public static (double lo, double hi) Of(Stage s) => s switch
     {
@@ -65,6 +76,14 @@ public static class ProgressBands
         if (total <= 0) return (int)lo;
         double r = Math.Clamp((double)fr / total, 0, 1);
         return (int)Math.Clamp(Math.Round(lo + (hi - lo) * r), lo, hi);
+    }
+
+    // 以完整帧数向下取整。最后一帧之前不能报本段完成。
+    public static int FramePercent(int start, int end, long frame, long count)
+    {
+        if (count <= 0 || frame <= 0) return start;
+        if (frame >= count) return end;
+        return start + (int)((end - start) * (double)frame / count);
     }
 
     /// <summary>按阶段名(中文,取自进度消息里的阶段词)取区间;认不出 → (0,0) = 不参与进度换算。

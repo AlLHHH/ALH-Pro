@@ -77,6 +77,36 @@ public static class ImageTilePlan
         return Math.Max(0, requestedTile);
     }
 
+    /// <summary>
+    /// 判断 Real-CUGAN 输入是否必须强制走外部分块（无视常规整图阈值 <c>tileSize * 3</c>）。
+    /// 当窄边 &lt; <see cref="RealCuganNarrowEdgeGuard"/> (96) 且长边 &gt; 2048 时，
+    /// <see cref="SafeRealCuganTileArg"/> 封顶的 <c>-t 2048</c> 仍小于长边，引擎内部仍会二次分块导致越界崩溃，
+    /// 必须先在外部分块后再对每块施加安全 <c>-t</c>。
+    /// </summary>
+    public static bool NeedsExternalTilingForRealCugan(int width, int height, int tileSize)
+    {
+        _ = tileSize;
+        if (width <= 0 || height <= 0) return false;
+        int minSide = Math.Min(width, height);
+        int maxSide = Math.Max(width, height);
+        return minSide < RealCuganNarrowEdgeGuard && maxSide > 2048;
+    }
+
+    /// <summary>
+    /// 计算 Real-CUGAN 窄边保护下的最小安全 <c>-t</c> 下限：
+    /// 窄边 &lt; <see cref="RealCuganNarrowEdgeGuard"/> (96) 且长边 &gt; 320 时返回 <see cref="SafeRealCuganTileArg"/>(w, h, 0)，
+    /// 否则返回 0（无窄边保护下限，允许正常 OOM 减半重试）。
+    /// </summary>
+    public static int RealCuganMinSafeTile(int width, int height)
+    {
+        if (width <= 0 || height <= 0) return 0;
+        int minSide = Math.Min(width, height);
+        int maxSide = Math.Max(width, height);
+        if (minSide < RealCuganNarrowEdgeGuard && maxSide > 320)
+            return SafeRealCuganTileArg(width, height, 0);
+        return 0;
+    }
+
     private static readonly Regex ExitCodeRegex =
         new(@"exit\s+(-?\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 

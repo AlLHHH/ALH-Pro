@@ -190,16 +190,17 @@ public class AuditFixAudioImageTests
 
         Assert.Contains("if (demucsSel == 4)", run);
         Assert.Contains("if (customMask == 0)", run);
-        Assert.Contains("throw new InvalidOperationException(", run);
+        Assert.Contains("自定义组合未勾选任何轨道", run);
         Assert.DoesNotContain("throw new OperationCanceledException();", view);
         Assert.DoesNotContain("if (mask == 0)", run);
         Assert.Contains("int mask = customMask;", run);
 
         int check = run.IndexOf("if (customMask == 0)", StringComparison.Ordinal);
+        int loop = run.IndexOf("foreach (var item in batch)", StringComparison.Ordinal);
         int convert = run.IndexOf("AudioService.ConvertToWavSameRateAsync(item.Path, rawWav, _cts.Token);", StringComparison.Ordinal);
         int separate = run.IndexOf("AudioEnhanceService.SeparateAsync(", StringComparison.Ordinal);
-        Assert.True(check > 0 && convert > check && separate > check,
-            "未勾选任何轨道的校验必须在转码/推理前完成");
+        Assert.True(check > 0 && loop > check && convert > loop && separate > loop,
+            "未勾选任何轨道的校验必须在进入批循环与转码/推理前完成并拦截");
     }
 
     [Fact]

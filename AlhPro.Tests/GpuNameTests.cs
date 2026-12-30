@@ -139,13 +139,46 @@ public class GpuNameTests
     }
 
     [Theory]
+    [InlineData("AMD Radeon(TM) 8060S Graphics")]
+    [InlineData("AMD Radeon 8050S")]
+    [InlineData("Radeon™ 8040S")]
+    [InlineData("AMD Radeon(TM) 290M")]
+    [InlineData("AMD Radeon(TM) 780M Graphics")]
+    [InlineData("AMD Radeon(TM) R5 Graphics")]
+    [InlineData("AMD Radeon R7 Graphics")]
+    [InlineData("AMD Radeon HD 8400")]
+    [InlineData("AMD Radeon HD 7660D")]
+    [InlineData("Intel Graphics")]
+    [InlineData("Intel(R) Graphics")]
+    [InlineData("Intel(R) Arc(TM) Graphics")]
+    [InlineData("Intel(R) Arc(TM) 140V")]
+    [InlineData("Intel Arc 130V Graphics")]
+    [InlineData("Intel® Arc™ 140T GPU")]
+    [InlineData("intel arc 130t")]
+    [InlineData("Intel(R) Arc(TM) Integrated Graphics")]
+    public void Integrated_models_are_excluded_from_discrete_routing(string name)
+    {
+        Assert.True(GpuName.IsIntegrated(name));
+        Assert.Equal(0, GpuName.Score(name));
+    }
+
+    [Theory]
     [InlineData("AMD Radeon RX 580")]
     [InlineData("AMD Radeon RX 7900 XTX")]
     [InlineData("NVIDIA GeForce RTX 5070 Ti")]
     [InlineData("Intel(R) Arc(TM) A770 Graphics")]
+    [InlineData("Intel(R) Arc(TM) A370M Graphics")]
+    [InlineData("Intel Arc B580 Graphics")]
+    [InlineData("Intel Arc Pro B60 Graphics")]
+    [InlineData("AMD Radeon R7 M260")]
+    [InlineData("AMD Radeon R5 230")]
+    [InlineData("AMD Radeon HD 8400M")]
+    [InlineData("AMD Radeon RX 7600M")]
+    [InlineData("AMD Radeon Pro 560M")]
     public void Non_vega_cards_are_not_integrated(string name)
     {
         Assert.False(GpuName.IsIntegrated(name));
+        Assert.True(GpuName.Score(name) > 0);
     }
 
     [Fact]

@@ -73,8 +73,8 @@ public sealed class ParallelUpscaleProgress
             }
             else _done += delta;
             int completed = resize ? _scaled : _done;
-            string eta = resize ? "" : _eta(completed, _total);
-            _sink.Report((Percent, $"{stage} 第 {completed} 帧 / 共 {_total} 帧" + (eta.Length == 0 ? "" : " · " + eta)));
+            string eta = resize ? "" : _eta(completed, _total).TrimStart(' ', '·');
+            _sink.Report((Percent, $"{stage} 第 {completed} 帧 / 共 {_total} 帧" + (eta.Length == 0 ? "" : "，" + eta)));
         }
     }
 }

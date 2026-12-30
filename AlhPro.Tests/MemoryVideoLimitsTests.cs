@@ -70,6 +70,26 @@ public class MemoryVideoLimitsTests
     }
 
     [Theory]
+    [InlineData(24, 2, 47, 48)]
+    [InlineData(24, 3, 70, 72)]
+    [InlineData(2, 2, 3, 4)]
+    [InlineData(24, 2, 40, 40)]
+    [InlineData(24, 2, 48, 48)]
+    [InlineData(855, 2, 1709, 1710)]
+    public void RifeDirectoryInputKeepsOriginalFramesOnIntegerPositions(int n, int m, int logical, int engine)
+    {
+        int count = MemoryVideoLimits.RifeEngineCount("rife-ncnn-vulkan-2026.exe", n, m, logical);
+        Assert.Equal(engine, count);
+        Assert.Equal(logical, MemoryVideoLimits.RifeEngineCount("rife-ncnn-vulkan.exe", n, m, logical));
+        if (engine > logical)
+        {
+            Assert.Equal(m - 1, engine - logical);
+            for (int i = 0; i < n; i++) Assert.Equal(i, (double)(i * m * n) / count);
+        }
+    }
+
+    [Theory]
+    [InlineData(5, 96, 19)]
     [InlineData(2, 96, 48)]
     [InlineData(4, 96, 24)]
     [InlineData(8, 96, 12)]

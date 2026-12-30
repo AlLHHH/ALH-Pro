@@ -81,6 +81,13 @@ public sealed class EngineStallException : InvalidOperationException
 
 public static partial class VideoService
 {
+    // 段内只做映射，交给外层进度对象切换 UI 线程，防止旧段的回调延迟到下一阶段。
+    private sealed class SegmentProgress(Action<(int pct, string msg)> report) : IProgress<(int pct, string msg)>
+    {
+        private readonly object _gate = new();
+        public void Report((int pct, string msg) value) { lock (_gate) report(value); }
+    }
+
     /// <summary>【硬规矩 · 用户 2026-09-24 拍板】「**预览只要是有关处理后的都不要降采样,不然不好看**」。
     ///
     /// 【这条规矩落到哪】预览页要展示"处理后画面"的每一条路径:
@@ -200,6 +207,23 @@ public static partial class VideoService
         return new(1920, 1080, 1, 1);
     }
 
+    internal const string CpuBlurMessage = "当前计算设备为仅 CPU，高质量 (RIFE) 运动模糊需要显卡，请在设置中切换显卡或改用快速 (ALH Frame)。";
+
+    // 诊断、预览、正式估时和处理共用此入口。自检或预算在运行中仍可能使任务回退到文件路线。
+    internal static MotionBlurRouting.MemoryPlan PlanMemoryRoute(int srcW, int srcH, int outW, int outH,
+        bool upscaleRuns, bool shrink1x, double engineScale, bool anime4k1x, bool interpolate,
+        MotionBlurSettings blur, int gpuId, bool fastMode, bool backupUpscaleApproved, string engine, string model,
+        int dedupMode, int dedupAlgo, double contentFps, bool fileOnly = false)
+    {
+        var plan = MotionBlurRouting.PlanMemory(srcW, srcH, outW, outH, upscaleRuns, shrink1x, engineScale,
+            anime4k1x, interpolate, blur, gpuId, fastMode, backupUpscaleApproved, engine);
+        bool eligible = plan.Eligible && MemoryVideoEnabled && !fileOnly && dedupMode is >= 0 and <= 3
+            && (dedupMode != 3 || (dedupAlgo is >= 0 and <= 3 && (dedupAlgo != 3 || contentFps > 0.01)))
+            && (!upscaleRuns || (EngineService.TryGetNcnnVerdict(engine, gpuId, model) != false
+                && EngineService.TryGetNcnnVerdict(engine, gpuId) != false));
+        return plan with { Eligible = eligible };
+    }
+
     /// <summary>任务开始前的总时长估算(秒):按启用的处理项 + 视频时长/帧率/分辨率粗算。
     /// 用于一开始就显示合理的预计剩余(偏保守,随时间慢慢对齐),而不是从小变大校准。
     /// 【实测校准】同配置在 PerfMemory 有历史实测秒/帧时,用实测重算覆盖固定常数估算(越用越准)。
@@ -215,25 +239,39 @@ public static partial class VideoService
     /// 本文件里连注释都不再写它们的名字 —— UpscaleOrderTests 是**按名字扫全文**的(注释同样命中)。</summary>
     public static double EstimateProcessSeconds(double duration, double fps, int w, int h,
         bool up, double scale, string engine, bool interp, int interpScale, bool dedup, int videoDenoise,
-        bool postFx = false, double freeRamGB = 0, int uniqueFrames = 0, string? historyKey = null)
+        bool postFx = false, double freeRamGB = 0, int uniqueFrames = 0, string? historyKey = null,
+        MotionBlurSettings blur = default, double? blurOutputScale = null, double? blurTargetFps = null)
     {
         var sf = SafeRender.Profile == SafeRender.DeviceProfile.UltraLow ? 6.0 : 1.0;
         // 顺序 = 单一事实来源(管线实际执行的那个顺序);管线侧同一处旋钮见 ProcessVideoAsync 的阶段顺序判定。
         const bool upscaleFirst = false;   // 旧顺序(补帧→超分);新顺序由 PipelineOrderPlan 运行时判定
         double core = AlhPro.Core.VideoPipeline.EstimateProcessSeconds(duration, fps, w, h, up, scale, engine, interp, interpScale, dedup, videoDenoise, sf, upscaleFirst, freeRamGB, uniqueFrames);
-        // 【实测校准】查同配置历史秒/帧(1080p 基准),命中则按"源帧数×实测×面积"重算;与固定估算加权(各50%)。
+        if (blur.Active)
+        {
+            // Blur runs after shrinking back to 1x. A requested frame rate overrides
+            // the last multiplier selected in the UI for this stage only.
+            double outputFrames = MotionBlurProcessor.EstimateFrameCount(duration, fps, interp, interpScale,
+                blurTargetFps, dedup ? uniqueFrames : 0);
+            double outputScale = up ? blurOutputScale ?? scale : 1;
+            core += MotionBlurProcessor.EstimateSeconds(w, h, outputScale, outputFrames, blur,
+                MotionBlurTileCountForEstimate(w, h, outputScale, blur));
+        }
+        // 诊断、预览和正式估时按每片的实际尺寸选择历史键。保留原来批次估时对历史实测的保守下限。
         // 注意:PerfMemory 记录时按【源帧数】归一(不乘补帧倍率),这里也用源帧数 src,避免补帧任务被重复放大。
         try
         {
-            double areaN = Math.Max(0.25, (double)w * h / 2_073_600.0);
-            int src = (int)Math.Max(1, duration * fps);
+            double areaN = VideoBatchTiming.FrameArea(w, h);
+            double src = Math.Max(1, Math.Round(duration * fps));
             var key = historyKey ?? VideoBatchTiming.HistoryKey(
-                PerfMemory.Fingerprint(engine, scale, 1920, 1080, interpScale, dedup, videoDenoise, postFx, up, interp), MemoryVideoEnabled);
+                PerfMemory.Fingerprint(engine, scale, 1920, 1080, interpScale, dedup, videoDenoise, postFx, up, interp,
+                    targetFps: blurTargetFps, blur: blur, blurOutputScale: blurOutputScale), MemoryVideoEnabled);
             double? p = PerfMemory.PerFrameFor(key);
             if (p is { } pf && pf > 0.001)
             {
                 double measured = src * pf * areaN;
                 core = core * 0.5 + measured * 0.5;
+                if (measured > 1) core = Math.Max(core, measured);
+                AppLogger.Info($"ETA 经验库:配置[{key}] 上次实测 {pf:0.###} 秒/帧，本片估计 {core:0.#} 秒");
             }
         }
         catch { }
@@ -311,7 +349,7 @@ public static partial class VideoService
             if (ffprobe != null)
             {
                 // 必须按 key 解析:ffprobe 的 csv writer 按【内部结构体字段序】输出、忽略 -show_entries
-                // 的请求序(同 ProbeHdrToSdrAsync 的教训),位置解析迟早错位。
+                // 的请求序(同 ProbeVideoColorAsync 的教训),位置解析迟早错位。
                 var kvLines = await RunCaptureAsync(ffprobe,
                     $"-v error -select_streams v:0 -show_entries stream=r_frame_rate,avg_frame_rate " +
                     $"-of default=nw=1 \"{videoPath}\"", timeout.Token);
@@ -488,15 +526,22 @@ public static partial class VideoService
         // 【2026-11-16】备用引擎(ONNX)降级必须先问过用户:标题 + 原因 → true=用备用引擎继续,false=取消本次。
         Func<string, string, Task<bool>>? askBackupEngine = null,
         Action<string>? onOutputCommitted = null, bool backupUpscaleApproved = false,
-        Action<VideoRenderTiming>? onTiming = null)
+        Action<VideoRenderTiming>? onTiming = null, MotionBlurSettings motionBlur = default,
+        int? requestedBlurGpu = null, Action<VideoRunReport>? onReport = null)
     {
+        // Vulkan 枚举为空时引擎编号可能是 -1。DirectML 必须区分此情况和用户明确选择的仅 CPU。
+        int blurGpu = requestedBlurGpu ?? gpuId;
+        ct.ThrowIfCancellationRequested();
+        if (MotionBlurRouting.RequiresGpu(motionBlur, blurGpu))
+            throw new InvalidOperationException(CpuBlurMessage);
+
         void ReportTiming(VideoRenderTiming timing)
         {
             try { onTiming?.Invoke(timing); }
             catch (Exception ex) { AppLogger.Warn($"成片已提交，耗时统计失败 · {ex.Message}"); }
         }
 
-        // 静态报告字段清零:防止上一个视频的去重摘要/编码器信息残留在下一个视频的显示里
+        string? sourceColorSummary = null, dedupShort = null, dedupReport = null;
         // 同一视频可能先试平滑时间轴再走分段补帧。两处共用本次决定，不能重复询问。
         bool rifeBackupApproved = false;
         async Task<bool> ApproveRifeBackupAsync(string reason)
@@ -506,10 +551,8 @@ public static partial class VideoService
                 rifeBackupApproved = await ConfirmBackupEngineAsync(askBackupEngine, "补帧引擎在这张显卡上跑不起来", reason, ct).ConfigureAwait(false);
             return rifeBackupApproved;
         }
-        LastSourceColorSummary = null;
-        LastDedupReport = null;
-        LastDedupShort = null;
-        LastVideoEncoderInfo = "libx264 (CPU 软编)";
+        // 输入帧率是补帧面板的选项。关闭补帧后，预览、队列和直接调用均沿用源时间轴。
+        if (!frameInterp) inFpsOverride = null;
         // 【2026-12-21 · 免费版导出码率防线】极高画质与自定义码率仅限 ALH Pro 专业版。
         // 即使旧配置/外部调用绕过界面把值传进来，也在处理入口统一回落到免费合法档：
         // 导出码率 → 归一化为低/中/高(自动/极高/自定义回落高)，自定义码率一律忽略。
@@ -658,10 +701,12 @@ public static partial class VideoService
         int perfBatchFrames = 0;
         string perfReason;
         {
-            string perfKey = PerfMemory.Fingerprint(engine, upscaleShrink1x ? shrink1xScale : scale, 1920, 1080, interpScale, dedupMode > 0, videoDenoise, false, doUpscale, frameInterp, targetFps);
+            bool postFx = postSharpen + postClarity + postUsm + postDetail + postAa + postEdge > 0;
+            string perfKey = PerfMemory.Fingerprint(engine, upscaleShrink1x ? shrink1xScale : scale, 1920, 1080, interpScale, dedupMode > 0, videoDenoise, postFx, doUpscale, frameInterp, targetFps, motionBlur,
+                blurOutputScale: upscaleShrink1x ? 1 : null);
             double? measured = null;
             try { measured = PerfMemory.PerFrameFor(perfKey); } catch { }
-            perfScore = SafeRender.GetPerfScore(measured, out perfReason);
+            perfScore = SafeRender.GetPerfScore(measured, out perfReason, gpuId);
             perfMeasured = measured;
         }
         // 与 AvailableFreeSpace 同单位:字节(改为走同一个纯函数,防止两处口径漂移)。
@@ -843,7 +888,7 @@ public static partial class VideoService
             // 3x/4x(任何 scale>2.001)按【旧顺序一字不改】:4x 超分要跑到 4320p(2.30s/帧),
             // 而补帧在 4320p 上是 0.76~1.09s/输出帧、在源分辨率上只有 0.10s/输出帧 —— 先补帧能把补帧按便宜价跑。
             // 顺序分档的依据是"补帧单帧耗时随分辨率涨得比超分快",不是越新越好。
-            bool upscaleRuns = doUpscale && !(scale <= 1.001 && !upscaleShrink1x);   // 超分阶段是否真的会执行
+            bool upscaleRuns = MotionBlurRouting.RunsUpscaler(doUpscale, scale, upscaleShrink1x);
             // 【2026-09-13 实测回退:暂不启用新顺序】原判据为 frameInterp && upscaleRuns && !(scale > 2.001)。
             // 回退依据(用户真机日志:3 秒 / 72 帧 / 1080p / 超分 realesr-animevideov3 2x / 补帧 rife-v4.13 4x):
             //   超分实测 72 帧 20.1s = 279 ms/帧 —— 不是开发期 harness 测到的 0.70 s/帧(那次给引擎传了 -j 1:1:1,
@@ -859,18 +904,10 @@ public static partial class VideoService
             bool upscaleFirst = false;   // 回退值 = 旧顺序;真正的顺序由 PipelineOrderPlan(核心库)按实测单帧耗时判定
             // 【Q1 · 2026-09-13】上面这行只是【回退值】(全局开关口径)。真正的顺序在去重结果/补帧倍率确定后
             // 由 AlhPro.Core.PipelineOrderPlan 按**实测单帧耗时**判定(超分贵就先超分,补帧在放大帧上做太贵就先补帧);
-            // 判定的日志会另打一行「顺序判定:… → 选择 X 顺序」(可审计)。这里的进度区间/早期日志仍按回退值打印,
-            // 判定点之后 upscaleFirst 会被覆写,而进度区间(interpPctBase/Span)在第 3) 块之前就已确定 ——
-            // 见判定点处的注释(两点都为"旧顺序"口径,避免进度条先跳后倒退)。
-            // 【2026-09-16 统一到 Core.ProgressBands】不再写死数字:先跑的那个阶段用它自己的区间
-            // (补帧 4~19、超分 19~66,按真机实测耗时分配)。顺序互换时跟着互换 ——
-            // 否则"先超分后补帧"那档会拿补帧的小区间去跑最贵的超分,进度条反而更骗人。
-            int interpPctBase = (int)(upscaleFirst
-                ? AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Upscale).lo
-                : AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Interp).lo);
-            int interpPctSpan = (int)(upscaleFirst
-                ? AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Upscale).hi - AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Upscale).lo
-                : AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Interp).hi - AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Interp).lo);
+            // 闭包在顺序判定后读取更新的区间。超分与补帧共用同一份进度计划。
+            var inferenceBands = AlhPro.Core.ProgressBands.ForInference(upscaleFirst);
+            int interpPctBase = inferenceBands.InterpLo;
+            int interpPctSpan = inferenceBands.InterpHi - interpPctBase;
             AppLogger.Info($"阶段顺序(回退值,待 Q1 自动判定):{(upscaleFirst ? "超分 → 补帧" : "补帧 → 超分")}"
                 + $"(up={doUpscale}/shrink1x={upscaleShrink1x}/scale={logScale:0.###},interp={frameInterp},超分是否执行={upscaleRuns})"
                 + $" —— 真正的顺序由 AlhPro.Core.PipelineOrderPlan 按实测单帧耗时在补帧/超分都确定后判定(见「顺序判定:…」那行)");
@@ -903,6 +940,9 @@ public static partial class VideoService
             // 尺寸+帧率能不能编"不等价,参数级失败只能靠整片重跑试出来。
             var (plannedOutW, plannedOutH) = AlhPro.Core.VideoEncodeGuard.PlanOutputSize(
                 srcW, srcH, scale, upscaleRuns, outWidth, outHeight);
+            var (blurW, blurH) = (plannedOutW, plannedOutH);
+            string? alignmentFilter;
+            (plannedOutW, plannedOutH, alignmentFilter) = MotionBlurRouting.PlanEncoding(blurW, blurH, motionBlur);
             // 拆帧前只能给"上界"(去重只会减少内容帧数 ⇒ 标称帧率不会再变高),所以传 effectiveFps = inFps;
             // 去重后的定稿值仍由**同一个** Core 判据在「帧数台账」那行给出(测试钉住"两个入口同判据")。
             double plannedNominalFps = AlhPro.Core.VideoEncodeGuard.PlanNominalOutputFps(
@@ -980,6 +1020,8 @@ public static partial class VideoService
             // 返回值 = 本次**实际要用**的编码器(可能已经被换过),下面编码阶段直接用这个,不再重新挑一次。
             encoderFromPreflight = await PreflightEncodeOrThrowAsync(ffmpeg, PickVideoEncoder(gpuId, codecPref, plannedOutW, plannedOutH), codecPref,
                 quality, customBitrateMbps > 0 ? customBitrateMbps * 1000 : 0, plannedOutW, plannedOutH, plannedNominalFps, ct);
+            if (motionBlur.Active && (srcW < 2 || srcH < 2))
+                throw new ArgumentException($"源视频尺寸过小 ({srcW}×{srcH})，运动模糊至少需要 2×2 像素。");
 
             // 2) 拆帧(可选去重 + 裁剪)
             // 去重模型:0=关,1=智能检测(freezedetect 自适应),2=动漫模式(freezedetect 高去重),3=标准模式(scene),4=手动模式(scene)
@@ -1006,7 +1048,8 @@ public static partial class VideoService
             // 关键:若不抽帧,拆出的帧数=源帧率×时长,而合帧帧数目标按用户帧率×时长算 → 两者矛盾
             // → 输出时间轴被压缩/拉伸(实测"输入帧率改小后导出特别快",根因就在这)。
             // 抽帧后帧数=时长×用户帧率,有效帧率=用户帧率,三者一致,时长恒=原长。
-            if (inFpsOverride is > 0 && probedFps > 0 && Math.Abs(inFpsOverride.Value - probedFps) / probedFps > 0.01)
+            bool resampledInput = inFpsOverride is > 0 && probedFps > 0 && Math.Abs(inFps - probedFps) / probedFps > 0.01;
+            if (resampledInput)
             {
                 scaleVf = $"fps={FfprobeFps.RateArgument(inFps)},{scaleVf}";
                 vfrPassthrough = false;   // fps 滤镜已建立用户指定的均匀时间轴。
@@ -1100,52 +1143,55 @@ public static partial class VideoService
             else if (videoDenoise <= 0 && denoiseViaModel)
                 AppLogger.Info($"视频降噪:未开启(关)→ waifu2x 引擎不再启用模型自带降噪(-n {waifu2xNoiseArg}"
                     + $"{(waifu2xNoiseArg == AlhPro.Core.Waifu2x.NoiseOff ? "" : ";注意:1x 档为规避引擎进程退出只能退到最轻档 0")})");
-            // ===== HDR / 广色域适配:源为 HDR(PQ/HLG)或宽色域(≠BT.709)→ 拆帧时转成 BT.709 SDR(避免偏色/掉信息),黄字提示 =====
-            (string? hdrDesc, string? hdrVf) = await ProbeHdrToSdrAsync(inputVideo, ct);
-            if (hdrVf != null)
-            {
-                scaleVf = $"{scaleVf},{hdrVf}";
-                AppLogger.Warn($"⚠ 检测到 HDR/广色域源({hdrDesc}):已自动转成 BT.709 标准 SDR 输出(避免偏色/掉信息)。");
-                progress?.Report((2, $"⚠ 检测到 HDR/广色域源,输出已转标准 SDR(避免偏色)"));
-            }
-            // 【降噪只加给"真正抽帧"的调用】scaleVf 同时被【内容帧率检测 / 时长表 / 转场检测】这些分析调用复用,
-            // 它们要解码大量帧;若带上全分辨率的 nlmeans,每个分析 pass 都要多花几十分钟(纯粹白干)。
-            // 所以另建 scaleVfDenoise:只在 ExtractFramesCoreAsync(真正落盘的抽帧)上用它,分析调用继续用 scaleVf。
+            // 每次导出独立持有输入标记、像素转换和输出标签，避免批处理或预览互相影响。
+            var colors = await ProbeVideoColorAsync(inputVideo, srcW, srcH, ct);
+            string decodeArgs = trimArgs + colors.InputArgs;
+            // 时间轴分析不做降噪或 JPG/RGB 转换。实际抽帧的色调映射由 DecodeFilter 拼接。
             var scaleVfDenoise = scaleVf;
+            if (colors.SdrFilter != null)
+            {
+                scaleVf = $"{scaleVf},{colors.SdrFilter}";
+                AppLogger.Warn("检测到 HDR/广色域源，已自动转成 BT.709 SDR 输出。");
+                progress?.Report((2, "⚠ 检测到 HDR/广色域源，输出已转标准 SDR"));
+            }
             if (nlmeansOn)
             {
                 var dnFilter = VideoDenoiseFilter(videoDenoise, denoiseKind);
-                scaleVfDenoise = $"{dnFilter},{scaleVf}";
+                scaleVfDenoise = $"{dnFilter},{scaleVfDenoise}";
                 AppLogger.Info($"视频降噪:拆帧阶段应用 {dnFilter} [{DenoiseKindName(denoiseKind)}](源分辨率、超分之前;分析类调用不带它)");
             }
             // 预览和导出共用同一个入口。内存路线不创建工作目录，文件路线单独做临时盘预检。
-            bool memoryEligible = MemoryVideoEnabled && !anime4k1x && postAa <= 0 && !tempoResample &&
-                !tta && timeStep == null && !denoiseViaModel && dedupMode is >= 0 and <= 3 &&
-                (dedupMode != 3 || (dedupAlgo is >= 0 and <= 3 && (dedupAlgo != 3 || contentFps > 0.01))) &&
-                (!(upscaleRuns || frameInterp) || (gpuId >= 0 && !fastMode)) &&
-                (!frameInterp || !AlhPro.Core.InterpSizePolicy.JudgeInputSize(srcW, srcH).RefuseNcnn) &&
-                (!upscaleRuns || (!backupUpscaleApproved && shrink1xScale is > 1 and <= 4 && (engine is "realesrgan" or "realcugan")
-                    && EngineService.TryGetNcnnVerdict(engine, gpuId, model) != false
-                    && EngineService.TryGetNcnnVerdict(engine, gpuId) != false));
-            if (memoryEligible)
+            var route = PlanMemoryRoute(srcW, srcH, blurW, blurH, upscaleRuns, upscaleShrink1x,
+                shrink1xScale, anime4k1x, frameInterp, motionBlur, gpuId, fastMode, backupUpscaleApproved,
+                engine, model, dedupMode, dedupAlgo, contentFps,
+                fileOnly: postAa > 0 || tempoResample || tta || timeStep != null || denoiseViaModel);
+            if (MemoryVideoEnabled && route.SizeMismatch)
+                AppLogger.Info($"运动模糊尺寸对齐:内存路线中间帧 {route.Width}×{route.Height} 与目标输出 {blurW}×{blurH} 不一致"
+                    + (upscaleShrink1x ? "(1× 缩回)" : "") + "，改用文件路线（先缩放到目标尺寸，再执行运动模糊）");
+            if (MemoryVideoEnabled && route.GpuConflict)
+                AppLogger.Info("运动模糊设备隔离:超分/补帧与高质量 (RIFE) 运动模糊同时开启，改用文件路线串行执行（避免 Vulkan 与 DirectML 同卡并发争抢显存与 TDR 风险）");
+            if (route.Eligible)
             {
                 var options = new MemoryDedup(dedupMode, dedupAlgo, dedupThreshold, dedupHi, dedupLo, dedupFrac,
                     dedupSadThr, dedupSsimThr, dedupProtect, dedupWindow, dedupScale, dedupBlockThr, dedupSegOn,
                     dedupSegSsim, dedupSegSad, manualProtectSmallMotion, phaseAlign, dedupSmartMode, motionCompDedup,
                     dedupOnlyTrueHold, contentFps, animeHoldN, allowFewFrames);
-                var job = new MemoryJob(ffmpeg, inputVideo, $"{trimArgs} -i \"{inputVideo}\"", scaleVfDenoise, scaleVf, outputVideo, sampleAspect,
+                var job = new MemoryJob(ffmpeg, inputVideo, $"{decodeArgs} -i \"{inputVideo}\"",
+                    colors, colors.DecodeFilter(scaleVfDenoise, jpeg: false), scaleVf, outputVideo, sampleAspect,
                     srcW & ~1, srcH & ~1, plannedOutW, plannedOutH,
                     trimEnd is > 0 ? (long)Math.Round((trimEnd.Value - (trimStart ?? 0)) * 1e6) : 0,
-                    inFps, vfrPassthrough && !(inFpsOverride is > 0 && probedFps > 0 && Math.Abs(inFps - probedFps) / probedFps > 0.01),
+                    inFps, vfrPassthrough && !resampledInput,
                     frameInterp, interpScale, targetFps, fpsMode == 1, interpModel, sceneCut,
-                    upscaleRuns, engine, model, upscaleRuns ? (int)Math.Ceiling(shrink1xScale) : 1, gpuId, encoderFromPreflight,
+                    upscaleRuns, engine, model, route.Factor, gpuId, encoderFromPreflight,
                     quality, AlhPro.Core.VideoPostFilters.Build(postSharpen, postClarity, postUsm, postDetail, postAa, postEdge, plannedOutH),
                     mute, trimStart is > 0 || trimEnd is > 0, options, progress, pauseWait,
                     frameInterp && EngineService.CachedRifeRejected(rife!, interpModel, gpuId, srcW, srcH),
-                    ApproveRifeBackupAsync);
-                var (committed, streamTiming) = await Task.Run(() => TryMemoryVideoAsync(job, ct), ct);
+                    ApproveRifeBackupAsync, motionBlur, blurGpu, plannedNominalFps);
+                var (committed, streamTiming, streamDedup) = await Task.Run(() => TryMemoryVideoAsync(job, ct), ct);
                 if (committed != null)
                 {
+                    PublishReport(new VideoRunReport(DescribeVideoEncoder(job.Encoder, job.OutW, job.OutH),
+                        streamDedup, streamDedup, sourceColorSummary), onReport);
                     onOutputCommitted?.Invoke(committed);
                     ReportTiming(streamTiming);
                     string warning = "";
@@ -1161,6 +1207,10 @@ public static partial class VideoService
             }
             else AppLogger.Info("本次参数或设备要求常规处理，使用文件兼容路线");
             ct.ThrowIfCancellationRequested();
+            // 直接走文件路线和内存回退共用这里的独立预算检查，必须早于建目录、拆帧和推理。
+            if (motionBlur.Active)
+                PreflightMotionBlur(blurW, blurH, plannedNominalFps, motionBlur, blurGpu,
+                    isMemoryRoute: false, ct);
             diskTight = diskTight || EvalTempSpaceGate(true).t;
             await ProbeJpegSequenceIfNeededAsync(ffmpeg, ct);
             ct.ThrowIfCancellationRequested();
@@ -1169,14 +1219,7 @@ public static partial class VideoService
             Directory.CreateDirectory(framesFinal);
             progress?.Report((2, (dedup ? "ffmpeg 拆帧(去重)..." : "ffmpeg 拆帧...") +
                 (trimStart != null || trimEnd != null ? "(裁剪)..." : "")));
-            // 【2026-09-17 根治 10bit/HDR + 降噪 的格式冲突】拆帧落盘用的是 mjpeg(JPG)编码器,它只接受 8bit 全范围格式。
-            // 而这条链最容易把格式带到编码器不认的地方:
-            //   ① 10bit 源(P010/HEVC Main10)+ nlmeans(nlmeans 只支持 8bit)→ 链首就要隐式转换;
-            //   ② HDR→SDR(hdrVf)按设计在 10bit/浮点域做色调映射 → **链末就停在 10bit/浮点**;
-            // 于是编码器直接拒开:"Could not open encoder before EOF / Task finished with error code: -22 (Invalid argument)"
-            // → 一帧都写不出来,整个任务 1 秒失败(用户素材 ZEB.CS.B.P010.* / LZQN.CS.* 四次全踩到)。
-            // 修法:链末显式 format=yuvj420p(JPEG 标准 8bit 全范围),链里是 10bit/浮点/私有格式都能自动转过来。
-            scaleVfDenoise = $"{scaleVfDenoise},format=yuvj420p";
+            scaleVfDenoise = colors.DecodeFilter(scaleVfDenoise, jpeg: true);
             // 去重统计报告收集:记录各算法判定为重复而被删的帧号(1-based,相对删帧前的序列),
             // 供最终生成"哪个时间段重复最多"的报告;mpdecimate/scene 直接在拆帧滤镜里丢帧,
             // 拿不到逐帧号,只统计数量(origCountEst - frameCount)。
@@ -1219,7 +1262,7 @@ public static partial class VideoService
                         // 识别不出拍数(连续运动/无保持帧)或置信度不足:原样保留,一帧不删(不硬猜,与"连续运动闸"一致)
                         AppLogger.Info($"智能检测({defaultGateName}):未采用拍数识别({cfInfo.Summary},置信 {cfInfo.Confidence:0%})→ 原样保留(不删帧)");
                         progress?.Report((4, $"智能检测({defaultGateName}):{cfInfo.Summary},原样保留..."));
-                        frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, trimArgs, scaleVfDenoise,
+                        frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, decodeArgs, scaleVfDenoise,
                             framesIn, progress, ct, origCountEst);
                         // 【C1 修复 · 2026-09-13】这里原来【无条件】frameDurs = null —— 即使素材是 VFR
                         // (vfrPassthrough=true)也把源时长表丢掉;而下游 preserveRhythm 仍为 true(见下方注释),
@@ -1229,7 +1272,7 @@ public static partial class VideoService
                         // 一一对应,故可以直接用源表(同一命令已在源文件上复现过:855 项、35 个 0.0667 长间隔)。
                         // 判据走 Core.NeedsFrameDurations(有单测):VFR 素材 或 开着去重 就必须建表。
                         frameDurs = AlhPro.Core.VideoPipeline.NeedsFrameDurations(dedup, vfrPassthrough)
-                            ? await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, scaleVf, ct)
+                            ? await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, scaleVf, ct)
                             : null;
                         AppLogger.Info($"拆帧(智能-未采用拍数,不采样):帧数 {frameCount},源时长表 "
                             + $"{(frameDurs != null ? frameDurs.Count + " 项" : "未建")}(VFR 素材={vfrPassthrough},去重={dedup})");
@@ -1310,7 +1353,7 @@ public static partial class VideoService
                         double smartFc = Math.Clamp(cfInfo.Fps, 1.0, Math.Max(2.0, inFps));
                         double smartIv = inFps / smartFc;
                         progress?.Report((3, $"智能检测({defaultGateName}):内容帧率 ≈{smartFc:0.##} fps(拍型每 {smartIv:0.##} 帧,置信 {cfInfo.Confidence:0%})"));
-                        (frameCount, effectiveFps, tempoSrcIdx, gridSourceCount) = await RunSegmentContentFpsAsync(ffmpeg, inputVideo, trimArgs, scaleVfDenoise,
+                        (frameCount, effectiveFps, tempoSrcIdx, gridSourceCount) = await RunSegmentContentFpsAsync(ffmpeg, inputVideo, decodeArgs, scaleVfDenoise,
                             framesIn, origCountEst, inFps, smartIv, 0.8, 0.4, $"智能-{smartFc:0.##}fps",
                             progress, ct, forceGrid: true, phaseAlign: phaseAlign);
                         frameDurs = null;
@@ -1329,12 +1372,12 @@ public static partial class VideoService
                     {
                         // 动漫-全动画:不做节奏处理,原样输出(内容帧率=素材帧率)
                         progress?.Report((3, "动漫-全动画:不做节奏处理,原样输出..."));
-                        frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, trimArgs,
+                        frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, decodeArgs,
                             scaleVfDenoise, framesIn, progress, ct, origCountEst);
                         // 【C1 同类修复】这条分支同样是【整帧抽取、一帧不删】(不是网格采样的子集),
                         // 所以和上面"智能-未采用拍数"一样可以直接用源表 —— 旧代码丢表 → VFR 素材静默变 CFR。
                         frameDurs = AlhPro.Core.VideoPipeline.NeedsFrameDurations(dedup, vfrPassthrough)
-                            ? await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, scaleVf, ct)
+                            ? await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, scaleVf, ct)
                             : null;
                         AppLogger.Info($"拆帧(动漫-全动画,不采样):帧数 {frameCount},源时长表 "
                             + $"{(frameDurs != null ? frameDurs.Count + " 项" : "未建")}(VFR 素材={vfrPassthrough},去重={dedup})");
@@ -1345,7 +1388,7 @@ public static partial class VideoService
                     {
                         // 动漫-拍N:按档位间隔【网格抽帧】(一拍二=每2帧留1、一拍三=每3帧留1),
                         // 与像素相似度无关 → 重编码噪音保持帧也照样去除("选动漫1拍2不去重"修复)。
-                        (frameCount, effectiveFps, tempoSrcIdx, gridSourceCount) = await RunSegmentContentFpsAsync(ffmpeg, inputVideo, trimArgs, scaleVfDenoise,
+                        (frameCount, effectiveFps, tempoSrcIdx, gridSourceCount) = await RunSegmentContentFpsAsync(ffmpeg, inputVideo, decodeArgs, scaleVfDenoise,
                             framesIn, origCountEst, inFps, userInterval, userTol, 0.4, modeNote,
                             progress, ct, forceGrid: true, phaseAlign: phaseAlign);
                     }
@@ -1357,7 +1400,7 @@ public static partial class VideoService
                         throw new InvalidOperationException("内容帧率未填写:请先填写素材真实内容帧率(动漫素材可直接用「动漫模式」选一拍N)");
                     double userFc = Math.Clamp(contentFps, 1.0, Math.Max(2.0, inFps));
                     double uIv = inFps / userFc;
-                    (frameCount, effectiveFps, tempoSrcIdx, gridSourceCount) = await RunSegmentContentFpsAsync(ffmpeg, inputVideo, trimArgs, scaleVfDenoise,
+                    (frameCount, effectiveFps, tempoSrcIdx, gridSourceCount) = await RunSegmentContentFpsAsync(ffmpeg, inputVideo, decodeArgs, scaleVfDenoise,
                         framesIn, origCountEst, inFps, uIv, 0.8, 0.4, $"手动-内容帧率 {userFc:0.##}fps",
                         progress, ct, forceGrid: true, phaseAlign: phaseAlign);
                     // 内容帧率模式 = 只决定"采哪些帧";下游与智能/动漫完全一致:
@@ -1372,10 +1415,10 @@ public static partial class VideoService
                     // 老版(用户认可的成果) = 全片自适应精确判据删"真重复帧" + 标准补帧,
                     // 不做转场切段、不做每段拍数识别——识别不出来的素材就按差值精确删,不硬猜。
                     progress?.Report((3, "去重:自适应检测(先算差异分布再自动定阈值)..."));
-                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, trimArgs, scaleVfDenoise,
+                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, decodeArgs, scaleVfDenoise,
                         framesIn, progress, ct, origCountEst);
                     if (dedup || vfrPassthrough)
-                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, scaleVf, ct);
+                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, scaleVf, ct);
                     // 智能 = 删"肉眼不变"帧(自适应阈值,删后帧帧都有可见变化 → 补帧后全动帧=连续感)
                     var dropA = await Task.Run(() => DetectDupFramesAdaptive(framesIn, progress, 16, dedupSmartMode, motionCompDedup,
                         ct, "去重分析(自适应)"), ct);
@@ -1405,10 +1448,10 @@ public static partial class VideoService
                 {
                     // 手动-帧差+SSIM 精确去重:用户自由阈值
                     progress?.Report((3, "去重:帧差初筛 + SSIM 精确验证(手动参数)..."));
-                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, trimArgs,
+                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, decodeArgs,
                         scaleVfDenoise, framesIn, progress, ct, origCountEst);
                     if (dedup || vfrPassthrough)
-                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, scaleVf, ct);
+                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, scaleVf, ct);
                     // 【修复】重CPU去重丢后台线程(原先同步调用会冻结UI线程);与 L685 同风格
                     var dropM = await Task.Run(() => DetectDupFramesWithSsim(framesIn,
                         Math.Clamp(dedupSadThr, 0.5, 10.0), Math.Clamp(dedupSsimThr, 0.90, 0.999),
@@ -1444,17 +1487,16 @@ public static partial class VideoService
                     // 手动模式(重复帧检测):完全按用户自由参数
                     var dedupVf = $"mpdecimate=hi=64*{Math.Clamp(dedupHi, 4, 24)}:lo=64*{Math.Clamp(dedupLo, 2, 10)}:frac={Math.Clamp(dedupFrac, 0.1, 0.6):0.##}";
                     progress?.Report((3, "去重:检测重复帧(mpdecimate)..."));
-                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, trimArgs,
+                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, decodeArgs,
                         $"{dedupVf},{scaleVfDenoise}", framesIn, progress, ct, origCountEst);
                     if (dedup || vfrPassthrough)
-                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, $"{dedupVf},{scaleVf}", ct);
-                    // 保留帧源号:滤镜内丢帧,用 metadata=print 探测(同滤镜确定性输出);失败→null→回退标准补帧
-                    tempoSrcIdx = await ProbeKeptFrameIdxAsync(ffmpeg, inputVideo, trimArgs,
-                        $"{dedupVf},{scaleVf}", inFps, ct);
+                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, $"{dedupVf},{scaleVf}", ct);
+                    // mpdecimate 不保证写帧元数据。复用同一滤镜的微秒 PTS，避免再解码一次。
+                    tempoSrcIdx = vfrPassthrough ? null : VideoPipeline.KeptCfrIndices(frameDurs, frameCount, inFps);
                     if (tempoSrcIdx != null)
                         AppLogger.Info($"韵律源帧:mpdecimate 保留帧源号 {tempoSrcIdx.Count} 个(末号 {tempoSrcIdx[^1]},源共 {origCountEst})");
                     else
-                        AppLogger.Info("韵律源帧:mpdecimate 保留帧号探测失败/不足 → 回退标准补帧(旧行为)");
+                        AppLogger.Info("韵律源帧:mpdecimate 无法按固定帧率还原源序号，按保留帧时长处理");
                 }
                 else
                 {
@@ -1513,10 +1555,10 @@ public static partial class VideoService
                     progress?.Report((3, dedupMode == 1
                         ? "去重:自适应检测(先算差异分布再自动定阈值)..."
                         : "去重:帧差初筛 + SSIM 精确验证(手动参数)..."));
-                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, trimArgs,
+                    frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, decodeArgs,
                         scaleVfDenoise, framesIn, progress, ct, origCountEst);
                     if (dedup || vfrPassthrough)
-                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, scaleVf, ct);
+                        frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, scaleVf, ct);
                     // 逐帧检测(全帧解码小图+SAD/SSIM,CPU 重活)→ 后台线程,防拆帧后卡 UI
                     var drop = dedupMode == 1
                         ? await Task.Run(() => DetectDupFramesAdaptive(framesIn, progress, 16, dedupSmartMode, motionCompDedup,
@@ -1556,10 +1598,10 @@ public static partial class VideoService
                 string sceneSelect = dedup ? $"select='eq(n,0)+gt(scene,{dedupThr.ToString("0.###", inv)})'," : "";
                 string sceneVf = $"{sceneSelect}{scaleVf}";                  // 分析用(时长表/帧号探测:不带降噪,纯解码即可)
                 string sceneVfDenoise = $"{sceneSelect}{scaleVfDenoise}";    // 真正抽帧用(带降噪,与其它抽帧路径一致)
-                frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, trimArgs,
+                frameCount = await ExtractFramesCoreAsync(ffmpeg, inputVideo, decodeArgs,
                     sceneVfDenoise, framesIn, progress, ct, origCountEst);
                 if (dedup || vfrPassthrough)
-                    frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, sceneVf, ct);
+                    frameDurs = await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, sceneVf, ct);
                 // 保留帧源号:scene 滤镜内丢帧,用 metadata=print 探测(纯 select,不含 fps/scale——真实保留数);
                 // 失败→null→回退标准补帧
                 if (dedup)
@@ -1688,9 +1730,9 @@ public static partial class VideoService
                     }
                     var pct = 100.0 * removedTotal / Math.Max(1, allFrameCount);
                     progress?.Report((5, $"去重完成:{allFrameCount}→{allFrameCount - removedTotal} 帧,删 {removedTotal} 帧({pct:0.0}%),有效帧率 {inFps:0.##}→{effectiveFps:0.##} fps"));
-                    LastDedupReport = $"去重:{removedTotal} 帧/{allFrameCount}({pct:0.0}%),{locNote}有效帧率 {inFps:0.##}→{effectiveFps:0.##} fps";
-                    LastDedupShort = $"内容帧率 {inFps:0.#}→{effectiveFps:0.#} fps · 去重 {allFrameCount}→{allFrameCount - removedTotal} 帧";
-                    AppLogger.Info(LastDedupReport);
+                    dedupReport = $"去重:{removedTotal} 帧/{allFrameCount}({pct:0.0}%),{locNote}有效帧率 {inFps:0.##}→{effectiveFps:0.##} fps";
+                    dedupShort = $"内容帧率 {inFps:0.#}→{effectiveFps:0.#} fps · 去重 {allFrameCount}→{allFrameCount - removedTotal} 帧";
+                    AppLogger.Info(dedupReport);
                 }
                 catch { /* 统计失败不影响主流程 */ }
             }
@@ -1734,7 +1776,7 @@ public static partial class VideoService
             if (!frameInterp && gridSourceCount > 0 && tempoSrcIdx?.Count == frameCount)
             {
                 var sourceDurs = vfrPassthrough
-                    ? await BuildFrameDurationsAsync(ffmpeg, inputVideo, trimArgs, scaleVf, ct) : null;
+                    ? await BuildFrameDurationsAsync(ffmpeg, inputVideo, decodeArgs, scaleVf, ct) : null;
                 frameDurs = MemoryFramePlan.GridDurations(tempoSrcIdx, gridSourceCount, inFps, sourceDurs);
             }
 
@@ -2021,27 +2063,30 @@ public static partial class VideoService
                     // 帧号只从消息的「第 N 帧」取,且单调不回退:没有帧号的消息(降温休息、引擎告警)沿用上一个
                     // 帧号。原先此时改用 t.pct/100*segTarget 猜,而内层各路径的 pct 口径不一(ncnn 目录轮询
                     // 1..90、ONNX 10..45),猜出来既偏小又会回退 → 段内帧号抖动、长时间不动再猛跳。
-                    // 区间用 interpPctBase/Span:旧顺序 10~45、新顺序 45~90 —— 与真正在跑的阶段一致。
+                    // 当前段尚未产帧。用已写出的全局帧数表示起点，不能用段号提前报完本段。
+                    long segStart = Math.Clamp((long)globalIdx - 1, 0, globalTarget);
+                    int PctAt(long frame) => AlhPro.Core.ProgressBands.FramePercent(interpPctBase, interpPctBase + interpPctSpan, frame, globalTarget);
+                    int segStartPct = PctAt(segStart);
                     int segLastLocal = 0;
                     IProgress<(int pct, string msg)>? segProg = progress == null ? null
-                        : new System.Progress<(int pct, string msg)>(t =>
+                        : new SegmentProgress(t =>
                         {
                             if (t.msg.Contains("⚠", StringComparison.Ordinal))
                             {
-                                int warnPct = interpPctBase + (int)((double)interpPctSpan * segNo / Math.Max(1, segBounds.Count));
+                                int warnPct = PctAt(segStart + segLastLocal);
                                 progress!.Report((warnPct, t.msg));
                                 progress!.Report((warnPct, "· " + t.msg));
                                 return;
                             }
                             var m = System.Text.RegularExpressions.Regex.Match(t.msg, @"第\s*(\d+)\s*帧");
                             if (m.Success) segLastLocal = int.Parse(m.Groups[1].Value);
-                            long gf = (long)Math.Min(globalTarget, (globalIdx - 1) + segLastLocal);
-                            progress!.Report((interpPctBase + (int)((double)interpPctSpan * gf / Math.Max(1, globalTarget)),
+                            long gf = Math.Min(globalTarget, segStart + segLastLocal);
+                            progress!.Report((PctAt(gf),
                                 $"补帧 第 {gf} 帧 / 共 {globalTarget} 帧" +
                                 EtaStr(gf - interpBase, globalTarget - interpBase,
                                     (DateTime.UtcNow - interpStageStart).TotalSeconds - interpIdleSec, interpWrapUp)));
                         });
-                    progress?.Report((interpPctBase + (int)((double)interpPctSpan * segNo / segBounds.Count),
+                    progress?.Report((segStartPct,
                         $"补帧 第 {globalIdx - 1} 帧 / 共 {globalTarget} 帧(段 {segNo}/{segBounds.Count})" +
                         EtaStr(globalIdx - 1 - interpBase, globalTarget - interpBase,
                             (DateTime.UtcNow - interpStageStart).TotalSeconds - interpIdleSec, interpWrapUp)));
@@ -2051,7 +2096,7 @@ public static partial class VideoService
                     // 只加两行进度上报,段划分/阶段顺序/引擎参数/并发一律不变。
                     {
                         double segStartSec = AlhPro.Core.VideoPipeline.AssumedEngineStartupSecondsPerBatch;   // 待实测标定
-                        progress?.Report((interpPctBase + (int)((double)interpPctSpan * segNo / segBounds.Count),
+                        progress?.Report((segStartPct,
                             $"第 {segNo}/{segBounds.Count} 段:启动补帧引擎(约 {segStartSec:0.#} 秒,首次较慢;本段 {e - s} 帧)…"));
                     }
                     int segReadyReported = 0;
@@ -2060,7 +2105,7 @@ public static partial class VideoService
                         if (Interlocked.Exchange(ref segReadyReported, 1) != 0) return;
                         try
                         {
-                            progress?.Report((interpPctBase + (int)((double)interpPctSpan * segNo / segBounds.Count),
+                            progress?.Report((segStartPct,
                                 $"第 {segNo}/{segBounds.Count} 段:补帧引擎已就绪(启动 {sec:0.0}s),开始本段 {e - s} 帧…"));
                             AppLogger.Info($"第 {segNo}/{segBounds.Count} 段:补帧引擎已就绪(启动 {sec:0.0}s,本段帧 {s + 1}~{e})");
                         }
@@ -2068,33 +2113,12 @@ public static partial class VideoService
                     };
                     // 处理过程也做降温休息检查(单个长视频也能中途休息)
                     var interpIdleT0 = DateTime.UtcNow;
-                    await SafeRender.RestIfDueAsync(interpPctBase + (int)((double)interpPctSpan * segNo / segBounds.Count), progress, ct);
+                    await SafeRender.RestIfDueAsync(segStartPct, progress, ct);
                     if (pauseWait != null) await pauseWait();   // 暂停:当前补帧段跑完即停(几秒)
                     interpIdleSec += (DateTime.UtcNow - interpIdleT0).TotalSeconds;
                     // 时长表展开:真 VFR 素材 或 去重删过帧(内容时间轴不均匀)时,展开每帧真实时长供 setpts 重定时;
                     // 否则按固定帧率均匀输出,无需展开。
-                    if (frameDurs != null && preserveRhythm)
-                    {
-                        finalDurs ??= new System.Collections.Generic.List<double>();
-                        // 【任务 N · 2026-09-13】展开倍率用补帧【真实倍率 mult】(= round(interpScale×frameScale)),
-                        // 不是 interpScale:RIFE 每段就是按 `-n = 段长×mult` 产出,表必须与文件数同口径
-                        // (旧实现在去重时表长只有文件数的一半 → AlignDurationsToCount 用均值补尾 → 尾部时间轴失真)。
-                        // 末段的末源帧只展开 1 条(承载尾部容积的整段时长):
-                        // 于是"表长 == 文件数 == (源帧数-1)×mult+1",帧数守恒(见 Core.AppendExpandedDurations)。
-                        // 【指定帧率 · 分数步长】目标帧数给定后用 Exact 版:每段槽位按"该段精确目标帧数 ÷ 段长"分配,
-                        // 与 InterpSegmentTargetExact 同口径(表长 == 文件数)。整数倍率那条路逐字不变。
-                        if (multTargetFpsOverride > 1.0)
-                        {
-                            int segTargetForDurs = AlhPro.Core.VideoPipeline.InterpSegmentTargetExact(
-                                e - s, e, frameCount, globalTarget, globalIdx - 1);
-                            AlhPro.Core.VideoPipeline.AppendExpandedDurationsExact(finalDurs, frameDurs, s, e, segTargetForDurs, isLastSeg);
-                        }
-                        else
-                        {
-                            int multExpand = AlhPro.Core.VideoPipeline.InterpMultiplier(interpScale, frameScale);
-                            AlhPro.Core.VideoPipeline.AppendExpandedDurations(finalDurs, frameDurs, s, e, multExpand, isLastSeg);
-                        }
-                    }
+                    int firstInSegment = globalIdx;
                     globalIdx = await InterpSegmentAsync(rifeExe, segSrcDir, segOutDir, s, e, interpScale,
                         interpModel, timeStep, tta, interpGpu, globalIdx, segProg, ct, frameScale,
                         isLastSeg ? globalTarget : 0,
@@ -2105,6 +2129,14 @@ public static partial class VideoService
                         fractionalMult: fractionalMult,
                         targetFramesOverride: targetFramesOverride,
                         totalSrcFrames: frameCount);
+                    if (frameDurs != null && preserveRhythm)
+                    {
+                        // 按本段实际交付数分配槽位。既覆盖整数倍率与指定帧率，
+                        // 也覆盖切点旁只有一张图、引擎只复制一次的短段。
+                        finalDurs ??= new List<double>();
+                        VideoPipeline.AppendExpandedDurationsExact(finalDurs, frameDurs, s, e,
+                            globalIdx - firstInSegment, isLastSeg);
+                    }
                     // ===== 批处理清盘(边用边删):本段输入帧已证明消费完,立刻释放,不等整阶段结束 =====
                     // 依据:InterpSegmentAsync 段首就把 frame_{s+1}..frame_{e}(恰好 e-s 帧,不含下一段的首帧)
                     // 复制进了它自己的 segIn 目录;其后 ncnn 原卡/换卡、ONNX DirectML、残缺重算
@@ -2173,6 +2205,10 @@ public static partial class VideoService
 
             if (frameInterp && rife != null)
             {
+                if (tempoSrcIdx != null && (tempoSrcIdx.Count != frameCount || frameCount < 2
+                    || tempoSrcIdx[0] != 0 || (vfrPassthrough && frameDurs != null)))
+                    tempoSrcIdx = null;
+                var keptForDetection = tempoSrcIdx;
                 // ===== 拍数等距(拍二/三/四 × 整数倍率)→ 标准补帧一次 = "直接倍数补回来"(无需补回/层批) =====
                 // 标准补帧 mult=round(frameScale×倍率):等距整数时=拍距×倍率,精确(每对=4/6/8 帧)。
                 // 非整(4.17×8=33.4/4.008×8=32.06 或智能删帧非等距)→ 才需要"补回(生成)"(逐对精确,否则 round 压缩)。
@@ -2208,35 +2244,6 @@ public static partial class VideoService
                         AppLogger.Info($"拍型判定:{(maxGap != minGap ? $"非等距(间隔 {minGap}~{maxGap} 帧)" : $"等距 {minGap} 帧×{interpScale} 非整")} → 补回(生成)再 ×{interpScale}(逐槽精确)");
                     }
                 }
-                // ===== 补回(生成版,仅非整格):内容帧对之间"真·生成渐变帧"还原源时间轴 → 再 ×倍率 =====
-                if (tempoSrcIdx != null && tempoSrcIdx.Count > 1)
-                {
-                    progress?.Report((interpPctBase, $"补回还原源时间轴({tempoSrcIdx[^1] + 1} 帧)..."));
-                    try
-                    {
-                        double srcDur = (trimEnd ?? await ProbeDurationSeconds(inputVideo, ct)) - (trimStart ?? 0);
-                        var resR = await RunTempoResampleAsync(rife, framesIn, framesFinal, frameCount,
-                            inFps, tempoSrcIdx, 1, inFps, gpuId, srcDur, interpModel, tta, progress, ct);
-                        foreach (var f in Directory.EnumerateFiles(framesIn, "*.jpg")) File.Delete(f);
-                        foreach (var f in Directory.EnumerateFiles(framesFinal, "*.jpg"))
-                            RetryFileCopy(f, Path.Combine(framesIn, Path.GetFileName(f)));
-                        foreach (var f in Directory.EnumerateFiles(framesFinal, "*.jpg")) File.Delete(f);
-                        frameCount = resR.frameCount;
-                        effectiveFps = inFps;
-                        frameDurs = null;   // 补回 = 源轴 CFR 序列,旧时长表(按删帧合并)已失效,必须清(否则帧数已变,下游按旧表越界)
-                        tempoSrcIdx = null;
-                        progress?.Report((interpPctBase, $"补回完成({frameCount} 帧,继续 ×{interpScale} 补帧...)"));
-                    }
-                    catch (Exception ex)
-                    {
-                        if (ct.IsCancellationRequested) throw;   // 取消必须立刻传播,绝不吞(否则会回退再跑一遍标准补帧)
-                        // 【2026-09-27】原先这里还有一句"全黑画面换路全失败(BlackFrameRerouteException)→ 必须让任务失败"的
-                        // 显式重抛。事后判黑与换路整套已删除 ⇒ 这条异常类型不复存在,重抛也一并删除。
-                        // 这个 catch 的既有口径不变:除取消外一律按"展开兜底"(tempoSrcIdx=null)继续跑。
-                        AppLogger.Info($"补回来失败(按展开兜底):{ex.Message}");
-                        tempoSrcIdx = null;
-                    }
-                }
                 {
                     // 3a) 转场检测(基于拆帧后的图片序列,pts_time=帧号)
                     // 【判据只有一套、只算一次(2026-09-15 统一)】本块是**全流程唯一的**切点判据调用点:
@@ -2267,12 +2274,19 @@ public static partial class VideoService
                     {
                         judgeWhy = ex.Message.Split('\n')[0];
                     }
+                    if (scMetrics.diff.Length > 0 && scMetrics.diff.Length != frameCount - 1)
+                    {
+                        judgeWhy = "转场采样帧数不足";
+                        scMetrics = (Array.Empty<double>(), null);
+                    }
                     if (scMetrics.diff.Length != 0)
                     {
                         // 【口径换算】Detect 给的是 i 口径(切点在源帧 i 与 i+1 之间),分段侧用"下一个源帧号" c = i + 1;
                         // 共享表 sceneCutPairs 存回 i。两处口径的换算是本块唯一的约定,别在别处再算一遍。
                         foreach (var i in AlhPro.Core.SceneCutJudge.Detect(scMetrics.diff, scMetrics.lapVar,
-                                     thresholds: sc.Thresholds))
+                            thresholds: sc.Thresholds, protectBlur: motionBlur.Active,
+                            keptSourceIndices: keptForDetection,
+                            duplicateHolds: dedupMode == 3 && dedupAlgo is 0 or 2))
                         {
                             int c = i + 1;
                             if (c > 0 && c < frameCount) cuts.Add(c);
@@ -2308,8 +2322,10 @@ public static partial class VideoService
                     }
                     cuts.RemoveAll(c => c <= 0 || c >= frameCount); // 忽略首尾无效点
                     cuts.Sort();
-                    // 【切点最小间距】相邻连判合并(闪光/闪频/逐帧交替类素材),依据 PySceneDetect min_scene_len 默认 15 帧。
-                    var mergedCuts = AlhPro.Core.SceneCutJudge.ApplyMinSceneLen(cuts, 15);
+                    // Detect 已过滤相邻误判。只有 ffmpeg 回退路径需要再合并，避免吞掉稳定后的第二处强切。
+                    var mergedCuts = scMetrics.diff.Length == 0
+                        ? AlhPro.Core.SceneCutJudge.ApplyMinSceneLen(cuts)
+                        : cuts;
                     if (mergedCuts.Count != cuts.Count)
                     {
                         AppLogger.Info($"转场识别:按切点最小间距 15 帧合并相邻误判 {cuts.Count} → {mergedCuts.Count} 处"
@@ -2334,8 +2350,8 @@ public static partial class VideoService
                         {
                             int i = c - 1;
                             double d = i < scMetrics.diff.Length ? scMetrics.diff[i] : 0;
-                            double lpPrev = i - 1 >= 0 && i - 1 < lapArr.Length ? lapArr[i - 1] : 0;
-                            double lpCur = i < lapArr.Length ? lapArr[i] : 0;
+                            double lpPrev = i < lapArr.Length ? lapArr[i] : 0;
+                            double lpCur = i + 1 < lapArr.Length ? lapArr[i + 1] : 0;
                             double ratio = lpPrev > 0 ? lpCur / lpPrev : 0;
                             sb.Append($"[源帧 {i}→{c} 帧差 {d:0.##} 拉普拉斯比 {ratio:0.##}] ");
                         }
@@ -2345,13 +2361,14 @@ public static partial class VideoService
                             + $"({AlhPro.Core.SceneThresholdMap.Describe(sc.Threshold)}))"
                             + "清单 " + sb.ToString().Trim());
                     }
-                    // 【共享表落格】两条路读的就是这两行写的值:先清空再灌(不许残留上一次任务/上一次检测的结论)。
-                    sceneCutPairs.Clear();
-                    foreach (var c in cuts) sceneCutPairs.Add(c - 1);   // c=i+1 → i 口径换算
                     if (cuts.Count > 0)
                     {
                         var sbc = new System.Text.StringBuilder();
-                        foreach (var c in cuts.Take(12)) sbc.Append($"{c - 1}→{c} ");
+                        foreach (var c in cuts.Take(12))
+                        {
+                            int source = keptForDetection?[c] ?? c;
+                            sbc.Append($"{source - 1}→{source} ");
+                        }
                         if (cuts.Count > 12) sbc.Append($"…(共 {cuts.Count} 处)");
                         int skipped = cuts.Count * Math.Max(0, interpScale - 1);
                         AppLogger.Info($"转场识别:切点 {cuts.Count} 处(源帧号 {sbc.ToString().Trim()};判据={gateName});"
@@ -2372,8 +2389,44 @@ public static partial class VideoService
                     progress?.Report((9, "转场识别:未勾选,按无转场处理" + StageElapsed()));
                 }
 
+                // 先在原始保留帧上判切。补回成功后才切换输入目录并换算切点；
+                // 引擎失败时原始帧、时长表和保留序列下标仍一一对应。
+                if (tempoSrcIdx != null)
+                {
+                    string restored = Path.Combine(workDir, "frames_restored");
+                    Directory.CreateDirectory(restored);
+                    progress?.Report((interpPctBase, $"补回还原源时间轴({tempoSrcIdx[^1] + 1} 帧)..."));
+                    try
+                    {
+                        double srcDur = (trimEnd ?? await ProbeDurationSeconds(inputVideo, ct)) - (trimStart ?? 0);
+                        var result = await RunTempoResampleAsync(rife, framesIn, restored, frameCount,
+                            inFps, tempoSrcIdx, 1, inFps, gpuId, srcDur, interpModel, tta, progress, ct,
+                            preferFileCopyForJpgSlot: true, rightCuts: cuts.ToHashSet());
+                        ValidateFrameSequenceOrThrow(restored, tempoSrcIdx[^1] + 1, "补回源时间轴");
+                        frameCount = result.frameCount;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+                    {
+                        AppLogger.Warn($"补回失败，按保留帧分段补帧: {ex.Message}");
+                        tempoSrcIdx = null;
+                    }
+                    if (tempoSrcIdx != null)
+                    {
+                        for (int k = 0; k < cuts.Count; k++) cuts[k] = tempoSrcIdx[cuts[k]];
+                        framesIn = restored;
+                        effectiveFps = inFps;
+                        frameDurs = preserveRhythm ? Enumerable.Repeat(1.0 / inFps, frameCount).ToList() : null;
+                        if (stageTargetFrames > 0)
+                            stageFractionalMult = (stageTargetFrames - 1) / (double)(frameCount - 1);
+                        foreach (var f in frameFiles) { try { File.Delete(f); } catch { } }
+                        progress?.Report((interpPctBase, $"补回完成({frameCount} 帧,继续 ×{interpScale} 补帧...)"));
+                    }
+                }
+                sceneCutPairs.Clear();
+                foreach (var c in cuts) sceneCutPairs.Add(c - 1);
+
                 // 3b) 分段补帧(输入 framesIn,输出 framesFinal)
-                progress?.Report((10, $"RIFE 补帧({interpScale}x,源 {frameCount} 帧 → 输出 {(long)Math.Round((double)((frameCount - 1) * interpScale)) + 1} 帧,模型 {interpModel})..."));
+                progress?.Report((interpPctBase, $"RIFE 补帧({interpScale}x,源 {frameCount} 帧 → 输出 {(long)Math.Round((double)((frameCount - 1) * interpScale)) + 1} 帧,模型 {interpModel})..."));
                 if (interpScale >= 4)
                     AppLogger.Warn($"⚠ 高倍率补帧({interpScale}x):输出帧数是源 {interpScale} 倍,处理耗时会明显变长,属正常,请耐心等待(非长时间无响应)");
                 // ===== RIFE GPU 探测(任何可能静默 hang 的设备都不放过,不预检白等 8 分钟)=====
@@ -2474,11 +2527,10 @@ public static partial class VideoService
             // (未测过时按"不算风险"处理)⇒ **首次运行必然撞上**这个错位。
             // 【现在】把"探测 + 设备定稿"整段提前到判定之前 ⇒ 判定点能算出**本次真正会走的后端**,
             // 单帧耗时就按这个后端落盘与查找(LocalPriceBook 的 Backend 键)。
-            // 【进度百分比用 6(准备/判定档),不借超分档的 45%】否则进度条先跳到 45 再回落到补帧的 10~45,
-            // 用户看到的是"倒退"。
+            // 转场检测后沿用推理准备进度，避免设备探测消息把进度条拉回。
             if (upscaleRuns)
             {
-                int probePct = 6;
+                int probePct = frameInterp ? interpPctBase : 6;
                 // 【2026-09-24】Real-CUGAN 只支持 GPU:用户在"计算设备"里选了 CPU(-g -1)、
                 // 或本机确实没有可用 GPU 时,直接**明确拒绝**并给替代方案 —— 不跑那条实测会退出的 CPU 档,
                 // 也不静默换模型。判据与真实原因都写在异常消息里(用户看得到)。
@@ -2623,6 +2675,11 @@ public static partial class VideoService
                         : "(实测不可用 → 只剩备用引擎,是否继续由用户决定)"));
             }
 
+            // 标定和正式超分可能相隔整个补帧阶段，各取当时的显存读数。
+            var calibVram = doUpscale && upscaleRuns && upGpu >= 0
+                ? SafeRender.GetVramSnapshotForGpu(upGpu)
+                : default;
+
             // 【任务 Q1 · 2026-09-13】阶段顺序不再靠全局开关(常量 false),改为**按实测单帧耗时自动判定**:
                 // 超分单帧成本 u 与"补帧在源分辨率/放大后分辨率的单帧成本"比较,谁便宜谁先跑。
                 // 判据/成本模型/安全边际(节省 <15% 不切换)/未标定回退,全在 AlhPro.Core.PipelineOrderPlan
@@ -2674,7 +2731,7 @@ public static partial class VideoService
                                 AlhPro.Core.CalibrationSample.EstimatePerFrame(model, calibEngineScale, calibPixels), calibPixels);
                             // 【同一条入口】标定跑的就是批次循环那条路:同一个纯函数 + **定稿后的取值**
                             // + 同一套参数(引擎/模型/倍率/降噪档/GPU/分块/jpg)。标定与生产不各写一份。
-                            int calibTile = SafeRender.GetVideoTileSize(upGpu) / (fastMode ? 2 : 1);
+                            int calibTile = SafeRender.GetVideoTileSize(upGpu, calibVram) / (fastMode ? 2 : 1);
                             var calibPrice = await UpscaleCalibrator.MeasureAsync(
                                 framesIn, frameCount, workDir, srcW, srcH, calibSampleFrames, calibMachineKey, calibBackend,
                                 engine, model, calibEngineScale,
@@ -2687,7 +2744,7 @@ public static partial class VideoService
                                             : EsrganOnnxService.ResolveEsrganOnnxPath(model);
                                         // 与批次循环**同一个设备公式**(UpgradeBackendPlan.OnnxDevice)⇒ 标定测的就是生产那条 ONNX 后端
                                         await EsrganOnnxService.UpscaleDirAsync(calibIn, calibOut, upScaleNow,
-                                            AlhPro.Core.UpscaleBackendPlan.OnnxDevice(upGpu, upOnnxDml), null, calibCt, calibOnnxPath, 0, 0, null);
+                                            AlhPro.Core.UpscaleBackendPlan.OnnxDevice(upGpu, upOnnxDml, gpuId), null, calibCt, calibOnnxPath, 0, 0, null);
                                     }
                                     else
                                     {
@@ -2706,7 +2763,7 @@ public static partial class VideoService
                             else
                             {
                                 // 【不许静默】标定没成功要如实说一句(短话),并说明这次按哪条路走。
-                                progress?.Report((6, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
+                                progress?.Report((AlhPro.Core.ProgressBands.InferenceStart, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
                                     $"本机超分单帧耗时没标定成功({UpscaleCalibrator.LastRejectReason})→ 本次保守按「补帧→超分」,不影响成片")));
                             }
                             // 标定耗时**单独记一个阶段**;它由 VideoView 的任务入口归零 + 记账行从 PerfMemory
@@ -2718,7 +2775,7 @@ public static partial class VideoService
                         {
                             // 双保险:UpscaleCalibrator 内部已吞异常。这里再兜一层,绝不让"标定"成为任务失败的原因。
                             AppLogger.Warn($"⚠ 超分单帧耗时标定阶段异常(已忽略,任务继续):{ex.Message}");
-                            progress?.Report((6, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
+                            progress?.Report((AlhPro.Core.ProgressBands.InferenceStart, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
                                 "本机超分单帧耗时标定异常 → 本次保守按「补帧→超分」,不影响成片")));
                         }
                     }
@@ -2735,11 +2792,9 @@ public static partial class VideoService
                         // v4.26 一律不传 TTA(见 interp 参数拼装处),所以它不算拖慢。
                         interpSlowdown: (tta && interpModel != "rife-v4.26") ? AlhPro.Core.PipelineOrderPlan.TtaInterpSlowdown : 1.0);
                     upscaleFirst = orderPlan.UpscaleFirst;
-                    // 【进度区间必须跟着"真正执行的顺序"走】否则进度条会先按旧顺序跳到 45% 再倒退
-                    // (H 任务注释里点名的老问题)。这里就在判定点重算,闭包/后续阶段读到的都是新值;
-                    // upBase/upEnd 在超分块里读的是"当时的 upscaleFirst"→ 也自动跟着变。
-                    interpPctBase = upscaleFirst ? 45 : 10;
-                    interpPctSpan = upscaleFirst ? 45 : 35;
+                    inferenceBands = AlhPro.Core.ProgressBands.ForInference(upscaleFirst);
+                    interpPctBase = inferenceBands.InterpLo;
+                    interpPctSpan = inferenceBands.InterpHi - interpPctBase;
                     AppLogger.Info(orderPlan.LogLine);
                     uOrderLog = orderPlan.LogLine;
                     uOrderSavingsSeconds = orderPlan.SavingsSeconds;
@@ -2757,7 +2812,7 @@ public static partial class VideoService
                     {
                         string? otherBackend = AlhPro.Core.LocalPriceBook
                             .Resolve(calibBook, model, calibEngineScale, calibMachineKey, calibBackend).OtherBackend;
-                        progress?.Report((6, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
+                        progress?.Report((AlhPro.Core.ProgressBands.InferenceStart, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
                             orderPlan.Measured || interpScale < 2
                                 ? $"顺序:{AlhPro.Core.LogShortText.OrderShortText(orderPlan, AlhPro.Core.PipelineOrderPlan.MinSavingsPercent)}"
                                 : otherBackend is null
@@ -2780,7 +2835,7 @@ public static partial class VideoService
                             + $" —— 顺序={(upscaleFirst ? "超分→补帧" : "补帧→超分")};性能档位={perfScore}"
                             + $"({(perfMeasured is { } mp2 ? $"实测 {mp2:0.###} 秒/帧@1080p" : "无实测→回退内存档")}"
                             + $";空闲内存 {SafeRender.FreeRamGB:0.#}G;核数 {SafeRender.CpuCoreCount}"
-                            + $";显存 {(SafeRender.FreeVramMeasured ? $"{SafeRender.TotalVramGB:0.#}G(已实测)" : "未实测")})"
+                            + $";显存 {(calibVram.FreeMeasured ? $"{calibVram.TotalGb:0.#}G(已实测)" : "未实测")})"
                             + $";每批帧数按各阶段【输入+输出并存的像素量】缩放(1080p 为基准)");
                         AppLogger.Info($"性能档判定依据:{perfReason}");
                     }
@@ -2799,7 +2854,7 @@ public static partial class VideoService
                         string ipTxt = ipUi.Advisory
                             ? $"补帧按转场分段(等效每批 {ipUi.FramesPerBatch} 帧)"
                             : $"补帧 {ipUi.FramesPerBatch} 帧/批 ×{ipUi.BatchCount} 批";
-                        progress?.Report((6, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
+                        progress?.Report((AlhPro.Core.ProgressBands.InferenceStart, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
                             $"批大小:{ipTxt}、超分 {upUi.FramesPerBatch} 帧/批 ×{upUi.BatchCount} 批"
                             + $"(设备档:{AlhPro.Core.LogShortText.DeviceTierShortText(SafeRender.FreeRamGB, perfScore)}"
                             + ";批数为预计)")));
@@ -2860,7 +2915,7 @@ public static partial class VideoService
                         AppLogger.Info(census);
                         // 【任务 X1/X3】界面只放一句压缩后的结论(长台账留在文件日志里):
                         // 一行同时给出「源分辨率 + 三段帧数 + 输出帧数/帧率」—— 用户明确要"一眼看懂 + 便于对比快慢"。
-                        progress?.Report((6, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
+                        progress?.Report((AlhPro.Core.ProgressBands.InferenceStart, "· " + AlhPro.Core.LogShortText.ClampToChineseLimit(
                             $"源 {srcW}×{srcH} · 帧数:源 {origCountEst} → 去重后 {frameCount} → 补帧后 {globalTarget}"
                             + $"(输出 {planOutFrames} 帧 @{planOutFps:0.#}fps{(flattenActive || flatPlan.Flatten ? "·平滑时间轴" : "")})")));
                     }
@@ -2942,16 +2997,10 @@ public static partial class VideoService
             else if (doUpscale)
             {
                 xUpscaleWatch.Start();   // 【任务 X3】超分阶段墙钟起点(与 UMark 无关的独立计时,只用于"每帧耗时"统计)
-                // 【进度动态分段】超分区间随【实际阶段顺序】走,阶段名与真正在跑的阶段必须一致:
-                //   新顺序(1x/2x,超分在前)  → 超分 10~45、补帧 45~90;
-                //   旧顺序(3x/4x,补帧在前)  → 补帧 10~45、超分 45~90(原口径一字不改)。
-                // 【2026-09-16 统一到 Core.ProgressBands】超分的区间**永远**是它自己那一段
-                // (真机实测超分占总时长 54%,拿到最宽的一段)。顺序互换时补帧用补帧的、超分用超分的,
-                // 不再"看谁先跑就给谁 10~45" —— 那会让最贵的超分只占 35 个点,进度条再次前倾。
-                int upBase = (int)AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Upscale).lo;
-                int upEnd = (int)AlhPro.Core.ProgressBands.Of(AlhPro.Core.ProgressBands.Stage.Upscale).hi;
+                int upBase = inferenceBands.UpscaleLo;
+                int upEnd = inferenceBands.UpscaleHi;
                 int upPctLoArg = upBase;
-                int upPctHiArg = upEnd;
+                int upPctHiArg = upscaleShrink1x ? upEnd - 2 : upEnd;
                 // 引擎内部按帧汇报的区间与上面同一份(区间唯一,不再有"旧顺序不传=沿用另一套口径")
                 int? origW = null, origH = null;
                 if (upscaleShrink1x)
@@ -3080,7 +3129,7 @@ public static partial class VideoService
                 if (diskGate.Shrunk)
                 {
                     AppLogger.Info($"⚠ 超分批按临时盘余量下调:每批 {batchSize} → {diskGate.BatchFrames} 帧;{diskGate.Note}");
-                    progress?.Report((10, $"⚠ 临时盘余量偏紧:每批帧数已从 {batchSize} 下调到 {diskGate.BatchFrames}(防爆盘)"));
+                    progress?.Report((upBase, $"⚠ 临时盘余量偏紧:每批帧数已从 {batchSize} 下调到 {diskGate.BatchFrames}(防爆盘)"));
                     batchSize = diskGate.BatchFrames;
                 }
                 // 【任务 T 要求 4:峰值守门必须按**最终生效的**批上限复算】上面那份预估用的是"候选批大小"
@@ -3116,7 +3165,15 @@ public static partial class VideoService
                     if (repIdx[i] == i && !groupsByRep.ContainsKey(i))
                         groupsByRep[i] = new System.Collections.Generic.List<int> { i };
                 var repSlots = groupsByRep.Keys.OrderBy(i => i).ToList();
-                using var sem = new SemaphoreSlim(fastMode ? 1 : SafeRender.GetVideoConcurrency());   // 兼容模式:单批防显存竞争
+                var upVram = upGpu >= 0 ? SafeRender.GetVramSnapshotForGpu(upGpu) : default;
+                int upTile = SafeRender.GetVideoTileSize(upGpu, upVram) / (fastMode ? 2 : 1);
+                // ONNX 会话池已经按实际 DirectML 设备做并发，批次层不能再乘一次。
+                bool onnxBatches = AlhPro.Core.UpscaleBackendPlan.UseOnnx(engine, upGpu,
+                    upGpu >= 0 && engine == "realesrgan" && EngineService.ShouldUseOnnxEsrgan(),
+                    upGpu >= 0 && engine == "waifu2x" && (EngineService.ShouldUseOnnxWaifu2x() || waifuOnnx),
+                    fastMode, EngineService.NcnnProbePassed(engine, upGpu));
+                int batchConcurrency = fastMode || onnxBatches || upGpu < 0 ? 1 : SafeRender.GetVideoConcurrency(upVram);
+                using var sem = new SemaphoreSlim(batchConcurrency);   // 兼容模式:单批防显存竞争
                 int doneFrames = 0;
                 int releasedInputFrames = 0;   // 已按【批】释放的输入帧数(边用边删;审计日志用)
                 int upCleanupLogged = 0;       // 【R1】已写进日志区的清理进度(每累计 800 帧一行,避免刷屏)
@@ -3172,9 +3229,9 @@ public static partial class VideoService
                 // 引擎内部的逐帧汇报(超分期间刷屏最频繁的那条)只有"本批"信息、没有 ETA → 包一层统一补上
                 // 【G-补1】upcoming = 超分阶段结束之后马上要做的收尾:旧顺序是"合帧前的整理与编码"
                 // (统一 JPG + 编码),新顺序则是补帧阶段 —— 不足 1 秒时把它说出来,别再给含糊的"几秒"。
-                string srNextStep = upscaleFirst ? "补帧阶段" : "合帧前的整理与编码";
+                string srNextStep = upscaleFirst ? "补帧阶段" : motionBlur.Active ? "运动模糊和合帧编码" : "合帧前的整理与编码";
                 var srCounts = progress == null ? null : new AlhPro.Core.ParallelUpscaleProgress(
-                    batchGroups.Select(group => group.Count).ToArray(), upBase, upEnd,
+                    batchGroups.Select(group => group.Count).ToArray(), upBase, upPctHiArg,
                     (done, count) => EtaStr(done, count, (DateTime.UtcNow - srStageStart).TotalSeconds - srIdleSec, srNextStep), progress);
                 try
                 {
@@ -3324,7 +3381,7 @@ public static partial class VideoService
                                 progress?.Report((srCounts?.Percent ?? upBase,
                                     $"超分(稳定引擎) 批次 {batchInfo.Number}/{batchCount}{EtaStr(Volatile.Read(ref doneFrames), total, (DateTime.UtcNow - srStageStart).TotalSeconds - srIdleSec)}..."));
                                 await EsrganOnnxService.UpscaleDirAsync(batchIn, batchOut, upScale,
-                                    AlhPro.Core.UpscaleBackendPlan.OnnxDevice(upGpu, upOnnxDml), srProgress, ct, onnxModelPath,
+                                    AlhPro.Core.UpscaleBackendPlan.OnnxDevice(upGpu, upOnnxDml, gpuId), srProgress, ct, onnxModelPath,
                                     0, curPG.Count, pauseWait, upPctLoArg, upPctHiArg);   // 设备号与标定走**同一个纯函数**(-1 强制 CPU / -2 DirectML 自动);pauseWait=ONNX/CPU 也能暂停
                                     // 末两参 = 逐帧进度的百分比区间:新顺序(超分排第一)传 10~45,旧顺序传 0/0=沿用引擎原口径
                             }
@@ -3332,11 +3389,11 @@ public static partial class VideoService
                             {
                                 await EngineService.UpscaleDirAsync(batchIn, batchOut, engine, model,
                                     upScale, denoiseViaModel ? waifu2xNoiseArg : 0, upGpu, false, srProgress, ct,   // waifu2x 引擎:用它的 -n(模型自带降噪);值由 Core.Waifu2x.NoiseLevelFor(UI 档位, 引擎倍率) 算出(单调 + 1x 护栏)
-                                    SafeRender.GetVideoTileSize(upGpu) / (fastMode ? 2 : 1),   // 显卡家族感知分块(视频超分专用);兼容模式再减半(显存占用约降 4 倍)
+                                    upTile,   // 显卡家族感知分块(视频超分专用);兼容模式再减半(显存占用约降 4 倍)
                                     watchStage: "超分",   // 逐帧汇报(像补帧一样显示"超分 第 N 帧 / 共 M 帧")
                                     globalBaseFrames: 0, globalTotalFrames: curPG.Count,   // 按批上报真实进度，外层统一汇总
                                     outFormat: "jpg",   // 引擎直出 JPG:4K 实测 2.98→2.02 秒/帧(省 31%),且省掉下面整段 PNG 解码+q96 重编码
-                                    pctLo: upPctLoArg, pctHi: upPctHiArg,   // 新顺序(超分排第一)逐帧区间 10~45;旧顺序 0/0=原有 45~90 口径不变
+                                    pctLo: upPctLoArg, pctHi: upPctHiArg,   // 使用按顺序和缩回步骤分配的区间
                                     onEngineReady: upOnEngineReady);   // 引擎真的开始出活时回报"已就绪(启动 X.Xs)"(只上报,不改处理)
                             }
                             // 【诊断】引擎这一段的墙钟(落盘/回填都不算在内)—— 与"落盘+回填"一起把每帧耗时拆开。
@@ -3450,15 +3507,14 @@ public static partial class VideoService
                                     + $"落盘+回填 {landSecDbg:0.00}s = {landSecDbg * 1000.0 / perDbg:0} ms/帧 · "
                                     + $"本批墙钟 {swBatchDbg.Elapsed.TotalSeconds:0.0}s · "
                                     + (onnxModelPath == null
-                                        ? $"引擎参数 -s {upScale:0.##} -t 0(首跑=引擎自选 auto;显存不足才降 512/256/128,"
-                                          + $"**实际生效值见同批上面那行「超分批次」**){SafeRender.GetEngineThreadArgs()} -f jpg · "
+                                        ? $"引擎参数 -s {upScale:0.##} 计划分块 {upTile}（实际值见超分批次）{SafeRender.GetEngineThreadArgs()} -f jpg · "
                                         : $"引擎参数(稳定引擎 ONNX) -s {upScale:0.##} · ")
-                                    + $"并发路数 {(fastMode ? 1 : SafeRender.GetVideoConcurrency())} · "
-                                    + $"批开始空闲显存 {SafeRender.FreeVramGB:0.#}G");
+                                    + $"并发路数 {batchConcurrency} · "
+                                    + $"目标卡空闲显存 {upVram.FreeGb?.ToString("0.# GB") ?? "未测"}（{upVram.Source ?? "由会话决定"}）");
                             }
                             srCounts?.Finish(progressIndex);
                             if (Interlocked.Add(ref doneFrames, batchSlots.Count) == total)
-                                progress?.Report((upEnd,
+                                progress?.Report((upPctHiArg,
                                 $"超分 已处理 {doneFrames} 帧 / 共 {total} 帧"));
                             if (fastMode)
                             {
@@ -3492,7 +3548,7 @@ public static partial class VideoService
                             }
                             srCounts?.Finish(progressIndex);
                             if (Interlocked.Add(ref doneFrames, batchSlots.Count) == total)
-                                progress?.Report((upEnd,
+                                progress?.Report((upPctHiArg,
                                 $"超分 已处理 {doneFrames} 帧 / 共 {total} 帧(部分回退原帧)"));
                         }
                         finally
@@ -3700,7 +3756,7 @@ public static partial class VideoService
                         EngineService.ResizeImageTo(f, f, outWidth.Value, outHeight.Value);
                         int d = Interlocked.Increment(ref doneRes);
                         if (d % 20 == 0 || d == resFiles.Length)
-                            progress?.Report((92 + (int)(6.0 * d / resFiles.Length),
+                            progress?.Report((AlhPro.Core.ProgressBands.FramePercent(postResizeLo, postResizeHi, d, resFiles.Length),
                                 $"缩放 已处理 {d} 帧 / 共 {resFiles.Length} 帧"));
                     }, ct));
                 }
@@ -3801,14 +3857,10 @@ public static partial class VideoService
             }
             else if (v4Interp && trueFrames > 0)
             {
-                // A(内容/处理帧×倍率):用去重后的内容帧数; B(原帧率×倍率):用原始帧数。
-                // 去重后内容帧很稀疏(如 14),内容×倍率能复刻"补帧.mp4 同款节奏";原×倍率帧多但须靠 setpts 重定时对齐。
-                // 关键修复:只有"用户真正覆盖了输入帧率(与探测差>1%)"才用 frameCount 当基准;
-                // 否则单视频自动填探测值 59.94 会被误判为覆盖 → 去重后 23 帧当基准 → 输出 13fps = 慢动作(用户实测)。
-                bool userOverrideFpsNow = inFpsOverride is > 0 && probedFps > 0
-                    && Math.Abs(inFpsOverride.Value - probedFps) / probedFps > 0.01;
-                long fpsBase = fpsMode == 1 ? frameCount : (userOverrideFpsNow ? frameCount : trueFrames);
-                baseFps = fpsMode != 1 && fpsBase > 1 ? (fpsBase - 1) * interpScale / trueDur : effectiveFps * interpScale;
+                // 30 fps 的 1 秒原片首末帧间隔为 29/30 秒。重采样到 24 fps 后不能再拿
+                // 23 个间隔除以原片跨度，否则 2× 成片会被标成 47.586 fps。
+                baseFps = AlhPro.Core.VideoPipeline.InterpolationRate(fpsMode == 1, resampledInput,
+                    inFps, effectiveFps, trueFrames, trueDur, interpScale);
             }
             else
                 // 兜底帧率:真实时间轴档(B)= 原帧率×倍率;匀速档(A)= 内容帧率×倍率。
@@ -3829,6 +3881,7 @@ public static partial class VideoService
             // 用户要求整块删除 ⇒ 现在合帧只有**一条**滤镜链,不再有按档位切换的第二张 filter_complex 图。
             var preParts = new System.Collections.Generic.List<string>();
             var postParts = new System.Collections.Generic.List<string>();
+            bool addedFpsRemap = false;
             // 【1x 修复(Anime4K)· 2026-09-21】放在**滤镜链最前**:先在原分辨率上做修复+锐化,再做用户的后处理。
             // 为什么在这条链里而不是单开一个阶段:它就是个 ffmpeg 滤镜(libplacebo),跟着合帧一起跑最省事,
             // 而且合帧用的那个 ffmpeg 进程本来就把工作目录设成了自己所在目录 ⇒ 相对路径 `shaders/xxx.glsl` 可用。
@@ -3837,6 +3890,8 @@ public static partial class VideoService
                 preParts.Add(AlhPro.Core.Anime4k.FilterArgument());
                 AppLogger.Info($"1x 修复:已启用 {AlhPro.Core.Anime4k.DisplayName} 着色器(原分辨率修复+锐化,不放大;" +
                     $"着色器 {AlhPro.Core.Anime4k.ShaderRelativePath},随 ffmpeg 目录下发)");
+                if (motionBlur.Active)
+                    AppLogger.Info("1x 修复 + 运动模糊:Anime4K 着色器依赖合帧阶段的 Vulkan 设备参数，本次保持在合帧滤镜链执行（运动模糊先作用于原分辨率帧）");
             }
             // 【2026-10-16 分辨率自适应】后处理的作用面按"本任务真实输出高度"同比放大(实测见 VideoPostFilters 类注释):
             // 这些滤镜的核半径是**固定像素**,4K 上照搬 1080p 的刻度会弱约 4 dB ⇒ 同一滑条在不同输出分辨率下观感不一致。
@@ -3848,6 +3903,12 @@ public static partial class VideoService
                 double postScale = AlhPro.Core.VideoPostFilters.ResolutionScale(plannedOutH);
                 if (postScale > 1.0)
                     AppLogger.Info($"后处理:输出 {plannedOutW}×{plannedOutH} ⇒ 作用面同比放大 {postScale:0.##}×(以 1080p 定标,同一滑条在任何输出分辨率下强度一致)");
+            }
+            // 自定义输出分辨率含奇数边时，运动模糊保留原尺寸处理，合帧编码前补偶数对齐避免 yuv420p 报错。
+            if (alignmentFilter != null)
+            {
+                preParts.Add(alignmentFilter);
+                AppLogger.Info($"运动模糊输出偶数对齐:自定义输出 {blurW}×{blurH}，编码使用 {alignmentFilter}");
             }
             // 视频降噪(空间+时间,去噪点/闪烁/压缩噪点),放最前:先降噪再锐化
             // 【已挪走】视频降噪原先挂在这里(合帧滤镜链)→ 作用在"超分后的帧"上,4K 下 1.56 秒/帧;
@@ -3886,6 +3947,7 @@ public static partial class VideoService
                     if ((v4Interp ? inFps : effectiveFps) * interpScale >= targetFps.Value - 0.5 || v4Interp)
                     {
                         postParts.Add($"fps={FfprobeFps.RateArgument(targetFps.Value)}");
+                        addedFpsRemap = true;
                         outFps = targetFps.Value;
                         double achievableNow = (v4Interp ? inFps : effectiveFps) * interpScale;
                         // 【死代码说明 · 2026-09-16 审计第 3 条】本分支下面的"达不到"告知在**当前闸门下不可达**:
@@ -3926,9 +3988,7 @@ public static partial class VideoService
             // 帧数就没人按"时长=源容器"对齐,只能靠合帧的尾部裁剪兜 —— 那正是"尾部内容被删"的来源之一。
             if (v4Interp && !vfrPassthrough && !tempoResample && trueFrames > 0 && !flattenActive)
             {
-                long expBase = fpsMode == 1 ? frameCount
-                    : (inFpsOverride is > 0 && probedFps > 0 && Math.Abs(inFpsOverride.Value - probedFps) / probedFps > 0.01
-                        ? frameCount : trueFrames);
+                long expBase = fpsMode == 1 || resampledInput ? frameCount : trueFrames;
                 // 【预期帧数必须与补帧产出同源】指定帧率下引擎按分数步长产出(真机 2.507),
                 // 而 interpScale 仍是整数 3 ⇒ 若按 (帧数-1)×3+1 当预期(907),就会先"末帧补足 149 帧"
                 // 再"裁尾 148 帧":白白造 149 个冻结帧又删掉。用同一个分数步长算预期即可(758)。
@@ -4068,9 +4128,10 @@ public static partial class VideoService
             // 日志里却一行异常都没有(真机事故的第二个成因)。现在回退必须打 warn,且文案改口径。
             bool fellBackToUniform = false;
             string fallbackWhy = "";
+            // 裁尾、补尾已经结束。帧时长表、补帧对账和帧率修正共用这一份最终帧数。
+            int finalFileCount = Directory.EnumerateFiles(framesFinal, "*.jpg").Count();
             if (preserveRhythm)
             {
-                int finalFileCount = Directory.EnumerateFiles(framesFinal, "*.jpg").Count();
                 if (finalDurs == null || finalDurs.Count == 0)
                 {
                     fellBackToUniform = true;
@@ -4081,9 +4142,8 @@ public static partial class VideoService
                 }
                 else
                 {
-                    AlignDurationsToCount(finalDurs, finalFileCount);
+                    VideoPipeline.FitFrameDurations(finalDurs, muxDur, finalFileCount, preserveStarts: dedup || !frameInterp);
                 }
-                VideoPipeline.FitFrameDurations(finalDurs, muxDur, preserveStarts: !frameInterp && !fellBackToUniform);
                 vfrSetpts = BuildVfrSetptsExpr(finalDurs, workDir, ct, out externalClock);
                 if (vfrSetpts == null)
                 {
@@ -4132,7 +4192,7 @@ public static partial class VideoService
             // 现在只要补帧真的跑了就打,并把"源表/最终表/节奏判定"的原始状态全带上。
             if (frameInterp && outFps > 0.01)
             {
-                int finalNDiag = Directory.EnumerateFiles(framesFinal, "*.jpg").Count();
+                int finalNDiag = finalFileCount;
                 // 【任务 N】把"帧数守恒目标"一并打出来:mult = 补帧真实倍率(round(interpScale×frameScale)),
                 // 目标 = (源帧数-1)×mult+1(真机那次 = (855-1)×2+1 = 1709)。
                 // 【指定帧率】必须用分数步长而不是 round(interpScale×frameScale):
@@ -4178,25 +4238,33 @@ public static partial class VideoService
             // VFR 裁剪区间的实际平均帧率和整片经常不同。输出校验按本次帧表和区间核对。
             if (timedOutput && !frameInterp && muxDur > 0)
                 outFps = baseFps = finalDurs!.Count / muxDur;
-            string vfArg, videoMap;
-            string vfChainBody = "";   // 有独立 -vf 链时才填(供"编码阶段拆分"抽样实测滤镜链成本)
-            // 【2026-09-21 果冻修复整块删除】原先这里是一个二选一:`if (postMotionBlur >= 1)` 走
-            // minterpolate 沿运动方向做真实模糊 + tmix 混合子帧 + 运动掩码局部应用(filter_complex),
-            // 否则走下面这条普通 -vf 链。用户当晚要求"果冻修复那个删掉" ⇒ 那条分支删除,合帧阶段现在
-            // **只有一条**滤镜链,不再有按档位切换的第二张复杂图(它带的 CFR 重采样副作用也一并消失)。
-            var chainParts = new System.Collections.Generic.List<string>(preParts);
+            // 先按实际帧数修正均匀序列。fps= 在模糊后才执行，不能用它的目标帧率计算快门。
+            double frBase = MotionBlurRouting.SequenceFps(baseFps, finalFileCount, muxDur, tailGapSec);
+            if (frBase != baseFps)
+                AppLogger.Info($"⚠ 输出帧率标称修正:{baseFps:0.##} → {frBase:0.##} fps(实际 {finalFileCount} 帧 / {muxDur:0.###}s;"
+                    + (tailGapSec > 0 ? $"补回尾部 {tailGapSec * 1000:0}ms" : "内容帧率模式偏差自愈") + ")");
+            if (motionBlur.Active)
+            {
+                double blurFps = timedOutput ? outFps : frBase;
+                if (addedFpsRemap)
+                    AppLogger.Info($"运动模糊帧率对齐:运动模糊按 {blurFps:0.###} fps 计算，随后经 fps={FfprobeFps.RateArgument(outFps)} 重采样");
+                bool blurOnly = !upscaleRuns && !frameInterp;
+                int blurPctFrom = blurOnly ? 8 : 85;
+                int blurPctTo = blurOnly ? 94 : 95;
+                await ApplyMotionBlurAsync(framesFinal, blurFps, timedOutput ? finalDurs : null,
+                    motionBlur, blurGpu, progress, pauseWait, ct, pctFrom: blurPctFrom, pctTo: blurPctTo).ConfigureAwait(false);
+                UMark("运动模糊");
+            }
+            // 先将 JPG 还原到输出色彩空间，再做后处理。VFR 时间戳始终排在链尾。
+            var chainParts = new List<string> { colors.JpegToVideoFilter };
+            chainParts.AddRange(preParts);
             chainParts.AddRange(postParts);
-            if (sampleAspect != "1") chainParts.Add($"setsar={sampleAspect}");
-            // 链尾强制 yuv420p:部分滤镜输出 gbrp 之类不转格式会让编码器输出黑白;
-            // setpts 改时间轴放在滤镜链最后(后处理=时间维度滤镜需要先于重映射的正确 PTS)
-            vfArg = chainParts.Count > 0
-                ? $" -vf \"{string.Join(",", chainParts)},format=yuv420p{(vfrSetpts != null ? "," + vfrSetpts : "")}\""
-                : (vfrSetpts != null ? $" -vf \"format=yuv420p,{vfrSetpts}\"" : "");
-            // 供"编码阶段拆分"抽样实测滤镜链成本用(与上面 vfArg 同一份链,去掉 -vf 包装)
-            vfChainBody = chainParts.Count > 0
-                ? string.Join(",", chainParts) + ",format=yuv420p" + (vfrSetpts != null ? "," + vfrSetpts : "")
-                : (vfrSetpts != null ? "format=yuv420p," + vfrSetpts : "");
-            videoMap = "-map 0:v:0";
+            if (alignmentFilter == null && sampleAspect != "1") chainParts.Add($"setsar={sampleAspect}");
+            if (preParts.Count > 0) chainParts.Add("format=yuv420p");
+            if (vfrSetpts != null) chainParts.Add(vfrSetpts);
+            string vfChainBody = string.Join(",", chainParts);
+            string vfArg = $" -vf \"{vfChainBody}\"";
+            string videoMap = "-map 0:v:0";
             // 卡顿预防提示:内容帧率低(如 12fps)时,低倍率输出仍会卡,建议提高倍率。
             // v4(原×倍率)输出较足,不提示;v2(内容×倍率)偏低时提示。
             if (frameInterp && !v4Interp && effectiveFps * interpScale < 30)
@@ -4208,35 +4276,9 @@ public static partial class VideoService
             // 【任务 U】阶段③统计:自定义缩放 / 对齐 / 抗锯齿 等"合帧前收尾"
             UMark("后处理/缩放/合帧准备");
             USampleTemp();
-            progress?.Report((96, $"ffmpeg 合成视频({outFps.ToString("0.##", inv)} fps)..."));
+            string encodeStage = anime4k1x ? "编码 · 1x 修复(Anime4K)" : "编码";
+            progress?.Report((96, $"ffmpeg 合成视频({outFps.ToString("0.##", inv)} fps) · {encodeStage}..."));
             var framePattern = Path.Combine(framesFinal, "frame_%06d.jpg");
-            // 【帧率保险】编码标称帧率 = 实际帧数 ÷ 源时长(而非公式估 baseFps):公式在某分支
-            // (内容帧率模式+v4 模型等)可能算错导致输出标称=内容帧率(用户实测:补帧2x输出标称50fps
-            // 而非 100);用真实帧数÷时长标称后,播放器按真实帧率播,不再丢插值帧。仅日志提示偏差。
-            var frBase = baseFps;
-            try
-            {
-                int fcFinal = Directory.EnumerateFiles(framesFinal, "*.jpg").Count();
-                if (fcFinal > 1 && muxDur > 0.01)
-                {
-                    // 标称帧率 = 实际帧数 ÷ 源容器时长。实测 image2 按 pts=i/R 铺帧,N 帧在容器里
-                    // 占 N/R 秒(111 帧 @30fps → duration 3.700s,不是 (N-1)/R 的 3.667s),
-                    // 所以用 N/muxDur 才能让成片时长与源容器分毫不差。
-                    double realFps = fcFinal / muxDur;
-                    // tailGapSec>0 = 上面已判定"成片比源容器短,且均匀时间轴没法只延长末帧"。
-                    // 这种案例的偏差可能只有 2%(实测 2.07%),被原来的 3% 门槛整个放过 →
-                    // 尾部留下几十毫秒"有声无画"。这里必须改标称帧率把差补回来。
-                    // 不会引入慢放风险:新覆盖的这一段按定义偏差 <3%(改完速度差不到 3%,看不出来);
-                    // 偏差 >3% 的情况(muxDur 明显失真)本来就走这条路,行为没变。
-                    if (tailGapSec > 0 || Math.Abs(realFps - baseFps) / Math.Max(0.01, baseFps) > 0.03)
-                    {
-                        AppLogger.Info($"⚠ 输出帧率标称修正:{baseFps:0.##} → {realFps:0.##} fps(实际 {fcFinal} 帧 / {muxDur:0.###}s;"
-                            + (tailGapSec > 0 ? $"补回尾部 {tailGapSec * 1000:0}ms" : "内容帧率模式偏差自愈") + ")");
-                        frBase = realFps;
-                    }
-                }
-            }
-            catch { }
             var fr = FfprobeFps.RateArgument(frBase);
             string frInput = fr;
             if (timedOutput)
@@ -4259,6 +4301,7 @@ public static partial class VideoService
             // 【2026-09-29】这里也要把计划输出尺寸带进去:预检没跑成(或没选到)时,这里的选择同样必须遵守
             // "超过 H.264 上限(4096)就只能走 HEVC" —— 否则会在编码阶段才失败。
             var encoder = encoderFromPreflight ?? PickVideoEncoder(gpuId, codecPref, plannedOutW, plannedOutH);
+            string encoderInfo = DescribeVideoEncoder(encoder, plannedOutW, plannedOutH);
             // 【编码最优解·解码侧】硬编生效时,瓶颈会从编码器转到"软件解码 JPG 序列"(4K 实测 ≈39.6 fps)。
             // ⚠【2026-09-13 真机基准:**旧性能数字已无法复现,勿再引用**】这里原来写「NVDEC 实测 4595 fps、
             // 端到端 +52%」—— 本机同条件重测是 **cuvid 192.68 fps vs 软解 193.99 fps(硬解无收益)**,
@@ -4266,12 +4309,13 @@ public static partial class VideoService
             // 启用条件仍是"硬编生效 + 探测实测通过",纯属"能过就用"(结果不受影响,只影响速度口径)。
             // 只有【实测通过(Usable)】才加硬解:其余三态(未探/确定不支持/探测超时)一律走软解 ——
             // 与改动前的 bool=false 行为完全一致(见 HwJpegDecode 的三态说明)。
-            if (_hwJpegDecode == HwJpegDecode.Usable && encoder.Contains("nvenc", StringComparison.OrdinalIgnoreCase))
+            // mjpeg_cuvid 会将奇数边向上补齐，缩放时会把填充的边缘也读进成片。
+            if (alignmentFilter == null && _hwJpegDecode == HwJpegDecode.Usable && encoder.Contains("nvenc", StringComparison.OrdinalIgnoreCase))
             {
                 muxInput = "-c:v mjpeg_cuvid " + muxInput;
                 AppLogger.Info("合帧解码:改用 NVDEC 硬件解码 JPG 序列(解码不再是瓶颈)");
             }
-            progress?.Report((96, $"压缩编码器:{LastVideoEncoderInfo}"));
+            progress?.Report((96, $"压缩编码器:{encoderInfo}"));
             // 自定义码率模式:用户指定 Mbps(0 = 用质量档 CRF);码率也随回退保持(CPU 软编同样适用)
             double bitrateKbps = customBitrateMbps > 0 ? customBitrateMbps * 1000 : 0;
             string terminalPacket = externalClock ? VfrFrameMap.LastPacketFilter(finalDurs!.Count, finalDurs[^1]) : "";
@@ -4339,7 +4383,7 @@ public static partial class VideoService
             // (t60 的 B1 就是"同一件事两处各写一份"漏出去的)⇒ 现在两条路只有这一份拼装。
             string BuildEncArgsFor(string encoderName)
             {
-                var a = EncoderArgs(encoderName, quality, bitrateKbps) + terminalPacket;
+                var a = EncoderArgs(encoderName, quality, bitrateKbps, colors) + terminalPacket;
                 if (isPreviewClip) a += " -g 12";
                 return a;
             }
@@ -4412,7 +4456,7 @@ public static partial class VideoService
             if (segMux)
                 AppLogger.Info($"[测试缝] 强制分段合帧:每段 {segFramesPerSeg} 帧(仅自动化自验;不设该变量时不生效)");
             // 编码阶段整体进度 96→100 随 ffmpeg 编码帧数推进(否则卡 96%,结尾预计时间虚高失真)
-            int encTotal = Math.Max(1, Directory.EnumerateFiles(framesFinal, "*.jpg").Count());
+            int encTotal = Math.Max(1, finalFileCount);
             if (pauseWait != null) await pauseWait();   // 暂停:编码开始前停(已生成的帧不浪费)
             // 探测期已经把"这台机器上这个编码器要什么参数才能编"试出来了(亚秒级、1 帧);
             // 这里直接照配方编,不再拿整片去试错。没探到配方(探测被取消/跳过)才退回主 ffmpeg + 原参数。
@@ -4459,7 +4503,7 @@ public static partial class VideoService
                     encArgs = BuildEncArgsFor(encoder);
                     muxArgs = BuildMuxArgsWith(encArgs);
                     encMuxArgs = recipe?.NoPreset == true ? StripPreset(muxArgs) : muxArgs;
-                    LastVideoEncoderInfo = $"{encoder} (CPU 软编，硬件编码不可用后按用户设置回退)";
+                    encoderInfo = $"{encoder} (CPU 软编，硬件编码不可用后按用户设置回退)";
                     hwAttempt = 0;
                     try { if (File.Exists(outTmp)) File.Delete(outTmp); } catch { }
                     return true;
@@ -4500,7 +4544,8 @@ public static partial class VideoService
                         }
                         else
                         {
-                            await RunAsync(encFfmpeg, encCmdArgs, progress, ct, "编码", encTotal);
+                            // 本段从 96 开始，保留 100 给成片校验通过后的完成消息。
+                            await RunAsync(encFfmpeg, encCmdArgs, progress, ct, encodeStage, encTotal, frameRange: (96, 99));
                         }
                         // 硬件编码可能留下 0 字节/损坏文件却退出 0,这里校验;无效同样按"这次失败"处理(进重试)
                         if (!await ValidateVideoFileAsync(outTmp, 1, ct))
@@ -4575,6 +4620,7 @@ public static partial class VideoService
                             // 并把"换用 X"写进日志 + 界面提示 —— 不许静默换。
                             AppLogger.Warn(AlhPro.Core.VideoEncodeGuard.DescribeEncoderSwitch(encoder, next, why));
                             progress?.Report((96, $"⚠ 硬件编码({encoder})打不开编码器 —— 换用 {next} 重新编码..."));
+                            encoderInfo = $"{DescribeVideoEncoder(next, plannedOutW, plannedOutH)} — {encoder} 打不开编码器后换用";
                             encoder = next;
                             // 换编码器 = 换一套参数(配方可能不同:备用 ffmpeg / 去掉 -preset)⇒ 全部重建一遍
                             recipe = GetHwRecipe(encoder);
@@ -4582,7 +4628,6 @@ public static partial class VideoService
                             encArgs = BuildEncArgsFor(encoder);
                             muxArgs = BuildMuxArgsWith(encArgs);
                             encMuxArgs = recipe?.NoPreset == true ? StripPreset(muxArgs) : muxArgs;
-                            LastVideoEncoderInfo = $"{encoder} (GPU 硬编) — {next} 打不开编码器后换用";
                             hwAttempt = 0;          // 新编码器的第 1 次尝试(重试计数属于"同一个编码器")
                             try { if (File.Exists(outTmp)) File.Delete(outTmp); } catch { }
                             continue;
@@ -4621,16 +4666,17 @@ public static partial class VideoService
                 encSw.Stop();
                 double encSec = encSw.Elapsed.TotalSeconds;
                 uEncSec = encSec;
+                PublishReport(new VideoRunReport(encoderInfo, dedupShort, dedupReport, sourceColorSummary), onReport);
                 onOutputCommitted?.Invoke(outputVideo);
                 ReportTiming(new VideoRenderTiming(false, encSec, timingSourceFrames, srcW, srcH));
                 double encFps = encSec > 0.01 ? encTotal / encSec : 0;
-                AppLogger.Info($"编码实测:编码器={LastVideoEncoderInfo},帧数={encTotal},耗时={encSec:0.##}s,实测={encFps:0.#}fps"
+                AppLogger.Info($"编码实测:编码器={encoderInfo},帧数={encTotal},耗时={encSec:0.##}s,实测={encFps:0.#}fps"
                     + (encoder is "libx264" or "libx265" ? "(CPU 软编)" : "(硬编)"));
                 // 【把"解码""滤镜""编码"三者分开报】"编码/封装"这个数里混着 ffmpeg 的后处理滤镜与 JPG 解码
                 // (同一进程)。2026-09-12 就是被这一点误导过:日志显示"硬编只有 1fps",实际是滤镜链里一个 sab
                 // 把整条链拖到 4.88 秒/帧(4K),编码器本身有 15~20fps。这里分别抽样实测"解码"与"解码+滤镜",
                 // 相减得到纯滤镜成本,三者都写清楚(2026-09-13:原来是混在一起报的,导致用户拿含解码的数去优化滤镜)。
-                if (!string.IsNullOrEmpty(vfChainBody))
+                if (chainParts.Count > 1)
                 {
                     bool hwJpeg = _hwJpegDecode == HwJpegDecode.Usable && encoder.Contains("nvenc", StringComparison.OrdinalIgnoreCase);
                     var (perFrameFull, perFrameDecode) = await SampleFilterChainCostPerFrameAsync(
@@ -4768,7 +4814,7 @@ public static partial class VideoService
                 AppLogger.Info($"· 清理释放:补帧 + 超分两阶段「边用边删」共 {uReleasedFrames} 帧临时文件");
                 AppLogger.Info($"· 临时盘峰值:{uPeak}");
                 AppLogger.Info($"· 实际输出:{uFinalFrames} 帧 / {uOutDur:0.###} s / 平均 {uOutFps:0.##} fps"
-                    + $"({Path.GetFileName(outputVideo)},{LastVideoEncoderInfo}" +
+                    + $"({Path.GetFileName(outputVideo)},{encoderInfo}" +
                     (uEncSec > 0 ? $",编码 {uEncSec:0.#}s" : ",编码耗时未采集") + ")");
                 // 【任务 X3】各阶段每帧成本(界面同数字;文件里多写一行帧数口径,便于事后核对)
                 AppLogger.Info($"· 每帧耗时:{xCostPrep} · {xCostIp} · {xCostUp} · {xCostPost} · {xCostEnc}"
@@ -4832,6 +4878,70 @@ public static partial class VideoService
             try { if (Directory.Exists(workDir)) Directory.Delete(workDir, true); } catch { /* 清理失败忽略 */ }
             // 【出闸必须在删工作目录之后】顺序反了的话,删目录那一刻闸门已经放开,关窗清理会插进来抢删同一棵树。
             EngineService.ExitProcessing();
+        }
+
+        /// <summary>探测失败时返回独立的默认方案，不沿用上一个视频的参数。</summary>
+        async Task<VideoColorPlan> ProbeVideoColorAsync(string video, int width, int height, CancellationToken ct)
+        {
+            try
+            {
+                string? ffmpegDir = FfmpegPath != null ? Path.GetDirectoryName(FfmpegPath) : null;
+                string? ffprobe = ffmpegDir != null ? Path.Combine(ffmpegDir, "ffprobe.exe") : null;
+                if (ffprobe == null || !File.Exists(ffprobe)) return new VideoColorPlan(null, null, null, null, width, height);
+                // 不能用 -of csv=p=0 + 位置解析:ffprobe 的 csv writer 按【内部结构体字段序】输出,
+                // 完全忽略 -show_entries 的请求序(实测:请求 space,primaries,transfer → 返回 space,transfer,primaries)。
+                // 全 bt709 素材上三个值一样,看不出问题;HDR 素材上 smpte2084 落进 prim、bt2020 落进 trc
+                // → isHdr 恒为 false,tonemap 分支是死代码,宽色域只走非 tonemap 的 zscale(亮度炸白)。按 key 解析。
+                var lines = await RunCaptureAsync(ffprobe,
+                    $"-v error -select_streams v:0 -show_entries stream=color_space,color_primaries,color_transfer,color_range,pix_fmt,bits_per_raw_sample " +
+                    $"-of default=nw=1 \"{video}\"", ct);
+                var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var ln in lines)
+                {
+                    int eq = ln.IndexOf('=');
+                    if (eq > 0) kv[ln.Substring(0, eq).Trim()] = ln.Substring(eq + 1).Trim();
+                }
+                // 【2026-09-18 用户报"只开补帧画面却变亮/像变色"】先把**源素材的色彩事实**记进日志:
+                // 这类投诉最后总落在"源的 range/矩阵标记"上(全范围没打标记、bt601、bt2020 都会被按不同口径解释),
+                // 没有这行就只能靠猜。以后同类反馈:看这行 + 下面那条"已转 BT.709"告警即可定位。
+                try
+                {
+                    kv.TryGetValue("color_range", out string? rng);
+                    kv.TryGetValue("pix_fmt", out string? pf);
+                    kv.TryGetValue("bits_per_raw_sample", out string? bps);
+                    AppLogger.Info($"[色彩] 源素材色彩事实:range={rng ?? "unknown"} space={kv.GetValueOrDefault("color_space", "unknown")} " +
+                                   $"primaries={kv.GetValueOrDefault("color_primaries", "unknown")} transfer={kv.GetValueOrDefault("color_transfer", "unknown")} " +
+                                   $"pix_fmt={pf ?? "?"} 位深={bps ?? "?"}");
+                    // 【2026-09-19 · 审计结论落地】把"这是不是 HDR / 10bit 素材"留给界面显示 ——
+                    // 用户看到"成片偏灰/颜色变淡"时,根因往往就是"HDR 素材被转成 SDR"(App 有 tonemap,但那是**有损**的)✗
+                    // ⇒ 让他**在界面上就看到**这件事,而不是只有日志里一行,免得以为是软件坏了 ✔
+                    string trcv = kv.GetValueOrDefault("color_transfer", "").ToLowerInvariant();
+                    string primv = kv.GetValueOrDefault("color_primaries", "").ToLowerInvariant();
+                    bool isHdrSrc = trcv is "smpte2084" or "arib-std-b67" or "smpte428" || primv == "bt2020";
+                    int bits = 0; int.TryParse(bps, out bits);
+                    if (bits == 0 && pf != null)
+                    {
+                        if (pf.Contains("10le") || pf.Contains("10be")) bits = 10;
+                        else if (pf.Contains("12le") || pf.Contains("12be")) bits = 12;
+                        else if (pf.Contains("p010")) bits = 10;
+                        else bits = 8;
+                    }
+                    sourceColorSummary = (isHdrSrc || bits > 8)
+                        ? $"{(isHdrSrc ? "HDR/广色域" : "")}{(bits > 8 ? (bits + "bit") : "")}（{pf ?? "?"} · transfer={trcv} · primaries={primv}）"
+                        : null;
+                }
+                catch { }
+                var plan = new VideoColorPlan(kv.GetValueOrDefault("color_range"), kv.GetValueOrDefault("color_primaries"),
+                    kv.GetValueOrDefault("color_transfer"), kv.GetValueOrDefault("color_space"), width, height);
+                AppLogger.Info($"[色彩] 解码矩阵 {plan.InputMatrix}，输出 {plan.OutputMatrix}/{plan.OutputRange}，补充标记 {plan.InputArgs}");
+                return plan;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[色彩] 探测失败，按源尺寸 {width}×{height} 推断矩阵。 " + ex.Message);
+                return new VideoColorPlan(null, null, null, null, width, height);
+            }
         }
     }
 
@@ -5129,8 +5239,9 @@ public static partial class VideoService
             // 按旧口径开 2 路 → 两路各持一份推理工作集 → 反复 E_OUTOFMEMORY(0x8007000E) → 逐帧回退。
             // 取舍:显存紧的机器路数减少、吞吐下降(约 20%),但不会因爆显存把整帧丢掉。
             bool wantGpu = dmlGpu >= 0;
-            double? freeVramMeasured = SafeRender.FreeVramMeasured ? SafeRender.FreeVramGB : null;
-            int concurrency = AlhPro.Core.RenderPolicy.OnnxSessionConcurrency(wantGpu, SafeRender.EffectiveVramGB, freeVramMeasured);
+            var dmlVram = SafeRender.GetVramSnapshotForDml(dmlGpu);
+            double? freeVramMeasured = dmlVram.FreeGb;
+            int concurrency = AlhPro.Core.RenderPolicy.OnnxSessionConcurrency(wantGpu, dmlVram.EffectiveGb, freeVramMeasured);
             if (concurrency > pairs) concurrency = Math.Max(1, pairs);
             Microsoft.ML.OnnxRuntime.InferenceSession[] sessions;
             // 【让"段间停顿"可见】ONNX 路线每次调用都要新建 DirectML 会话(实测同样是秒级开销):
@@ -5140,13 +5251,13 @@ public static partial class VideoService
             progress?.Report((0, $"补帧(ONNX 稳定引擎):正在创建 {concurrency} 路推理会话(约数秒)…"));
             AppLogger.Info($"补帧(ONNX 稳定引擎):正在创建 {concurrency} 路推理会话(每段一次,秒级固定开销);"
                 + $"请求设备:DirectML #{dmlGpu}(解析自引擎编号 {engineGpu};会话建好后逐个复核实际所在设备);"
-                + $"路数依据:{AlhPro.Core.RenderPolicy.OnnxConcurrencyRule(wantGpu, SafeRender.EffectiveVramGB, freeVramMeasured)}");
-            try { sessions = RifeOnnxService.CreateSessions(concurrency, dmlGpu); }
+                + $"路数依据:{AlhPro.Core.RenderPolicy.OnnxConcurrencyRule(wantGpu, dmlVram.EffectiveGb, freeVramMeasured)}");
+            try { sessions = RifeOnnxService.CreateSessions(concurrency, dmlGpu, dmlVram.BudgetGb); }
             catch (InvalidOperationException) { throw; }
             catch (Exception ex)
             {
                 AppLogger.Warn($"⚠ 补帧 ONNX:创建 {concurrency} 路会话失败({ex.Message.Split('\n')[0]})——改为 1 路重试(仍不落 CPU)");
-                sessions = new Microsoft.ML.OnnxRuntime.InferenceSession[] { RifeOnnxService.CreateSessions(1, dmlGpu)[0] };
+                sessions = new Microsoft.ML.OnnxRuntime.InferenceSession[] { RifeOnnxService.CreateSessions(1, dmlGpu, dmlVram.BudgetGb)[0] };
             }
             concurrency = sessions.Length;
             // 【A1】复核每个会话【实际】是否建在 DirectML 上:BuildSession 在 DML append 失败时可能建出 CPU 会话。
@@ -5401,6 +5512,8 @@ public static partial class VideoService
         if (!Directory.Exists(Path.Combine(rifeDir, interpModel)))
             throw new InvalidOperationException($"缺少补帧模型:{interpModel}。");
 
+        // ncnn 2026 目录模式需要额外的末帧占位以对齐相位，ONNX 按相邻帧对布局，不需要占位。
+        int nativeTail = 0;
         // GPU 失败自动降级:当前 GPU(ncnn)→ ONNX DirectML → 换另一块 GPU(ncnn)→ 报错(绝不落 CPU)
         async Task RunRifeAsync(string args, int gpuNow, int watchTotal, string? watchDir)
         {
@@ -5424,10 +5537,12 @@ public static partial class VideoService
                         // 【A4】切 ONNX 前先清空/重建输出目录(即使 ncnn 已往同一目录写过 .jpg 也先清掉,
                         // 避免 ONNX 再写 .png 造成同帧号重复交付)。
                         ResetFrameOutputDir(onnxOut!);
-                        await RifeOnnxInterpDirAsync(onnxIn!, onnxOut!, onnxTarget, -2, watchTotal, watchDir, ct, progress).ConfigureAwait(false);
+                        onnxTarget -= nativeTail;
+                        await RifeOnnxInterpDirAsync(onnxIn!, onnxOut!, onnxTarget, -2, watchTotal - nativeTail, watchDir, ct, progress).ConfigureAwait(false);
                         // 【A2】校验实际产出与目标一致(帧数、连续编号、单一扩展名);不足/重复/错位一律失败,
                         // 绝不无条件 return true 把 0 帧/残缺帧交给交付循环。
                         var produced = ValidateFrameSequenceOrThrow(onnxOut!, onnxTarget, "补帧 ONNX");
+                        nativeTail = 0;
                         AppLogger.Info($"补帧 ONNX 产出校验通过:{produced.Count}/{onnxTarget} 帧(帧号连续、扩展名统一)");
                         return true;
                     }
@@ -5597,16 +5712,13 @@ public static partial class VideoService
                 int targetFrames;
                 // 关键修复(源码验证):rife -n 是【整个序列的总目标帧数】,目录模式下 -s 被忽略、时间步按帧索引均分;
                 // -n 必须是输入帧数的【整数倍】,否则帧间距不均匀 → "全程轻微漏帧/judder"(用户实测症状)。
-                // 【任务 N 更正】-n = 输入帧数 × mult 时,多出来的那 1 帧是 RIFE 把末帧复制出来的"冻结帧"
-                // (它只为让最后一段有真实插值,靠合帧前的"帧数对齐"裁掉);VFR 路径不做帧数对齐(要保时间轴),
-                // 于是整片比设计目标多 1 帧(真机实测 1710 vs (855-1)×2+1=1709)。现在末段直接要"自然产量"
-                // (段长-1)×mult+1 —— 时间步按 (帧数-1)/(输出-1) 均分,2x 时步长恰好 0.5,间距仍然均匀。
+                // 先算时间轴需要的交付量。整数倍率的 ncnn 占位单独核对，不能写入 VFR 时长表。
                 int mult = AlhPro.Core.VideoPipeline.InterpMultiplier(interpScale, frameScale);
                 bool lastSeg = globalTarget > 0;   // 主流程只对末段传非 0(见本方法 doc:globalTarget 的语义)
                 // 【指定帧率 · 绝对定位】本段应把整片输出"补到"第 round(end×k) 帧(k = 分数步长),
                 // 减去已经产出的帧数就是本段该给的 `-n`;末段直接锚到全局目标 ⇒ Σ各段 = 全局目标,
                 // **合帧一帧都不用裁**(尾部不再丢内容)。
-                if (fractionalMult > 1.0 && globalTarget > 0 && totalSrcFrames >= end)
+                if (fractionalMult > 1.0 && (targetFramesOverride > 0 || globalTarget > 0) && totalSrcFrames >= end)
                     targetFrames = AlhPro.Core.VideoPipeline.InterpSegmentTargetExact(
                         segLen, end, totalSrcFrames,
                         targetFramesOverride > 0 ? targetFramesOverride : globalTarget,   // 【必须用指定帧率口径的目标帧数】
@@ -5626,6 +5738,11 @@ public static partial class VideoService
                     targetFrames += interpScale;
                 }
                 expectedOutFrames = targetFrames;
+                if (!forceOnnx && gpuId >= 0 && !appendTailCopy && fractionalMult <= 1.0)
+                {
+                    targetFrames = MemoryVideoLimits.RifeEngineCount(rife, segLen, mult, expectedOutFrames);
+                    nativeTail = targetFrames - expectedOutFrames;
+                }
                 finalOut = Path.Combine(workDir, $"seg_{start}_{end}_out");
                 Directory.CreateDirectory(finalOut);
                 // 【任务 O3 · 2026-09-13】补帧输出改【引擎直出 JPG】(`-f frame_%06d.jpg`):
@@ -5686,7 +5803,8 @@ public static partial class VideoService
         {
             // 【A2/A4】交付前校验实际产出:必须恰好是 frame_000001..frame_expected 连续帧、同一扩展名;
             // 帧数不足/重复(.jpg+.png)/错位一律明确失败,杜绝静默成片截短或重复交付。
-            var files = ValidateFrameSequenceOrThrow(finalOut, expectedOutFrames, $"补帧段 {start}~{end}");
+            var files = ValidateFrameSequenceOrThrow(finalOut, expectedOutFrames + nativeTail, $"补帧段 {start}~{end}");
+            if (nativeTail > 0) files.RemoveRange(expectedOutFrames, nativeTail);
             // ===== 【B7 · 2026-09-23】交付逐帧结果:不再"失败了也照样推进编号 + 静默吞异常" =====
             // 原写法是"在目的文件名的插值表达式里直接自增全局帧号"配 `catch { try { Copy } catch { } }`:
             // 两次都失败时这一帧**没了**,但编号已经被吃掉 ⇒ framesFinal 里出现空洞,而下游是按
@@ -6456,171 +6574,14 @@ public static partial class VideoService
         return pngs.Length;
     }
 
-    /// <summary>
-    /// 探测源视频色彩空间(ffprobe)。若为 HDR(PQ-HLG)或宽色域(≠BT.709),返回源描述 + 转 BT.709 标准 SDR 的滤镜链,
-    /// 用于拆帧阶段提前转换,避免输出偏色/掉信息。保守:任一关键字段未知(unknown)时不做转换(避免 zscale "no path" 提示),
-    /// 返回 (null,null)。任何探测/解析失败同样返回 (null,null),不阻断流程。
-    /// </summary>
-    /// <summary>最近一次探测到的"源素材是 HDR/广色域/10bit"摘要(null = 普通 SDR 8bit)。
-    /// 【用途】预览页红字提示用 —— 让用户**在界面上**就知道"HDR 素材会被转成 SDR(有损)",而不是只在日志里 ✗
-    /// 【口径】由 ProbeHdrToSdrAsync 在探测时写入,界面只读,不额外探测文件 ✔</summary>
+    /// <summary>最近一次提交的成片的色彩摘要。新调用方通过 VideoRunReport 取得自己的结果。</summary>
     public static string? LastSourceColorSummary { get; private set; }
-    /// <summary>探测是否需要 HDR→SDR 色调映射,并返回要插进拆帧滤镜链的 vf;顺带在发现"非法色彩标记"时
-    /// 写入 <see cref="InputColorOverride"/>(拆帧命令要在 -i 之前插入颜色覆盖,否则 mjpeg 报 Invalid color space、0 帧)。
-    /// 【为什么 internal】原先是为了给同程序集的 `VideoMattingService`(视频抠图)复用;视频抠图已于
-    /// 2026-09-23 下线,这里保持 internal 只是因为同程序集内还有别的拆帧调用方。**结论对任何调用方都成立**:
-    /// 直接调 `ExtractFramesCoreAsync` 而跳过本探测,就会丢掉 HDR 映射与非法标记兜底这两层处理 ——
-    /// 那不是"少一个功能",是拆帧可能整批失败。
-    /// 调用顺序必须是:本探测 → 用返回的 vf 拼拆帧 vf → `ExtractFramesCoreAsync`。</summary>
-    internal static async Task<(string? desc, string? vf)> ProbeHdrToSdrAsync(string video, CancellationToken ct)
-    {
-        try
-        {
-            string? ffmpegDir = FfmpegPath != null ? Path.GetDirectoryName(FfmpegPath) : null;
-            string? ffprobe = ffmpegDir != null ? Path.Combine(ffmpegDir, "ffprobe.exe") : null;
-            if (ffprobe == null || !File.Exists(ffprobe)) return (null, null);
-            // 不能用 -of csv=p=0 + 位置解析:ffprobe 的 csv writer 按【内部结构体字段序】输出,
-            // 完全忽略 -show_entries 的请求序(实测:请求 space,primaries,transfer → 返回 space,transfer,primaries)。
-            // 全 bt709 素材上三个值一样,看不出问题;HDR 素材上 smpte2084 落进 prim、bt2020 落进 trc
-            // → isHdr 恒为 false,tonemap 分支是死代码,宽色域只走非 tonemap 的 zscale(亮度炸白)。按 key 解析。
-            var lines = await RunCaptureAsync(ffprobe,
-                $"-v error -select_streams v:0 -show_entries stream=color_space,color_primaries,color_transfer,color_range,pix_fmt,bits_per_raw_sample " +
-                $"-of default=nw=1 \"{video}\"", ct);
-            var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var ln in lines)
-            {
-                int eq = ln.IndexOf('=');
-                if (eq > 0) kv[ln.Substring(0, eq).Trim()] = ln.Substring(eq + 1).Trim();
-            }
-            // 【2026-09-18 用户报"只开补帧画面却变亮/像变色"】先把**源素材的色彩事实**记进日志:
-            // 这类投诉最后总落在"源的 range/矩阵标记"上(全范围没打标记、bt601、bt2020 都会被按不同口径解释),
-            // 没有这行就只能靠猜。以后同类反馈:看这行 + 下面那条"已转 BT.709"告警即可定位。
-            try
-            {
-                kv.TryGetValue("color_range", out string? rng);
-                kv.TryGetValue("pix_fmt", out string? pf);
-                kv.TryGetValue("bits_per_raw_sample", out string? bps);
-                AppLogger.Info($"[色彩] 源素材色彩事实:range={rng ?? "unknown"} space={kv.GetValueOrDefault("color_space", "unknown")} " +
-                               $"primaries={kv.GetValueOrDefault("color_primaries", "unknown")} transfer={kv.GetValueOrDefault("color_transfer", "unknown")} " +
-                               $"pix_fmt={pf ?? "?"} 位深={bps ?? "?"}");
-                // 【2026-09-19 · 审计结论落地】把"这是不是 HDR / 10bit 素材"留给界面显示 ——
-                // 用户看到"成片偏灰/颜色变淡"时,根因往往就是"HDR 素材被转成 SDR"(App 有 tonemap,但那是**有损**的)✗
-                // ⇒ 让他**在界面上就看到**这件事,而不是只有日志里一行,免得以为是软件坏了 ✔
-                string trcv = kv.GetValueOrDefault("color_transfer", "").ToLowerInvariant();
-                string primv = kv.GetValueOrDefault("color_primaries", "").ToLowerInvariant();
-                bool isHdrSrc = trcv is "smpte2084" or "arib-std-b67" or "smpte428" || primv == "bt2020";
-                int bits = 0; int.TryParse(bps, out bits);
-                if (bits == 0 && pf != null)
-                {
-                    if (pf.Contains("10le") || pf.Contains("10be")) bits = 10;
-                    else if (pf.Contains("12le") || pf.Contains("12be")) bits = 12;
-                    else if (pf.Contains("p010")) bits = 10;
-                    else bits = 8;
-                }
-                LastSourceColorSummary = (isHdrSrc || bits > 8)
-                    ? $"{(isHdrSrc ? "HDR/广色域" : "")}{(bits > 8 ? (bits + "bit") : "")}（{pf ?? "?"} · transfer={trcv} · primaries={primv}）"
-                    : null;
-            }
-            catch { }
-            kv.TryGetValue("color_space", out string? sp);
-            kv.TryGetValue("color_primaries", out string? pr);
-            kv.TryGetValue("color_transfer", out string? tr);
-            // 【2026-09-27】输出色标计划**每次探测先回到默认**(bt709/tv)⇒ 上一条素材的结论不会泄漏到这一次;
-            // 只有下面"已知 SDR 且不是 bt709"那一路才会覆盖它。见 AlhPro.Core.ColorTagPlan。
-            _outputColorPlan = (AlhPro.Core.ColorTagPlan.Bt709Args, AlhPro.Core.ColorTagPlan.Bt709VuiBsf);
-            string space = sp ?? "", prim = pr ?? "", trc = tr ?? "";
-            // 【2026-09-27】range 也要在外层读一份:上面那个 try 里的 rng 出了花括号就没了,
-            // 而"输出色标跟随源"的判断在外层分支里(编译期就会报 CS0103,别再来一次)。
-            kv.TryGetValue("color_range", out string? rg);
-            string colorRange = rg ?? "";
-            // 【2026-09-18 诊断包定位到的真凶】原来只把 "unknown" 当"未知",别的值一律当"已知" ✗ ——
-            // 而 ffprobe 对**没写标记**的文件会给 **"reserved"**(保留值)/"unspecified" ✗ → 被当成
-            // "已知且不是 bt709" → **误判成广色域源 → 白加一层 zscale 色彩转换** → 后果有两种:
-            //   ① 拆帧的 mjpeg 编码器开不起来(实测 AMD RX 6650 XT 那台:"Could not open encoder before EOF",
-            //      exit -22 → frame=0 → 任务直接失败,用户以为"卡不适配",其实卡没问题:探测是"实测可用");
-            //   ② 画面整体被重新解释一遍 → 用户报的"只开补帧却整幅变亮/像变色"。
-            // 修法:①把保留值/未指定也当"未知";②"广色域"改成**白名单判定**(只认真正宽的命名),
-            //       任何没见过的字符串都不再能触发转换。
-            static bool Known(string? v) =>
-                !string.IsNullOrWhiteSpace(v)
-                && !v.Equals("unknown", StringComparison.OrdinalIgnoreCase)
-                && !v.Equals("unspecified", StringComparison.OrdinalIgnoreCase)
-                && !v.Equals("reserved", StringComparison.OrdinalIgnoreCase)
-                && !v.Equals("none", StringComparison.OrdinalIgnoreCase)
-                && !v.Equals("na", StringComparison.OrdinalIgnoreCase);
-            bool isHdr = trc.Contains("smpte2084", StringComparison.OrdinalIgnoreCase)
-                      || trc.Contains("arib-std-b67", StringComparison.OrdinalIgnoreCase);
-            bool primKnown = Known(prim);
-            bool spaceKnown = Known(space);
-            bool trcKnown = Known(trc);
-            bool widePrim = primKnown && (prim.StartsWith("bt2020", StringComparison.OrdinalIgnoreCase)
-                                       || prim.Contains("smpte432", StringComparison.OrdinalIgnoreCase)
-                                       || prim.Contains("p3", StringComparison.OrdinalIgnoreCase)
-                                       || prim.Contains("film", StringComparison.OrdinalIgnoreCase));
-            bool wideSpace = spaceKnown && (space.StartsWith("bt2020", StringComparison.OrdinalIgnoreCase)
-                                         || space.Contains("ycgco", StringComparison.OrdinalIgnoreCase)
-                                         || space.Contains("smpte", StringComparison.OrdinalIgnoreCase)
-                                         || space.Contains("fcc", StringComparison.OrdinalIgnoreCase));
-            if (!isHdr && !widePrim && !wideSpace)
-            {
-                // 【非法标记兜底 · 2026-09-18 诊断包 + 本机 ffmpeg 复现确认】
-                // 源文件把 colour 标记写成保留值(reserved)时,ffmpeg 会在"帧色彩标记 → JPG 编码器"的
-                // 自动转换处直接失败:`Invalid color space` → 拆帧 0 帧 → 任务 1~2 秒失败
-                // (诊断包里那台 AMD RX 6650 XT 的提示错误与本机在**N 卡**上复现出的提示错误一字不差 → **与显卡无关**)。
-                // 实测修法:输入侧显式把标记盖成 bt709 → exit 0、120/120 帧 ✓(叠不叠转换链都能过)。
-                // 只在"标记非法/未指定"时兜底;真正的 bt709 源不动它。
-                if (!primKnown || !spaceKnown || !trcKnown)
-                    InputColorOverride = " -color_primaries bt709 -color_trc bt709 -colorspace bt709";
-                // 【2026-09-27】这一路的像素**没有被转换** ⇒ 若源明确标了"已知 SDR 非 bt709"(如 SD 的
-                // bt470bg / smpte170m),输出就按**源的真实标签**写,别贴 bt709(贴错 = 按标签解释的播放器
-                // 看起来和源片不一样,属于用户报的"变色");标记缺失/本来就是 bt709 时这里返回默认值,一字不变。
-                var plan = AlhPro.Core.ColorTagPlan.ForSource(colorRange, prim, trc, space, convertedToBt709: false);
-                _outputColorPlan = (plan.args, plan.vuiBsf);
-                if (plan.args != AlhPro.Core.ColorTagPlan.Bt709Args)
-                    AppLogger.Info("[色彩] " + plan.describe);
-                return (null, null);
-            }
-            // 安全:任一关键字段未知 → 不做转换。zscale 需要明确的输入色域/传递/矩阵,缺一即报
-            // "no path between colorspaces"(Generic error in an external library),拆帧 0 帧。宁可放过,不可转坏。
-            if (!primKnown || !spaceKnown || !trcKnown) return (null, null);
-            string desc = $"色域={space}/{prim}/{trc}";
-            string vf = isHdr
-                ? "zscale=t=linear:npl=100,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p"
-                : "zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p";
-            return (desc, vf);
-        }
-        catch { return (null, null); }
-    }
 
-    /// <summary>源文件色彩标记非法(reserved/unspecified/未知)时,拆帧命令要在 -i 之前插入的颜色覆盖参数。
-    /// 由 ProbeHdrToSdrAsync 每次探测时写入(单条流水线,静态安全)。
-    /// 【实测依据】本机 ffmpeg 复现:输入标记=3(reserved)时,输出 JPG 的 mjpeg 编码器报
-    /// `Invalid color space` → `Could not open encoder before EOF` → 0 帧、exit -22;
-    /// 在输入前加 `-color_primaries bt709 -color_trc bt709 -colorspace bt709` 后 **exit 0 / 120 帧全出** ✓。</summary>
-    private static string InputColorOverride = "";
-
-    /// <summary>**输出侧**要写的色彩标记(默认 = 改动前的 bt709/tv)。
-    /// 由 <see cref="ProbeHdrToSdrAsync"/> 按源素材事实设置,规则与理由见 <see cref="AlhPro.Core.ColorTagPlan"/>:
-    /// 只有"源三件套都已知、且都不是 bt709、且没有被转换过"时才跟随源;其余(含 HDR/广色域已转码、
-    /// 标记缺失/非法)一律回到 bt709 —— 与改动前**逐字一致**。
-    /// 单条流水线 ⇒ 静态安全(与 <see cref="InputColorOverride"/> 同源理由);每次探测先复位,避免上一条素材的结论泄漏。</summary>
-    private static (string args, string bsf) _outputColorPlan =
-        (AlhPro.Core.ColorTagPlan.Bt709Args, AlhPro.Core.ColorTagPlan.Bt709VuiBsf);
-
-    /// <summary>拆帧到 `framesDir`(JPG,yuvj420p),返回帧数。含硬解回退、看门狗、阶段进度上报。
-    /// 【为什么 internal】原先视频抠图(`VideoMattingService`,已于 2026-09-23 下线)复用它而不是自己拼 ffmpeg:
-    /// 它已经处理了 HDR→SDR 色调映射、非法色彩标记兜底(见 <see cref="ProbeHdrToSdrAsync"/>)、
-    /// 硬解坏编码表、进程收不回来时"不回退重跑"这些坑 —— 重写一份就是把这些坑重新踩一遍。
-    /// 这条理由对任何"想自己拆帧"的新代码同样适用(见 docs/2026-09-23-视频抠图下线-保留的经验与可复用件.md §四)。
-    /// 【前置条件】调用前必须先跑 <see cref="ProbeHdrToSdrAsync"/>(它会写 `InputColorOverride`),
-    /// 并把返回的色调映射 vf 拼进 `vfExpr`。</summary>
+    /// <summary>拆帧到 JPG，调用方传入含输入颜色选项的裁剪参数以及完整像素转换链。</summary>
     internal static async Task<int> ExtractFramesCoreAsync(string ffmpeg, string inputVideo, string trimArgs,
         string vfExpr, string framesDir, IProgress<(int pct, string msg)>? progress, CancellationToken ct,
         int origCountEst)
     {
-        // 【非法色彩标记兜底】由 ProbeHdrToSdrAsync 探测后写入:源标记是 reserved/unspecified 等非法值时,
-        // 在 -i 之前插入颜色覆盖,否则拆帧会在"标记→JPG 编码器"的自动转换处 `Invalid color space` 直接失败。
-        string inColor = InputColorOverride;
         // 【阶段收尾上报】ffmpeg 的进度行是周期性的,最后那一帧的 frame= 常常来不及打出(真机日志停在 66/72),
         // 于是"拆帧"看起来永远跑不满就跳到下一阶段(超分/补帧本来各有"完成"那条,只有拆帧漏了)。
         // 文案必须与 UI 的解析正则对齐:`^(?<stage>..)(?:已处理|第) N 帧 / 共 M 帧`,步骤行才会显示"已处理 N/M"。
@@ -6661,12 +6622,12 @@ public static partial class VideoService
             // 用户素材 ZEB.CS.B.P010.* / LZQN.CS.* 全部踩到(诊断包 18:24~18:41 四次全失败都开着降噪)。
             // 输出端强制 yuvj420p(JPEG 标准 8bit 全范围)即可,链里是什么格式都能自动转过来。
             // 同时把命令写进日志:失败时能直接对着命令行复现(诊断包里原来只有 stderr 尾巴,看不到真实命令)。
-            AppLogger.Info($"拆帧命令(硬解):-y {trimArgs}{inColor} -hwaccel d3d11va -i \"{inputVideo}\"{fpsMode}{threadsArg} -vf \"{stampVf}\" -pix_fmt yuvj420p -qscale:v 2 \"{pattern}\"");
+            AppLogger.Info($"拆帧命令(硬解):-y {trimArgs} -hwaccel d3d11va -i \"{inputVideo}\"{fpsMode}{threadsArg} -vf \"{stampVf}\" -pix_fmt yuvj420p -qscale:v 2 \"{pattern}\"");
             try
             {
                 await RunAsync(ffmpeg,
-                    $"-y {trimArgs}{inColor} -hwaccel d3d11va -i \"{inputVideo}\"{fpsMode}{threadsArg} -vf \"{stampVf}\" -pix_fmt yuvj420p -qscale:v 2 \"{pattern}\"",
-                    progress, ct, ExtractStageLabel(vfExpr), origCountEst);
+                    $"-y {trimArgs} -hwaccel d3d11va -i \"{inputVideo}\"{fpsMode}{threadsArg} -vf \"{stampVf}\" -pix_fmt yuvj420p -qscale:v 2 \"{pattern}\"",
+                    progress, ct, "拆帧", origCountEst);
                 int n = Directory.EnumerateFiles(framesDir, "*.jpg").Count();
                 if (n > 0) return FinishExtract(n);
                 if (canLatchHw) _hwDecodeBrokenCodecs.Add(hwCodec);   // 硬解输出 0 帧 → 该编码视为不可用
@@ -6706,7 +6667,7 @@ public static partial class VideoService
         }
         await RunAsync(ffmpeg,
             // 软解回退:同样强制 JPEG 标准 8bit(原因见上面硬解那条的注释)
-            $"-y {trimArgs}{inColor} -i \"{inputVideo}\"{fpsMode}{threadsArg} -vf \"{stampVf}\" -pix_fmt yuvj420p -qscale:v 2 \"{pattern}\"",
+            $"-y {trimArgs} -i \"{inputVideo}\"{fpsMode}{threadsArg} -vf \"{stampVf}\" -pix_fmt yuvj420p -qscale:v 2 \"{pattern}\"",
             progress, ct, "拆帧", origCountEst);
         return FinishExtract(Directory.EnumerateFiles(framesDir, "*.jpg").Count());
     }
@@ -6726,7 +6687,7 @@ public static partial class VideoService
         {
             // pts_time 是舍入后的日志文本，长片会累积误差。统一读取以微秒计的整数。
             var lines = await RunCaptureAsync(ffmpeg,
-                $"-nostdin -nostats {trimArgs}{InputColorOverride} -i \"{inputVideo}\" -map 0:v:0 -an -sn -dn " +
+                $"-nostdin -nostats {trimArgs} -i \"{inputVideo}\" -map 0:v:0 -an -sn -dn " +
                 $"-fps_mode passthrough -vf \"{vfExpr},settb=AVTB,showinfo@dur=checksum=0\" -f null NUL", ct);
             long? previous = null;
             long lastDuration = 0;
@@ -6786,15 +6747,6 @@ public static partial class VideoService
         for (int n = 1; n <= src.Length; n++)
             if (!drop.Contains(n)) kept.Add(n - 1);
         return kept;
-    }
-
-    /// <summary>时长表与最终帧文件数对齐(补帧输出数可能与展开数差 ±1,尾部均摊/裁剪即可,无视觉影响)。</summary>
-    private static void AlignDurationsToCount(System.Collections.Generic.List<double> d, int n)
-    {
-        if (d.Count == n) return;
-        double avg = d.Count > 0 ? d.Average() : 1.0 / 30.0;
-        while (d.Count < n) d.Add(avg);
-        while (d.Count > n) d.RemoveAt(d.Count - 1);
     }
 
     private static string? BuildVfrSetptsExpr(List<double> durs, string workDir, CancellationToken ct, out bool externalClock)
@@ -7688,7 +7640,7 @@ public static partial class VideoService
         IProgress<(int pct, string msg)>? progress, CancellationToken ct,
         IReadOnlyList<(int i, int j, double phi)>? planSlots = null, string[]? planSlotSrc = null,
         Func<int, int>? slotsInPair = null, string stageName = "按源时间轴插帧",
-        bool preferFileCopyForJpgSlot = false)
+        bool preferFileCopyForJpgSlot = false, IReadOnlySet<int>? rightCuts = null)
     {
         var files = Directory.EnumerateFiles(framesIn, "*.jpg")
             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -7703,7 +7655,6 @@ public static partial class VideoService
         // 关键帧源时刻:按保留帧在原源轴上的位置,归一化到"源视频已处理时长" srcDur(避免尾部静止段截断时间轴)
         double T = srcDur > 0.01 ? srcDur : (n > 1 ? (double)idx[^1] / inFps : 1.0 / 30);
         if (T <= 0.01) T = 1.0 / 30;
-        double TimeOf(int i) => T * (double)idx[i] / Math.Max(1, idx[^1]);
         double F = targetFps ?? inFps * interpScale;
         // 输出帧数 = 源轴真实帧数(idx 跨度,不再 round(T×F)+1:对整帧率会多 1 帧 → ×倍率后多出 1 拍 → 裁尾="少几帧")
         int outN = Math.Max(2, idx[^1] + 1);
@@ -7738,21 +7689,16 @@ public static partial class VideoService
         }
         else
         {
-        for (int j = 0; j < outN; j++)
-        {
-            double t = T * j / (outN - 1);
-            int i = 0;
-            while (i < n - 2 && TimeOf(i + 1) <= t) i++;
-            if (PairEq(i)) { slotSrc[j] = files[i]; continue; }
-            double t0 = TimeOf(i), t1 = TimeOf(i + 1);
-            double phi = Math.Clamp(t1 > t0 ? (t - t0) / (t1 - t0) : 0, 0, 1);
-            if (phi <= 0.001) slotSrc[j] = files[i];
-            else if (phi >= 0.999) slotSrc[j] = files[i + 1];
-            else slots.Add((i, j, phi));
-        }
+            int j = 0;
+            foreach (var (i, phi) in VideoPipeline.RestoreSlots(idx, rightCuts))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (phi == 0 || PairEq(i)) slotSrc[j] = files[i];
+                else slots.Add((i, j, phi));
+                j++;
+            }
         }
         var tempoTempDirs = new System.Collections.Generic.List<string>();
-        int slotDone = 0;
         // ===== 提速方案(每层一次引擎调用,替代逐槽 -s,快约 20~50 倍)=====
         // 每个内容帧对内部的槽 phi 是"均匀细分"(槽在源帧网上,DIST 有限)→ 用 dyadic 树
         // 生成过采样网格(4 层 = 16 格,误差 ≤1/16,视觉无差),每个槽按 phi 就近取帧:
@@ -7912,19 +7858,20 @@ public static partial class VideoService
         int written = 0;
         for (int j = 0; j < outN; j++)
         {
+            ct.ThrowIfCancellationRequested();
             var dst = Path.Combine(framesFinal, $"frame_{++written:D6}.jpg");
             if (preferFileCopyForJpgSlot && slotSrc[j].EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))
             {
                 // 【任务 S1】"落在源帧上"的槽必须**逐字节原样**落地:再走一次 q0.96 重编码纯属白丢画质
-                // (用户口径:φ=0 的槽"直接拷贝该源帧(不调引擎)")。拷不动(占用/权限)→ 落回既有重编码路径。
-                try { File.Copy(slotSrc[j], dst, true); continue; }
-                catch { }
+                // 对暂时占用做重试，失败交给外层按保留帧重新排程，不能遗留空槽。
+                RetryFileCopy(slotSrc[j], dst);
+                continue;
             }
             try { EngineService.ConvertPngToJpg(slotSrc[j], dst, VideoFrameJpgQuality); }
             catch (Exception ex)
             {
                 AppLogger.Warn($"⚠ 补回输出转 JPG 失败({Path.GetFileName(slotSrc[j])}):{ex.Message.Split('\n')[0]}——复制原帧内容");
-                try { File.Copy(slotSrc[j], dst, true); } catch { }
+                RetryFileCopy(slotSrc[j], dst);
             }
         }
         // 输出写完才允许清理临时目录
@@ -8883,18 +8830,14 @@ public static partial class VideoService
     /// <summary>编码参数;quality 存盘码 1=低 2=中 3=高(0=自动已删除;4=极高仅专业版)。
     /// 【2026-12-21 免费版防线】进入编码前再做一次归一化：auto/极高/越界回落「高」，自定义码率仅限专业版一律忽略。
     /// codec 支持 H.264/H.265 各硬编 + CPU。</summary>
-    internal static string EncoderArgs(string encoder, int quality = 0, double bitrateKbps = 0)
+    internal static string EncoderArgs(string encoder, int quality = 0, double bitrateKbps = 0, VideoColorPlan? colors = null)
     {
         quality = AlhPro.Core.VideoQualityPolicy.NormalizeStored(quality);
         bitrateKbps = 0;   // 自定义码率(Mbps)为 ALH Pro 专业版功能，免费版永不启用固定码率
         int q = AlhPro.Core.VideoQualityPolicy.CrfForStored(quality);
         int th = SafeRender.GetLibx264Threads();
-        // 输出强制标 BT.709/tv:中间帧 JPG 不保留色彩元数据,ffmpeg 读 JPG 用默认 bt470bg/pc/yuvj420p,
-        // 对 1080p 高清(BT.709)源会造成红蓝错色(用户实测:源 bt709→输出 bt470bg 红蓝)。统一标正确色彩。
-        // (顺带纠正 video 帧 JPG 直走 GDI 后,合帧时色彩元数据缺失导致的同类偏差。)
-        // 【2026-09-27】不再写死:取探测阶段定下的输出色标计划(默认值 = 上面那串 bt709/tv,一字不差)。
-        // 规则/理由/单测见 AlhPro.Core.ColorTagPlan:只有"源明确标了已知 SDR 非 bt709"时才跟随源。
-        (string colorArgs, string vuiCodes) = _outputColorPlan;
+        colors ??= VideoColorPlan.Default;
+        string colorArgs = colors.ColorArgs, vuiCodes = colors.VuiCodes;
         // 打包版 ffmpeg(n7.1-20240930)的编码器【静默忽略】-color_trc 与 -color_primaries
         // (libx264 与 h264_nvenc 均实测:只有 -colorspace 落进 VUI,另两个探回来是 unknown),
         // 于是成片缺 bt709 的传递/色域标签,播放器只能按默认猜 → 偏色。唯一可靠写法是用
@@ -9013,7 +8956,7 @@ public static partial class VideoService
 
     /// <summary>运行命令并返回完整输出行(供解析,如转场检测)。
     /// 【同样带无进展看门狗】这里跑的多是"把整片解码一遍"的探测(freezedetect / scdet / showinfo),
-    /// 挂死风险与拆帧同级;而 ProbeHdrToSdrAsync / ProbeVideoCodecName / 帧率探测三处传的是
+    /// 挂死风险与拆帧同级;而 ProbeVideoColorAsync / ProbeVideoCodecName / 帧率探测三处传的是
     /// CancellationToken.None —— 没有看门狗就是永久停住,用户连「停止」都点不动(只能强制结束)。
     /// 正常探测全程持续输出(metadata=print 每帧一行 + ffmpeg 自己的 frame=/speed= 统计),
     /// 故静默阈值沿用 RunAsync 同一套(启动 90s / 运行 120s),不会误杀"慢但正常"的长片探测。</summary>
@@ -9060,13 +9003,13 @@ public static partial class VideoService
                 {
                     if (killRequested || p.HasExited) return;
                     // 暂停=子进程已被 NtSuspendProcess 冻结,冻结态与僵死态无法区分 → 喂狗,绝不误杀
-                    if (IsPaused) { lastLiveTicks = DateTime.Now.Ticks; return; }
+                    if (Volatile.Read(ref IsPaused)) { lastLiveTicks = DateTime.Now.Ticks; return; }
                     int limitSec = sawAnyOutput ? RunningSilenceLimitSec : StartupSilenceLimitSec;
                     if (DateTime.Now.Ticks - lastLiveTicks <= TimeSpan.FromSeconds(limitSec).Ticks) return;
                     killRequested = true;
                     killReason = $"探测子进程 {limitSec} 秒无任何输出(疑似解码器/驱动挂死),已强制终止";
                     AppLogger.Warn($"看门狗:{killReason} — exe={Path.GetFileName(exe)} args={args[..Math.Min(args.Length, 120)]}");
-                    try { ResumeActiveProcess(); p.Kill(entireProcessTree: true); } catch { }   // 冻结进程 kill 可能失败,先解冻
+                    KillVideoChild(p);
                 }
             }
             catch { }
@@ -9076,7 +9019,7 @@ public static partial class VideoService
         {
             if (ct.IsCancellationRequested)
             {
-                try { ResumeActiveProcess(); p.Kill(entireProcessTree: true); } catch { }   // 取消前先解冻(冻结进程 kill 可能失败)
+                KillVideoChild(p);
                 break;
             }
             if (killRequested) break;   // 看门狗已判死并已杀进程,收手去抛停滞异常
@@ -9458,7 +9401,8 @@ public static partial class VideoService
             //   (与「编码」阶段同一套机制,见 RunAsync 的注释)。
             string args = $"-y -v error -nostats -progress pipe:1 -framerate 30 -i \"{Path.Combine(srcDir, pattern)}\" "
                         + $"-vf \"scale={w}:{h}:flags=lanczos\" {q}\"{Path.Combine(outDir, pattern)}\"";
-            await RunAsync(ffmpeg, args, progress, ct, "1x 修复 缩回", files.Length).ConfigureAwait(false);
+            await RunAsync(ffmpeg, args, progress, ct, "1x 修复 缩回", files.Length,
+                frameRange: (upEnd - 2, upEnd)).ConfigureAwait(false);
             int n = Directory.EnumerateFiles(outDir).Count();
             if (n != files.Length)
             {
@@ -9474,19 +9418,10 @@ public static partial class VideoService
         }
     }
 
-    /// <summary>拆帧那趟的阶段名:链里停住 Anime4K 着色器时叫「1x 修复(Anime4K)」。
-    /// 【为什么】1x + Anime4K 那条路**整段超分阶段被跳过**(见 upscaleRuns 的判据):它不跑引擎,
-    ///   只是把着色器挂在拆帧这趟的滤镜链首(见 preParts 的构造)。于是进度行原本只写「拆帧 N 帧」✗,
-    ///   用户看到的就像是"1x 什么都没跑、也没有属于它的进度" ⇒ 这一步只是**把名字说对**,不改变任何处理行为。
-    /// 【怎么判定】Anime4K 的滤镜参数里必然含 `custom_shader_path`(libplacebo 的着色器开关),
-    ///   不需要额外传参数进来(拆帧方法没有 anime4k1x 形参,也不想为一句文案加形参)。</summary>
-    private static string ExtractStageLabel(string vfExpr)
-        => vfExpr.Contains("custom_shader_path", StringComparison.Ordinal) ? "1x 修复(Anime4K)" : "拆帧";
-
     internal static async Task RunAsync(string exe, string args,
         IProgress<(int pct, string msg)>? progress, CancellationToken ct,
         string stage = "", int totalFrames = 0, string? watchDir = null,
-        Action<double>? onEngineReady = null)
+        Action<double>? onEngineReady = null, (int Start, int End)? frameRange = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -9535,6 +9470,7 @@ public static partial class VideoService
                 // 有新帧落盘 = 确实在出活 → 喂狗。补帧引擎可能长时间不打印 stdout,只看 stdout 静默会误杀。
                 () => { lock (lockObj) { sawAnyOutput = true; lastLiveTicks = DateTime.Now.Ticks; } SignalEngineReady(); })
             : Task.CompletedTask;
+        bool explicitFrameProgress = args.Contains("-progress pipe:1", StringComparison.Ordinal);
         void OnChunk(string chunk)
         {
             bool firstOutput = false;
@@ -9559,28 +9495,34 @@ public static partial class VideoService
                             // 标注"已超预估·仍在出帧"。原先在这里 Math.Min(fr, totalFrames) 是为了修
                             // "第11219帧/共11099帧"的收尾溢出,但它同时把"预估偏低 3 倍、ffmpeg 仍在拼命
                             // 出帧"也压成了永远不动的 917/917 —— 用户因此判成死机并强制结束。
-                            progress?.Report((StageProgressPct(stage, fr, totalFrames),
+                            int pct = frameRange is { } band
+                                ? AlhPro.Core.ProgressBands.FramePercent(band.Start, band.End, fr, totalFrames)
+                                : StageProgressPct(stage, fr, totalFrames);
+                            progress?.Report((pct,
                                 $"{stage} 第 {fr} 帧 / 共 {totalFrames} 帧{EtaStr(fr, totalFrames, activeSec)}"));
                         }
                     }
                 }
-                // 引擎百分比(拆帧/补帧引擎无 frame= 时用百分比换算帧号)
-                foreach (System.Text.RegularExpressions.Match m in VideoPctRegex.Matches(chunk))
+                // FFmpeg 的复用开销、编码统计也含百分号，有机器帧计数时不能用于推算帧号。
+                if (!explicitFrameProgress)
                 {
-                    if (double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out var dv) &&
-                        (int)Math.Round(dv) > maxPct)
+                    foreach (System.Text.RegularExpressions.Match m in VideoPctRegex.Matches(chunk))
                     {
-                        maxPct = (int)Math.Round(dv);
-                        if (totalFrames > 0 && stage.Length > 0)
+                        if (double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out var dv) &&
+                            (int)Math.Round(dv) > maxPct)
                         {
-                            int fr = Math.Clamp(totalFrames * maxPct / 100, 1, totalFrames);
-                            progress?.Report((StageProgressPct(stage, fr, totalFrames),
-                                $"{stage} 第 {fr} 帧 / 共 {totalFrames} 帧{EtaStr(maxPct, 100, activeSec)}"));
-                        }
-                        else
-                        {
-                            progress?.Report((maxPct, $"处理中 {maxPct}%...{EtaStr(maxPct, 100, activeSec)}"));
+                            maxPct = (int)Math.Round(dv);
+                            if (totalFrames > 0 && stage.Length > 0)
+                            {
+                                int fr = Math.Clamp(totalFrames * maxPct / 100, 1, totalFrames);
+                                progress?.Report((StageProgressPct(stage, fr, totalFrames),
+                                    $"{stage} 第 {fr} 帧 / 共 {totalFrames} 帧{EtaStr(maxPct, 100, activeSec)}"));
+                            }
+                            else
+                            {
+                                progress?.Report((maxPct, $"处理中 {maxPct}%...{EtaStr(maxPct, 100, activeSec)}"));
+                            }
                         }
                     }
                 }
@@ -9588,8 +9530,11 @@ public static partial class VideoService
             // 首次产出 = 引擎已就绪(模型加载完、开始出活):在锁外回调,不占着输出的读取锁
             if (firstOutput) SignalEngineReady();
         }
-        var drainOut = DrainAsync(p.StandardOutput, OnChunk, ct);
-        var drainErr = DrainAsync(p.StandardError, OnChunk, ct);
+        bool rife = stage.Contains("补帧", StringComparison.Ordinal) || Path.GetFileName(exe).StartsWith("rife", StringComparison.OrdinalIgnoreCase);
+        var rifeOut = rife ? new RifeVulkanLog() : null;
+        var rifeErr = rife ? new RifeVulkanLog() : null;
+        var drainOut = DrainAsync(p.StandardOutput, s => { rifeOut?.Append(s); OnChunk(s); }, ct);
+        var drainErr = DrainAsync(p.StandardError, s => { rifeErr?.Append(s); OnChunk(s); }, ct);
 
         // ===== 无进展看门狗 =====
         // 为什么必须有:ffmpeg/引擎被驱动挂死时进程"活着但永不退出",原等待循环 while(!p.HasExited)
@@ -9608,14 +9553,14 @@ public static partial class VideoService
                 {
                     if (killRequested || p.HasExited) return;
                     // 暂停=子进程已被 NtSuspendProcess 冻结,冻结态与僵死态无法区分 → 喂狗,绝不误杀
-                    if (IsPaused) { lastLiveTicks = DateTime.Now.Ticks; return; }
+                    if (Volatile.Read(ref IsPaused)) { lastLiveTicks = DateTime.Now.Ticks; return; }
                     int limitSec = sawAnyOutput ? RunningSilenceLimitSec : StartupSilenceLimitSec;
                     if (DateTime.Now.Ticks - lastLiveTicks <= TimeSpan.FromSeconds(limitSec).Ticks) return;
                     killRequested = true;
                     killReason = $"子进程 {limitSec} 秒无任何输出(疑似驱动/解码器挂死),已强制终止:{stage}";
                     // Warn 是同步落盘(AppLogger sync),即使随后被用户强杀也留下证据
                     AppLogger.Warn($"看门狗:{killReason} — exe={Path.GetFileName(exe)}");
-                    try { ResumeActiveProcess(); p.Kill(entireProcessTree: true); } catch { }   // 冻结进程 kill 可能失败,先解冻
+                    KillVideoChild(p);
                 }
             }
             catch { }
@@ -9625,7 +9570,7 @@ public static partial class VideoService
         {
             if (ct.IsCancellationRequested)
             {
-                try { ResumeActiveProcess(); p.Kill(entireProcessTree: true); } catch { }   // 取消前先解冻(冻结进程 kill 可能失败)
+                KillVideoChild(p);
                 break;
             }
             if (killRequested) break;   // 看门狗已判死并已杀进程,收手去抛停滞异常(走回退链)
@@ -9661,6 +9606,11 @@ public static partial class VideoService
         // 加 ExitCode != 0 守卫:若进程恰好在判死的同一瞬间以 0 正常退出,说明活已干完,不能把成功任务误报成停滞。
         if (killRequested && p.ExitCode != 0)
             throw new EngineStallException(killReason ?? $"子进程长时间无输出,已强制终止:{stage}");
+        if (p.ExitCode == 0)
+        {
+            rifeErr?.ThrowIfFailed();
+            rifeOut?.ThrowIfFailed();
+        }
         if (p.ExitCode != 0)
         {
             // 【2026-09-30 · t64 A】失败输出必须**头 + 尾**都留:原先只留 `tail[^500..]`(最后 500 字符),
@@ -9723,7 +9673,7 @@ public static partial class VideoService
         while (!ct.IsCancellationRequested)
         {
             var nowTick = DateTime.UtcNow;
-            if (!IsPaused) activeSec += Math.Min((nowTick - lastTick).TotalSeconds, 5);   // 封顶:睡眠/长卡顿不算工时
+            if (!Volatile.Read(ref IsPaused)) activeSec += Math.Min((nowTick - lastTick).TotalSeconds, 5);   // 封顶:睡眠/长卡顿不算工时
             lastTick = nowTick;
             try
             {

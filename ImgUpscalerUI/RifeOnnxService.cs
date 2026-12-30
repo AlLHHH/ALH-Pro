@@ -26,22 +26,21 @@ public static class RifeOnnxService
     /// (DmlDeviceUnusable/AnyDmlDeviceUnusable 一直报健康,视频会持续重试那块死掉的卡)。
     /// 【为什么用 ConditionalWeakTable】它按【引用】比较键(与 Equals 重写无关),且会话被回收后条目自动消失,
     /// 不会像普通字典那样把已 Dispose 的会话钉在内存里。</summary>
-    sealed class SessionDevice { public int Dml; public int Concurrency = 1; }
+    sealed record SessionDevice(int Dml, int Concurrency, double BudgetGb, bool Integrated);
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<InferenceSession, SessionDevice> _sessionDml = new();
 
     static void TagSession(InferenceSession session, int dmlDevice)
-        => TagSession(session, dmlDevice, 1);
+    {
+        var vram = SafeRender.GetVramSnapshotForDml(dmlDevice);
+        TagSession(session, dmlDevice, 1, vram.BudgetGb, vram.Integrated);
+    }
 
     /// <summary>把"这个会话真实所在设备"和"建它时声明的并发路数"一起钉在会话上。
     /// 并发路数必须在这里记:分块大小要按【显存 ÷ 路数】算,而 RunCore 只拿到一个会话,
     /// 拿不到调用方(VideoService)的并发数(见 CreateSessions)。</summary>
-    static void TagSession(InferenceSession session, int dmlDevice, int concurrency)
-        => _sessionDml.AddOrUpdate(session, new SessionDevice { Dml = dmlDevice, Concurrency = Math.Max(1, concurrency) });
-
-    /// <summary>这个会话建的时候声明了几路并发(查不到按 1 路)。
-    /// 用于把显存预算摊到每一路上:分块大小是"每路能占多少显存"的函数,不是整机显存。</summary>
-    static int ConcurrencyOfSession(InferenceSession session)
-        => _sessionDml.TryGetValue(session, out var tag) ? Math.Max(1, tag.Concurrency) : 1;
+    static void TagSession(InferenceSession session, int dmlDevice, int concurrency, double budgetGb, bool integrated)
+        => _sessionDml.AddOrUpdate(session, new SessionDevice(dmlDevice, Math.Max(1, concurrency), budgetGb,
+            dmlDevice >= 0 && integrated));
 
     /// <summary>这个会话【确实】跑在哪个 DirectML 设备上(-1 = CPU 会话/未登记)。
     /// 只信建会话时钉上的真实标志,不再用调用方"想要 GPU"的 gpuId 兜底 —— 拿不到证据就按 CPU 看待,绝不谎报 DirectML。</summary>
@@ -68,6 +67,11 @@ public static class RifeOnnxService
     /// <summary>是否可走 ONNX 补帧路线(模型在才考虑;调用方还需 GPU 探测失败才真正用)。</summary>
     public static bool Available() => FindModel() != null;
 
+    internal static string RequireModelPath() => ValidateModelPath(FindModel());
+
+    private static string ValidateModelPath(string? path) => path ?? throw new FileNotFoundException(
+        "缺少 RIFE 模型文件 (engines/rife/rife49.onnx)，请检查安装目录。运动模糊可改用快速 (ALH Frame)");
+
     /// <summary>建一个 DirectML 会话(不缓存)。
     /// 【形参语义:dmlDevice 已经是 DirectML 设备号,不是引擎 -g 编号】——调用方(VideoService)已用
     /// EngineService.ResolveDmlDevice 解析过(那一步负责"尊重用户选择 + 无效编号兜底 + 锁定独显")。
@@ -77,35 +81,42 @@ public static class RifeOnnxService
     /// 双卡机上引擎序与 DXGI 序相反(实测:引擎 [0 独显][1 核显] vs DXGI [#0 核显][#1 独显]),
     /// 两次映射正好互相抵消成"选独显 → 建到核显",而所有日志与设备号都显示独显。
     /// → 编号空间只允许解析一次:解析在调用方,这里直接用。dmlDevice&lt;0 表示调用方明确要 CPU。
-    /// 持久设备错误(887A)重抛(不落 CPU);其它失败打明确日志并产出一条 CPU 会话(onDml=false,标志 -1)。
+    /// 专用 DirectML 会话保留所有注册异常。普通入口仅在非持久设备错误时允许产出 CPU 会话。
     /// GPU 路线的调用方必须用 <see cref="ActualDmlDeviceOfSession"/>/<see cref="IsSessionOnDml"/> 复核实际设备,
     /// 遇到 CPU 会话明确失败/走降级链,绝不静默整批落 CPU。
     /// <paramref name="onDml"/> 出参 = 这个会话【确实】建在 DirectML 上(见 _sessionDml 说明:C-4 要靠显式标志,
     /// 不靠 gpuId&gt;=0 推断);DML append 失败时它是 false,而返回的会话是纯 CPU 会话。</summary>
-    static InferenceSession BuildSession(int dmlDevice, out bool onDml)
+    static InferenceSession BuildSession(int dmlDevice, out bool onDml, bool requireDml = false)
     {
-        var opts = new SessionOptions();
-        onDml = false;
-        if (dmlDevice >= 0)
-        {
-            try
-            {
-                opts.AppendExecutionProvider_DML(dmlDevice);
-                onDml = true;
-            }
-            catch (Exception dmlEx)
-            {
-                if (AlhPro.Core.GpuFault.IsPersistentDeviceError(dmlEx)) throw;   // 设备摘除:不落 CPU,交由调用方复制原帧
-                // 【第 1 项】完整诊断(设备号/HRESULT 十六进制/异常类型/Message 首行/InnerException 链 + 定性):
-                // 只留"原因:首行"时分不清是显存不足 0x8007000E、设备摘除 0x887A0005/6 还是 provider 注册失败。
-                EsrganOnnxService.LogDmlFailure("RifeOnnxService.BuildSession.AppendExecutionProvider_DML", dmlDevice, dmlEx);
-            }
-        }
+        string model = RequireModelPath();
+        using var opts = new SessionOptions();
+        onDml = AppendDmlProvider(dmlDevice, requireDml, opts.AppendExecutionProvider_DML);
         // 【第 4 项①】没有 DML(= 本会话其实是 CPU 会话)→ 显式限制 ONNX CPU 线程数。
         // 默认(intra_op_num_threads=0)会让 ONNX 按【物理核】自建线程池,而该线程池在本进程内、
         // 不受 Job 对象 CPU 上限约束 → CPU 100% + 界面卡。GPU 会话不设(算子跑在设备上)。
         if (!onDml) EsrganOnnxService.ApplyConservativeCpuThreads(opts);
-        return new InferenceSession(FindModel()!, opts);
+        return new InferenceSession(model, opts);
+    }
+
+    // 专用会话不能回退 CPU，否则会丢掉决定文件路线能否重试的原始 HRESULT。
+    internal static bool AppendDmlProvider(int dmlDevice, bool requireDml, Action<int> append)
+    {
+        if (dmlDevice < 0)
+        {
+            if (requireDml) throw new ArgumentOutOfRangeException(nameof(dmlDevice));
+            return false;
+        }
+        try
+        {
+            append(dmlDevice);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            EsrganOnnxService.LogDmlFailure("RifeOnnxService.BuildSession.AppendExecutionProvider_DML", dmlDevice, ex);
+            if (requireDml || AlhPro.Core.GpuFault.IsPersistentDeviceError(ex)) throw;
+            return false;
+        }
     }
 
     /// <summary>共享会话缓存(dmlDevice = DirectML 设备号,见 BuildSession 说明)。</summary>
@@ -123,11 +134,10 @@ public static class RifeOnnxService
             if (_sessions.TryGetValue(cacheKey, out var existing) && existing != null)
             {
                 ses.Dispose();   // 已有同键会话(例如上次失败时建的 CPU 会话):复用它,本次新建的别泄漏
-                TagSession(existing, cacheKey);
                 return existing;
             }
-            _sessions[cacheKey] = ses;
             TagSession(ses, cacheKey);
+            _sessions[cacheKey] = ses;
             return ses;
         }
     }
@@ -135,25 +145,39 @@ public static class RifeOnnxService
     /// <summary>创建 concurrency 个独立 DirectML 会话(并行 worker 每个独占一个;绝不共用/并发 Run 同一会话,
     /// DirectML InferenceSession 非线程安全)。由调用方负责 finally 里 Dispose。
     /// 【concurrency 不只是循环次数】它同时决定每路能用多少显存(总预算 ÷ 路数),进而决定分块大小——
-    /// 所以这里把并发数钉在会话上(见 TagSession/ConcurrencyOfSession),RunCore 才能按路数收紧分块。
+    /// 所以这里把并发数与卡种钉在会话上(见 TagSession),RunCore 才能按路数收紧分块。
     /// <paramref name="dmlDevice"/> 必须是【已解析的 DirectML 设备号】(见 BuildSession 说明,不要传引擎 -g 编号)。
     /// 【A1】dmlDevice>=0 时 BuildSession 仍可能因 DML append 非持续性失败退回 CPU 会话(标志 -1);
     /// 调用方必须逐个用 <see cref="ActualDmlDeviceOfSession"/> / <see cref="IsSessionOnDml"/> 复核实际设备,
     /// 在 GPU 路线下遇到 CPU 会话应明确失败/走降级链,不得整批静默落 CPU。</summary>
-    public static InferenceSession[] CreateSessions(int concurrency, int dmlDevice)
+    public static InferenceSession[] CreateSessions(int concurrency, int dmlDevice, double? budgetGb = null)
+        => CreateSessionsCore(concurrency, dmlDevice, budgetGb, requireDml: false);
+
+    internal static InferenceSession CreateRequiredDmlSession(int dmlDevice, double budgetGb, bool integrated)
+        => CreateSessionsCore(1, dmlDevice, budgetGb, requireDml: true, integrated: integrated)[0];
+
+    private static InferenceSession[] CreateSessionsCore(int concurrency, int dmlDevice, double? budgetGb, bool requireDml,
+        bool? integrated = null)
     {
+        if (!budgetGb.HasValue)
+        {
+            var vram = SafeRender.GetVramSnapshotForDml(dmlDevice);
+            budgetGb = vram.BudgetGb;
+            integrated = vram.Integrated;
+        }
+        bool isIntegrated = integrated ?? SafeRender.IsIntegratedDmlDevice(dmlDevice);
         var arr = new InferenceSession[Math.Max(1, concurrency)];
         int built = 0;
         try
         {
             for (int i = 0; i < arr.Length; i++)
             {
-                arr[i] = BuildSession(dmlDevice, out bool onDml);
+                arr[i] = BuildSession(dmlDevice, out bool onDml, requireDml);
                 built = i + 1;
                 // 把"这个会话到底跑在 DML 上还是 CPU 上"钉在会话本身上:调用方(VideoService)只会把 dmlDevice
                 // 传回来,没法区分这两者,而熔断/连击的写法必须靠这个标志(C-4 ④)。
                 // 并发路数一并记上:N 路 = N 份推理工作集同时在显存里,分块必须按 1/N 的预算收紧。
-                TagSession(arr[i], onDml ? dmlDevice : -1, arr.Length);
+                TagSession(arr[i], onDml ? dmlDevice : -1, arr.Length, budgetGb.Value, isIntegrated);
             }
             return arr;
         }
@@ -173,7 +197,7 @@ public static class RifeOnnxService
     public static void InterpWithSession(InferenceSession session, string img0, string img1, float time,
         string outputPng, int gpuId)
     {
-        var model = FindModel() ?? throw new FileNotFoundException("缺少补帧模型:rife49.onnx");
+        var model = RequireModelPath();
         EnsureDeviceUsable(gpuId);
         RunCore(session, img0, img1, time, outputPng, gpuId, model);
     }
@@ -204,7 +228,7 @@ public static class RifeOnnxService
     /// gpuId=-2 表示自动(按输入尺寸:大帧 GPU/小帧 CPU,实测小帧 CPU 反而快 19 倍)。</summary>
     public static void Interp(string img0, string img1, float time, string outputPng, int gpuId = -1)
     {
-        var model = FindModel() ?? throw new FileNotFoundException("缺少补帧模型:rife49.onnx");
+        var model = RequireModelPath();
         // 【设备已死 = 快速失败,绝不落 CPU】887A0005/887A0006 之后本进程的 D3D 设备已被摘除,每次 DirectML 调用
         // 必然失败;这种情况转 CPU 会把整段视频静默拖到 CPU 上补帧(几十分钟起步),违反「补帧绝不落 CPU」。
         // gpuId=-1 表示调用方明确要 CPU(本机无 GPU 可用)——那是唯一允许用 CPU 的场景,不在此列。
@@ -260,7 +284,8 @@ public static class RifeOnnxService
         bool dmlSession = dmDevice >= 0;
         // 分块大小按【显存 ÷ 并发路数】自适应:0 = 整帧(优先),>0 = 分块边长。理由与实测数据见 ResolveInterpTile。
         // CPU 会话不受显存墙约束 → 保持整帧(与旧行为一致,不引入新的失败面)。
-        int tile = dmlSession ? ResolveInterpTile(w, h, ConcurrencyOfSession(session)) : 0;
+        int tile = dmlSession && _sessionDml.TryGetValue(session, out var device)
+            ? ResolveFileTile(w, h, device.Concurrency, device.BudgetGb, device.Integrated) : 0;
         try
         {
             if (tile > 0)
@@ -362,6 +387,7 @@ public static class RifeOnnxService
     /// 0.45~1.14 倍(没有尖峰);只有强空间变化运动(zoom 106%)才会露出边界台阶(见 ResolveInterpTile)。
     /// 所以 16 足够压住边界,不需要为此加大(加大 = 块更贵、更慢)。</summary>
     internal const int TileMargin = 16;
+    internal const int IntegratedMaxSide = 512; // 核显单次推理的张量边长，包含边缘余量与 4 像素对齐。
 
     // ---------- 整帧/分块的显存模型:常量全部由本机取证实测标定,不是拍脑袋的档位 ----------
     // 取证环境:RTX 4060 Laptop 8G(TotalVramGB=8.0 / EffectiveVramGB=6.0)、DirectML、rife49.onnx、
@@ -402,31 +428,32 @@ public static class RifeOnnxService
     /// ③ 它只用来决定"能不能放大":估不准一律取更小的块,最小到 MinTile;连 MinTile 都算不下时仍返回 MinTile
     /// (它是最省显存的一档,且分块峰值随块面积近似线性下降,块小永远比块大安全)。
     /// <paramref name="concurrency"/> = 并发的会话路数(1 = 单路/共享会话)。</summary>
-    internal static int ResolveInterpTile(int w, int h, int concurrency)
+    internal static int ResolveInterpTile(int w, int h, int concurrency, double vramGb, bool integrated = false)
     {
-        double vramGb;
-        try
-        {
-            vramGb = SafeRender.EffectiveVramGB;
-            if (SafeRender.FreeVramMeasured) vramGb = Math.Min(vramGb, SafeRender.FreeVramGB);
-        }
-        catch
-        {
-            return 512;   // 显存探测异常:退回原来的固定分块(保守),绝不因为"探测失败"就中断补帧
-        }
         double budgetMiB = vramGb * 1024.0 / Math.Max(1, concurrency) * VramSafety;
 
+        // 核显 2 秒 WDDM TDR 防护：大于 512×512 时禁止放行整帧，并将分块边长额外封顶在 512，
+        // 避免 1080p 整帧单次推理超时触发 0x887A0006 DEVICE_HUNG 整进程熔断。
+        bool allowWholeFrame = !integrated || (w <= IntegratedMaxSide && h <= IntegratedMaxSide);
         // ① 先试整帧:放得下就用整帧(最快,而且没有分块边界)
-        if (TileFixedMiB + WholeMiBPerMp * (w * (double)h / 1e6) <= budgetMiB) return 0;
+        if (allowWholeFrame && TileFixedMiB + WholeMiBPerMp * (w * (double)h / 1e6) <= budgetMiB) return 0;
 
-        // ② 整帧放不下:从大到小挑第一个放得下的块。面积按"块边长 + 两侧边距"(RunTiled 实际喂给模型的尺寸)
+        // ② 整帧放不下(或核显大图禁用整帧):从大到小挑第一个放得下的块。面积按"块边长 + 两侧边距"(RunTiled 实际喂给模型的尺寸)
         //    估算;块边长必须是 4 的倍数(RIFE 输入要求),候选全是 4 的倍数。
-        for (int t = 2048; t >= MinTile; t /= 2)
+        int startTile = integrated ? IntegratedMaxSide : 2048;
+        for (int t = startTile; t >= MinTile; t /= 2)
         {
             double side = t + 2.0 * TileMargin;
             if (TileFixedMiB + TiledMiBPerMp * (side * side / 1e6) <= budgetMiB) return t;
         }
         return MinTile;
+    }
+
+    // 文件路线以净块作步长。先给两侧上下文留位，4 对齐后的整块才能始终放进核显的单次推理上限。
+    internal static int ResolveFileTile(int w, int h, int concurrency, double vramGb, bool integrated)
+    {
+        int tile = ResolveInterpTile(w, h, concurrency, vramGb, integrated);
+        return integrated ? Math.Min(tile, (IntegratedMaxSide & ~3) - 2 * TileMargin) : tile;
     }
 
     /// <summary>分块插帧:tile×tile 块 + 边缘余量(margin)防接缝;块尺寸取 4 的倍数(RIFE 输入要求),越界用边缘像素填充。

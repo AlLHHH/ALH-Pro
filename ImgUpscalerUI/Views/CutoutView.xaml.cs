@@ -102,7 +102,19 @@ public sealed partial class CutoutView : UserControl
         PreDenoiseCheck.Checked += (_, _) => SetPreDenoiseLevelEnabled(true);
         PreDenoiseCheck.Unchecked += (_, _) => SetPreDenoiseLevelEnabled(false);
         SetPreDenoiseLevelEnabled(PreDenoiseCheck.IsChecked == true);
+        if (ModelMissingText != null)
+            ModelMissingText.Text = $"安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 {CurrentSetupFileName()} 覆盖安装修复（不会丢失设置与输出文件）";
         UpdateModelMissingBar();
+    }
+
+    /// <summary>按当前程序集版本生成完整安装包文件名，避免硬编码旧版本号。</summary>
+    private static string CurrentSetupFileName()
+    {
+        var v = typeof(CutoutView).Assembly.GetName().Version;
+        int major = v?.Major ?? 1;
+        int minor = v?.Minor ?? 5;
+        int build = v?.Build is >= 0 ? v.Build : 0;
+        return $"ALHPro_v{major}.{minor}.{build}_Setup.exe";
     }
 
     /// <summary>模型缺失提示条:当前选中的模型文件不存在时显示(含解决办法),存在时隐藏。</summary>
@@ -115,7 +127,7 @@ public sealed partial class CutoutView : UserControl
             bool missing = EngineService.FindCutoutModel(m.FileName) == null;
             ModelMissingBar.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
             if (missing)
-                ModelMissingText.Text = $"未找到「{m.Label}」({m.FileName}) — 安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 ALHPro_v1.5.0_Setup.exe 覆盖安装修复(不会丢失设置与输出文件);也可换用其它已安装的模型";
+                ModelMissingText.Text = $"未找到「{m.Label}」({m.FileName}) — 安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 {CurrentSetupFileName()} 覆盖安装修复(不会丢失设置与输出文件);也可换用其它已安装的模型";
         }
         catch
         {
@@ -297,9 +309,11 @@ public sealed partial class CutoutView : UserControl
     // ---------- 参数记忆 ----------
     private sealed class CutoutSettings
     {
+        public int SettingsVersion { get; set; } = 0;
         public bool Remember { get; set; }
         public bool SelectedOnly { get; set; }
         public int Model { get; set; }
+        public string ModelKey { get; set; } = "";
         public int Gpu { get; set; }
         public int Fg { get; set; }
         public int Bg { get; set; }
@@ -327,21 +341,33 @@ public sealed partial class CutoutView : UserControl
             RememberCheck.IsChecked = d.Remember;
             if (!d.Remember) return;
             SelectedOnlyCheck.IsChecked = d.SelectedOnly;
-            // 【2026-09-27 移除「ISNet 动漫」· 老存档三种下标都要迁,少迁一个就是"静默换模型"】
-            //   旧顺序:0 birefnet-lite / 1 birefnet / 2 isnet-general-use / 3 isnet-anime / 4 u2net / 5 u2netp
-            //   新顺序:0 birefnet-lite / 1 birefnet / 2 isnet-general-use / 3 u2net      / 4 u2netp
-            //   ⇒ 旧 3(已下线的 ISNet 动漫)→ 2(ISNet 精细边缘,同族的 1024 模型);
-            //     旧 4(u2net 通用)      → 3(**必须迁**,不然同一序号会变成 u2netp 轻量);
-            //     旧 5(u2netp 轻量)     → 4(**必须迁**,不然 5 越界 → 掉进下面的越界兜底 = 0 = BiRefNet 高精度,
-            //                              一个慢得多的模型,用户什么都没改却突然变慢)。
-            //   只迁这三个;0/1/2 含义未变。
-            int modelBefore = d.Model;
-            d.Model = d.Model switch { 3 => 2, 4 => 3, 5 => 4, _ => d.Model };
-            if (d.Model != modelBefore)
-                AppLogger.Info($"[抠图] 存档里的模型下标已迁移(2026-09-27 下线「ISNet 动漫」):"
-                    + $"{modelBefore} → {d.Model}(新列表:{string.Join(" / ", System.Linq.Enumerable.Select(CutoutService.Models, m => m.Key))})");
-            if (d.Model is >= 0 && d.Model < CutoutService.Models.Length) ModelCombo.SelectedIndex = d.Model;
-            else ModelCombo.SelectedIndex = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1);
+            // 优先按稳定 ModelKey 定位；仅当旧存档缺少 ModelKey 且版本 < 2 时，
+            // 只把明确属于旧 6 项表的索引 5(u2netp) 迁移为 4，绝不对 3/4 无条件左移（避免把现行 3/4 免费模型改错）。
+            int resolvedModel = -1;
+            if (!string.IsNullOrWhiteSpace(d.ModelKey))
+            {
+                resolvedModel = Array.FindIndex(CutoutService.Models,
+                    m => string.Equals(m.Key, d.ModelKey, StringComparison.Ordinal));
+            }
+            if (resolvedModel < 0)
+            {
+                int modelBefore = d.Model;
+                if (string.IsNullOrWhiteSpace(d.ModelKey) && d.SettingsVersion < 2 && d.Model == 5)
+                    d.Model = 4;
+                if (d.Model != modelBefore)
+                    AppLogger.Info($"[抠图] 旧存档越界模型下标已迁移:{modelBefore} → {d.Model}(现行列表:{string.Join(" / ", System.Linq.Enumerable.Select(CutoutService.Models, m => m.Key))})");
+                if (d.Model is >= 0 && d.Model < CutoutService.Models.Length)
+                    resolvedModel = d.Model;
+            }
+            if (resolvedModel >= 0)
+            {
+                _lastFreeModelIdx = resolvedModel;
+                ModelCombo.SelectedIndex = resolvedModel;
+            }
+            else
+            {
+                ModelCombo.SelectedIndex = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1);
+            }
             // 计算设备已在全局设置(AppSettings),页面不再恢复旧 Gpu 值
             if (d.Fg is >= 0 and <= 255) FgSlider.Value = d.Fg;
             if (d.Bg is >= 0 and <= 255) BgSlider.Value = d.Bg;
@@ -369,11 +395,14 @@ public sealed partial class CutoutView : UserControl
         if (_suppressEvents) return;   // 【修复】构造器/加载期间抑制保存,防止默认值覆盖用户设置
         try
         {
+            int modelIdx = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1);
             var d = new CutoutSettings
             {
+                SettingsVersion = 2,
                 Remember = RememberCheck.IsChecked == true,
                 SelectedOnly = SelectedOnlyCheck.IsChecked == true,
-                Model = Math.Clamp(_lastFreeModelIdx, 0, CutoutService.Models.Length - 1),
+                Model = modelIdx,
+                ModelKey = CutoutService.Models[modelIdx].Key,
                 Fg = (int)FgSlider.Value,
                 Bg = (int)BgSlider.Value,
                 Feather = (int)FeatherSlider.Value,
@@ -806,7 +835,7 @@ public sealed partial class CutoutView : UserControl
         var cutModel = CutoutService.GetModel(CutoutService.Models[Math.Clamp(ModelCombo.SelectedIndex, 0, CutoutService.Models.Length - 1)].Key);
         if (EngineService.FindCutoutModel(cutModel.FileName) == null)
         {
-            await ShowErrorAsync($"未找到抠图模型「{cutModel.Label}」({cutModel.FileName}) — 安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 ALHPro_v1.5.0_Setup.exe 覆盖安装修复(不会丢失设置与输出文件);或换用其它已安装的模型");
+            await ShowErrorAsync($"未找到抠图模型「{cutModel.Label}」({cutModel.FileName}) — 安装包已内置全部免费抠图模型，如文件缺失或被安全软件误删，请重新运行 {CurrentSetupFileName()} 覆盖安装修复(不会丢失设置与输出文件);或换用其它已安装的模型");
             return;
         }
         // 预处理(抠图前降噪/超分 2x)固定走 CPU,依赖可选组件 waifu2x:开启时在 _running=true 之前预检,
@@ -816,13 +845,13 @@ public sealed partial class CutoutView : UserControl
             var waifuExe = EngineService.FindWaifu2x();
             if (waifuExe == null)
             {
-                await ShowErrorAsync("已开启「抠图前降噪 / 抠图前超分 2x」预处理，但未找到所需的 waifu2x 引擎(engines\\waifu2x 缺失) — 请关闭预处理，或重新运行 ALHPro_v1.5.0_Setup.exe 完整安装包修复引擎文件");
+                await ShowErrorAsync($"已开启「抠图前降噪 / 抠图前超分 2x」预处理，但未找到所需的 waifu2x 引擎(engines\\waifu2x 缺失) — 请关闭预处理，或重新运行 {CurrentSetupFileName()} 完整安装包修复引擎文件");
                 return;
             }
             var waifuModelDir = Path.Combine(Path.GetDirectoryName(waifuExe)!, "models-cunet");
             if (!Directory.Exists(waifuModelDir))
             {
-                await ShowErrorAsync("已开启「抠图前降噪 / 抠图前超分 2x」预处理，但缺少 waifu2x 模型 models-cunet — 请关闭预处理，或重新运行 ALHPro_v1.5.0_Setup.exe 完整安装包修复模型文件");
+                await ShowErrorAsync($"已开启「抠图前降噪 / 抠图前超分 2x」预处理，但缺少 waifu2x 模型 models-cunet — 请关闭预处理，或重新运行 {CurrentSetupFileName()} 完整安装包修复模型文件");
                 return;
             }
         }
@@ -880,6 +909,8 @@ public sealed partial class CutoutView : UserControl
         var bgThreshold = (int)BgSlider.Value;
         var featherRadius = (int)FeatherSlider.Value;
         var edgeStrength = (int)EdgeSlider.Value;
+        var morphStrength = (int)MorphSlider.Value;
+        var autoThreshold = AutoThresholdCheck.IsChecked == true;
         var preDenoise = PreDenoiseCheck.IsChecked == true;
         var preDenoiseLevel = Math.Max(1, Math.Min(3, PreDenoiseLevelCombo.SelectedIndex + 1));   // 防护:combo 无选中(-1)时按 1 档,不越界
         var preUpscale = PreUpscaleCheck.IsChecked == true;
@@ -991,8 +1022,8 @@ public sealed partial class CutoutView : UserControl
                     using var pending = new PendingImageOutput(outDir);
                     await CutoutService.CutoutAsync(srcPath, pending.TempPath, modelKey,
                         fgThreshold, bgThreshold, featherRadius, edgeStrength, CutoutGpuId,
-                        morphStrength: (int)MorphSlider.Value,
-                        autoThreshold: AutoThresholdCheck.IsChecked == true,
+                        morphStrength: morphStrength,
+                        autoThreshold: autoThreshold,
                         progress: progress, ct: ct);
                     outPath = await pending.PublishAsync(outPath, ct);
                 }
@@ -1188,7 +1219,7 @@ private async Task ShowModelHelp_ClickImpl(object sender, Microsoft.UI.Xaml.Rout
             Text =
                 "抠图模型已内置在安装包中，不需要单独下载。按下面步骤修复:\n\n" +
                 "① 完全退出 ALH Pro:关闭主窗口后，再检查右下角托盘图标，右键退出。\n\n" +
-                "② 重新运行 ALHPro_v1.5.0_Setup.exe 完整版安装包，直接点「下一步」覆盖安装。\n" +
+                $"② 重新运行 {CurrentSetupFileName()} 完整版安装包，直接点「下一步」覆盖安装。\n" +
                 "　 无需卸载，设置、预设与输出文件都不会丢失。\n\n" +
                 "③ 如果程序目录 engines\\rembg 下的模型文件被安全软件隔离/删除，\n" +
                 "　 请先从安全软件隔离区恢复或把程序目录加入信任，再重新运行安装包覆盖安装。\n\n" +

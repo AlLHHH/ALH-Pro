@@ -101,9 +101,14 @@ public static class IO_RETRY
     /// <paramref name="log"/> 是宿主的日志出口(可为空);<paramref name="op"/> 必须可重复执行
     /// (复制/改名/删除这类幂等动作)。</summary>
     public static void Run(string action, string path, Action op, Action<string>? log = null)
+        => Run(action, path, op, log, CancellationToken.None);
+
+    /// <summary>取消会中断退避，且不会再启动下一次文件操作。已成功的原子替换仍按成功返回。</summary>
+    public static void Run(string action, string path, Action op, Action<string>? log, CancellationToken ct)
     {
         for (int attempt = 1; ; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
                 op();
@@ -116,8 +121,66 @@ public static class IO_RETRY
                     throw new IOException(DescribeGiveUp(action, path, ex), ex);
                 // 首次撞上就落一行(带动作/路径/HResult):以后再看诊断包能直接数出"这台机器上有多少次瞬时占用"。
                 if (attempt == 1) log?.Invoke(DescribeTransient(action, path, attempt, ex));
-                Thread.Sleep(DelayMsFor(attempt));
+                if (ct.CanBeCanceled) ct.WaitHandle.WaitOne(DelayMsFor(attempt));
+                else Thread.Sleep(DelayMsFor(attempt));
             }
         }
+    }
+}
+
+/// <summary>单帧预读与单帧回写。仅流水线主循环调度，取走任务后再等待，避免清理时重复报告同一异常。</summary>
+public sealed class FrameIoTasks
+{
+    private Task? _read, _write;
+
+    public void StartRead(Action read, CancellationToken ct)
+    {
+        if (_read != null) throw new InvalidOperationException("前一帧尚未读取完毕");
+        _read = Task.Run(read, ct);
+    }
+
+    public void StartWrite(Action write, CancellationToken ct)
+    {
+        if (_write != null) throw new InvalidOperationException("前一帧尚未写入完毕");
+        _write = Task.Run(write, ct);
+    }
+
+    public Task FinishWriteAsync()
+    {
+        Task task = _write ?? Task.CompletedTask;
+        _write = null;
+        return task;
+    }
+
+    private Task FinishReadAsync()
+    {
+        Task task = _read ?? Task.CompletedTask;
+        _read = null;
+        return task;
+    }
+
+    /// <summary>每帧都检查回写结果，包括画面未变、无需再写的帧。暂停回调可能先于进程暂停标志生效。</summary>
+    public async Task BeforeFrameAsync(Func<Task>? pause, CancellationToken ct)
+    {
+        if (_write is { IsCompleted: true }) await FinishWriteAsync().ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        await FinishReadAsync().ConfigureAwait(false);
+        // 预读可能因文件占用而等待。取回它之后，再检查这段时间里发生的写错误和暂停请求。
+        if (_write is { IsCompleted: true }) await FinishWriteAsync().ConfigureAwait(false);
+        Task resume = pause?.Invoke() ?? Task.CompletedTask;
+        if (!resume.IsCompletedSuccessfully) await FinishWriteAsync().ConfigureAwait(false);
+        await resume.WaitAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>主循环异常退出时等待读写释放缓冲区，记录并发错误，保留主异常。</summary>
+    public async Task DrainAfterErrorAsync(Action<string, Exception> log)
+    {
+        try { await FinishWriteAsync().ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { log("后台写帧失败", ex); }
+        try { await FinishReadAsync().ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { log("后台读帧失败", ex); }
     }
 }

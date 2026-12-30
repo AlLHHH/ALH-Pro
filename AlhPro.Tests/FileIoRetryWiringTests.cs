@@ -194,9 +194,12 @@ public class FileIoRetryWiringTests
                 i += needle.Length;
             }
         }
-        // 扫到的数量下限 = 接线层的 2 处(复制/改名)+ 4 处"同行 try"的尽力而为拷贝;
-        // 低于这个数说明掩码/定位写坏了,这条契约在放水,必须变红。
-        Assert.True(checkedCalls >= 6, $"只扫到 {checkedCalls} 处裸拷贝 —— 扫描范围不对,这条契约在放水");
+        // 原有六处中，补回的原图和转码失败兜底都已接入重试，逐个检查这两个落点。
+        string tempo = Slice(live, "private static async Task<(int frameCount, double outFps)> RunTempoResampleAsync(",
+            "double fps = written > 1");
+        Assert.Equal(2, CountOccurrences(tempo, "RetryFileCopy(slotSrc[j], dst);"));
+        Assert.DoesNotContain("File.Copy(", tempo);
+        Assert.True(checkedCalls >= 4, $"只扫到 {checkedCalls} 处裸拷贝，扫描范围不对");
     }
 
     /// <summary>★ 引擎侧"每对帧暂存进 layer_in"的两个拷贝也必须在同一层重试。

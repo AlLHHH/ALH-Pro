@@ -489,24 +489,22 @@ public static class VulkanCheck
         return AlhPro.Core.GpuVisibility.FilterActiveRegistryNames(raw, present, eng, dxgi);
     }
 
-    /// <summary>判断本机【主独立显卡】驱动是否过旧(会有硬件加速不可用/性能退化)。基于注册表驱动版本
-    /// (NVIDIA/AMD/Intel 都能读到)。返回 true 且 out 给出可读提示。阈值保守,避免误伤:
-    /// NVIDIA:硬编(nvenc)需 ≥610.00;AMD:Vulkan 需较新;Intel Arc:需较新。</summary>
+    /// <summary>判断本机【主独立显卡】驱动是否过旧(会有硬件加速不可用/性能退化)。
+    /// 直接消费结构化 <see cref="GpuInfo.GetActiveRegistryAdapters"/>，杜绝幽灵旧卡子串误配与同名错位。
+    /// 返回 true 且 out 给出可读提示。阈值保守,避免误伤。</summary>
     private static bool DriverTooOld(out string hint)
+        => DriverTooOld(GpuInfo.GetActiveRegistryAdapters(), out hint);
+
+    private static bool DriverTooOld(System.Collections.Generic.IReadOnlyList<GpuInfo.RegistryGpuEntry> activeEntries, out string hint)
     {
         hint = "";
         try
         {
-            var names = GpuInfo.GetAdapterNames();
-            var vers = GpuInfo.GetDriverVersions();
-            if (names.Count == 0 || names.Count != vers.Count) return false;
-            var active = GetActiveRegistryNames(names);
-            for (int i = 0; i < names.Count; i++)
+            foreach (var entry in activeEntries)
             {
-                var n = names[i];
-                var v = vers[i];
+                var n = entry.Name;
+                var v = entry.DriverVersion;
                 if (string.IsNullOrWhiteSpace(v)) continue;
-                if (active.Count > 0 && !AlhPro.Core.GpuVisibility.ContainsName(active, n)) continue;
                 if (n.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
                 {
                     // 注册表驱动形如 32.0.15.6070 → 对外 560.70。阈值保守(仅提示很旧的驱动,避免误伤正常机器):
@@ -624,11 +622,13 @@ public static class VulkanCheck
     /// 末尾给「建议使用哪个设备」+「此设备可能遇到的问题」。</summary>
     private static string BuildReport(bool gpuOk, System.Collections.Generic.List<(int, string)> devices, string err)
     {
-        var rawRegNames = GpuInfo.GetAdapterNames();
+        var rawEntries = GpuInfo.GetRegistryAdapters();
+        var rawRegNames = rawEntries.Select(e => e.Name).ToList();
         var engineNameList = devices.Select(d => d.Item2).ToList();
         var dxgiNameList = new System.Collections.Generic.List<string>();
         try { foreach (var a in EngineService.HardwareDxgiAdapters()) dxgiNameList.Add(a.Name); } catch { }
-        var regNames = GetActiveRegistryNames(rawRegNames, engineNameList, dxgiNameList);
+        var activeEntries = GpuInfo.GetActiveRegistryAdapters(rawEntries, engineNameList, dxgiNameList);
+        var regNames = activeEntries.Select(e => e.Name).ToList();
         if (regNames.Count == 0) regNames = rawRegNames;
         bool hasIntel = false, hasAmd = false, hasNvidia = false;
         void Mark(string n)
@@ -652,7 +652,7 @@ public static class VulkanCheck
             sb.Append("结论:⚠️ Vulkan 加速不可用(常见原因:显卡驱动刚升级、还没重启电脑),但 ONNX/DirectML 可用 —— 图片放大、抠图、视频超分与补帧仍由显卡处理。只有 Real-CUGAN 动漫超分(仅 ncnn-Vulkan)与 ncnn 补帧暂时用不了。建议:重启电脑后点「重新检测」。\n");
         else if (!gpuOk)
             sb.Append("结论:❌ 未检测到可用显卡(GPU):本机只能 CPU 软件计算,图片放大/抠图可用,视频超分与补帧会非常慢。建议:更新显卡驱动(需支持 Vulkan),或确认显卡未被禁用。\n");
-        else if (DriverTooOld(out string driverHint))
+        else if (DriverTooOld(activeEntries, out string driverHint))
             sb.Append("结论:⚠️ 本机显卡可用,但显卡驱动偏旧(").Append(driverHint).Append(")。较新的显卡/引擎特性可能不可用,若处理中出现黑屏/进程退出/硬编失败,建议更新显卡驱动到最新版。\n");
         else if (HasRiskyGpu(out string riskyGpuMsg) && riskyGpuMsg.StartsWith("核显", StringComparison.Ordinal))
             sb.Append("结论:已识别核显，可使用通过检测的功能。核显与系统共享内存，补帧和超分需分别检测。建议先预览短片，备用引擎可能较慢。\n");
@@ -721,16 +721,14 @@ public static class VulkanCheck
         }
         catch { }
 
-        // 显卡驱动版本(NVIDIA/AMD/Intel 都从注册表读,只展示当前活跃显卡,不再列出早已拔除的历史旧卡驱动)
+        // 显卡驱动版本(NVIDIA/AMD/Intel 都从同一份结构化活跃记录读,彻底避免幽灵旧卡子串误配与同名错位)
         try
         {
-            var drv = GpuInfo.GetDriverVersions();
             var drvPairs = new System.Collections.Generic.List<string>();
-            for (int i = 0; i < drv.Count && i < rawRegNames.Count; i++)
+            foreach (var entry in activeEntries)
             {
-                if (drv[i].Length == 0) continue;
-                if (regNames.Count > 0 && !AlhPro.Core.GpuVisibility.ContainsName(regNames, rawRegNames[i])) continue;
-                drvPairs.Add($"{rawRegNames[i]} 驱动 {drv[i]}");
+                if (string.IsNullOrWhiteSpace(entry.DriverVersion)) continue;
+                drvPairs.Add($"{entry.Name} 驱动 {entry.DriverVersion}");
             }
             if (drvPairs.Count > 0)
                 sb.Append("显卡驱动:").Append(string.Join(" / ", drvPairs)).Append('\n');

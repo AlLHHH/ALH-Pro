@@ -110,6 +110,25 @@ public class AuditFixUiTests
         Assert.Contains("SidebarDiagnosticButton.IsEnabled = true;", fn);
     }
 
+    [Theory]
+    [InlineData("coffee_qr.jpg", "FFD8FF")]
+    [InlineData("ifdian_logo.png", "89504E470D0A1A0A")]
+    public void Sponsor_assets_ship_in_both_build_and_publish(string name, string signature)
+    {
+        string relative = @"Assets\" + name;
+        byte[] source = File.ReadAllBytes(Path.Combine(RepoRoot, "ImgUpscalerUI", "Assets", name));
+        Assert.True(source.AsSpan().StartsWith(Convert.FromHexString(signature)));
+        var project = System.Xml.Linq.XDocument.Parse(Read("ImgUpscalerUI", "ImgUpscalerUI.csproj"));
+        var item = Assert.Single(project.Descendants("Content").Where(e => (string?)e.Attribute("Include") == relative));
+        Assert.Equal("PreserveNewest", (string?)item.Attribute("CopyToOutputDirectory"));
+        Assert.Equal("PreserveNewest", (string?)item.Attribute("CopyToPublishDirectory"));
+        foreach (var script in new[] { "deploy.ps1", "打包.ps1" })
+            if (File.Exists(Path.Combine(RepoRoot, script))) Assert.Contains(relative, Read(script));
+        string coffee = Slice(Read("ImgUpscalerUI", "Views", "MainPage.xaml.cs"),
+            "private void ShowCoffeeCard()", "private void ShowCardPopup(");
+        Assert.Contains(name, coffee);
+    }
+
     [Fact]
     public void B4_sponsor_card_hides_missing_qr_and_never_shows_developer_placeholder()
     {

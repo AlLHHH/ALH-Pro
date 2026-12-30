@@ -202,7 +202,7 @@ public class NcnnProbeHonestyTests
     {
         string code = CodeOnly(ReadRepoFile("ImgUpscalerUI", EngineCs));
         int probe = code.IndexOf("public static async Task<bool> EnsureNcnnProbeAsync(", StringComparison.Ordinal);
-        int gate = code.IndexOf("if (VramTooLowForProductionProbe(out double freeGb, out double needGb))", probe, StringComparison.Ordinal);
+        int gate = code.IndexOf("if (VramTooLowForProductionProbe(gpuId, out double freeGb, out double needGb))", probe, StringComparison.Ordinal);
         int firstProbeLog = code.IndexOf("首次真机探测(生产帧尺寸 1080×1920", probe, StringComparison.Ordinal);
         int save = code.IndexOf("SaveNcnnVerdict(engine, gpuId, model, ok,", probe, StringComparison.Ordinal);
         Assert.True(gate > probe, "探测前必须有空闲显存闸");
@@ -216,11 +216,12 @@ public class NcnnProbeHonestyTests
         Assert.DoesNotContain("SaveNcnnVerdict", gateBlock);                                 // 不许落盘
         // 闸门判据本体:测不到就不闸;只在"真测到且低于下限"时跳过
         string helper = Block(ReadRepoFile("ImgUpscalerUI", EngineCs),
-            "private static bool VramTooLowForProductionProbe(out double freeGb, out double needGb)",
+            "private static bool VramTooLowForProductionProbe(int gpuId, out double freeGb, out double needGb)",
             "public static string NcnnProbeCacheFilePath => NcnnProbeCacheFile;");
         string helperCode = CodeOnly(helper);
-        Assert.Contains("if (!SafeRender.FreeVramMeasured) return false;", helperCode);
-        Assert.Contains("freeGb = SafeRender.FreeVramGB;", helperCode);
+        Assert.Contains("SafeRender.GetVramSnapshotForGpu(gpuId, refreshFree: true)", helperCode);
+        Assert.Contains("if (!gpu.FreeGb.HasValue) return false;", helperCode);
+        Assert.Contains("freeGb = gpu.FreeGb.Value;", helperCode);
         Assert.Contains("return freeGb < ProductionProbeMinFreeVramGB;", helperCode);
         // 给用户的那句话:说清为什么 + 怎么办,而且不许说成"不可用"
         // (1.5 = EngineService.ProductionProbeMinFreeVramGB;测试项目引用不到 App 程序集,

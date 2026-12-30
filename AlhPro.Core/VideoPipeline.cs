@@ -10,6 +10,18 @@ namespace AlhPro.Core;
 /// </summary>
 public static class VideoPipeline
 {
+    /// <summary>未指定目标帧率时，内容模式按有效帧率，已重采样的时间轴按覆盖帧率。
+    /// 仅原始时间轴可以用原片首末时间戳之差还原帧率。</summary>
+    public static double InterpolationRate(bool contentMode, bool resampled, double inputFps, double effectiveFps,
+        long sourceCount, double sourceSpan, int multiplier)
+    {
+        if (contentMode) return effectiveFps * multiplier;
+        if (resampled) return inputFps * multiplier;
+        return sourceCount > 1 && sourceSpan > 0
+            ? (sourceCount - 1) * (double)multiplier / sourceSpan
+            : effectiveFps * multiplier;
+    }
+
     // ===== 阶段顺序的判据**只有一处**(2026-09-16 清理)=====
     // 【本次删掉了什么】这里曾有一条旧的回退链:`const bool UpscaleFirstEnabled = false` + 纯函数
     // `UpscaleRunsFirst(...)`(因常量恒 false ⇒ **恒返回"旧顺序"**),外加一段**零调用点**的重复判据
@@ -260,6 +272,57 @@ public static class VideoPipeline
             if (k >= 0 && k < durs.Count && k < i) durs[k] += durs[i];
             durs.RemoveAt(i);
         }
+    }
+
+    /// <summary>从去重后的实际 PTS 间隔还原 CFR 源序号。不把非整格时间轴强行吸附到 CFR。</summary>
+    public static List<int>? KeptCfrIndices(IReadOnlyList<double>? durations, int count, double fps)
+    {
+        if (durations == null || count < 2 || durations.Count != count || !double.IsFinite(fps) || fps <= 0)
+            return null;
+        var kept = new List<int>(count);
+        double elapsed = 0;
+        foreach (double duration in durations)
+        {
+            double position = elapsed * fps;
+            double index = Math.Round(position);
+            if (!double.IsFinite(duration) || duration <= 0 || !double.IsFinite(index)
+                || index >= int.MaxValue || Math.Abs(position - index) > .1
+                || (kept.Count > 0 && index <= kept[^1])) return null;
+            kept.Add((int)index);
+            elapsed += duration;
+        }
+        return kept;
+    }
+
+    /// <summary>在保留帧之间补回被删的源帧。切点用保留序列的右帧下标表示；
+    /// 到达右帧原始时刻之前只使用左帧，不向插帧引擎提交跨镜头帧对。</summary>
+    public static IEnumerable<(int Left, double Fraction)> RestoreSlots(
+        IReadOnlyList<int> kept, IReadOnlySet<int>? rightCuts)
+    {
+        if (kept.Count == 0) yield break;
+        if (kept[0] != 0) throw new ArgumentException("源序号必须从零开始", nameof(kept));
+        for (int i = 0; i < kept.Count - 1; i++)
+        {
+            if (kept[i + 1] <= kept[i]) throw new ArgumentException("源序号必须严格递增", nameof(kept));
+            int gap = kept[i + 1] - kept[i];
+            bool hold = rightCuts?.Contains(i + 1) == true;
+            for (int step = 0; step < gap; step++)
+                yield return (i, hold ? 0 : step / (double)gap);
+        }
+        yield return (kept.Count - 1, 0);
+    }
+
+    /// <summary>末帧的额外副本共享末帧剩余时长。补尾、裁尾都不能改变此前任一帧的起点。</summary>
+    public static void FitFrameDurations(List<double> durations, double seconds, int count, bool preserveStarts)
+    {
+        if (count <= 0 || durations.Count == 0) throw new ArgumentOutOfRangeException(nameof(count));
+        if (durations.Count > count) durations.RemoveRange(count, durations.Count - count);
+        FitFrameDurations(durations, seconds, preserveStarts);
+        int copies = count - durations.Count + 1;
+        if (copies <= 1) return;
+        double slice = durations[^1] / copies;
+        durations[^1] = slice;
+        while (durations.Count < count) durations.Add(slice);
     }
 
     /// <summary>直通时保留每个有效的源帧起点，只把剩余时长留给末帧。重排过的时间轴按比例校准。</summary>

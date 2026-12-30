@@ -280,7 +280,7 @@ public class WeakDeviceJudgementTests
         Assert.Contains("GpuEverConfirmed = GpuEverConfirmed,", settings);
 
         string vv = CodeOnly(ReadRepoFile("ImgUpscalerUI", "Views", "VideoView.xaml.cs"));
-        Assert.Contains("bool weakDevice = SafeRender.NeedsStartCardForWeakDevice && FastModeCheck.IsChecked != true;", vv);
+        Assert.Contains("bool weakDevice = SafeRender.NeedsStartCardForWeakDevice && !fastModeNow;", vv);
         Assert.DoesNotContain("bool weakDevice = SafeRender.IsWeakDevice", vv);
         Assert.Contains("bool weak = SafeRender.IsWeakDevice && FastModeCheck.IsChecked != true;", vv);   // 黄字口径不变
     }

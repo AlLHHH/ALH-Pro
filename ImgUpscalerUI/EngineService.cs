@@ -197,17 +197,20 @@ public static partial class EngineService
         catch { }
     }
 
-    /// <summary>取已缓存的 ncnn 可用性结论。null = 没测过(调用方回退保守启发式)。
+    /// <summary>取已缓存的 ncnn 可用性结论。null = 没测过(或同编号 GPU 已换卡导致旧结论失效,调用方回到未测状态)。
     /// 首次调用把落盘结论合并进进程内,之后纯内存查表(零 I/O)。全程 try/catch:缓存坏了绝不能影响处理。</summary>
     public static bool? TryGetNcnnVerdict(string engine, int gpuId, string? model = null)
     {
         var key = NcnnVerdictKey(engine, gpuId, model);
+        string currentDevice = SafeDeviceName(gpuId);
         try
         {
             lock (_ncnnVerdictLock)
             {
                 EnsureNcnnVerdictsLoaded_NoLock();
-                return _ncnnVerdicts.TryGetValue(key, out var e) ? e.Ok : (bool?)null;
+                if (!_ncnnVerdicts.TryGetValue(key, out var e) || e == null) return null;
+                if (!AlhPro.Core.NcnnVerdictKey.DeviceMatches(e.Device, currentDevice)) return null;
+                return e.Ok;
             }
         }
         catch { return null; }
@@ -295,13 +298,14 @@ public static partial class EngineService
     /// <summary>生产帧尺寸探测前的空闲显存闸(依据见 <see cref="ProductionProbeMinFreeVramGB"/>)。
     /// 返回 true = 明显不足、这次不跑;out 参数同时给出读数与下限(日志/报告要如实写出数字)。
     /// **读不到空闲显存(AMD/Intel,FreeVramMeasured=false)一律返回 false(不闸)**:不许把"未知"当"不足"。</summary>
-    private static bool VramTooLowForProductionProbe(out double freeGb, out double needGb)
+    private static bool VramTooLowForProductionProbe(int gpuId, out double freeGb, out double needGb)
     {
         freeGb = 0; needGb = ProductionProbeMinFreeVramGB;
         try
         {
-            if (!SafeRender.FreeVramMeasured) return false;      // 测不到 ⇒ 不拿未知当不足
-            freeGb = SafeRender.FreeVramGB;
+            var gpu = SafeRender.GetVramSnapshotForGpu(gpuId, refreshFree: true);
+            if (!gpu.FreeGb.HasValue) return false;
+            freeGb = gpu.FreeGb.Value;
             return freeGb < ProductionProbeMinFreeVramGB;
         }
         catch { return false; }
@@ -643,8 +647,7 @@ public static partial class EngineService
         // 同会话内重试必须仍然有效(把"没探过"当"探过了"会当场违背那句提示)。
         // 【2026-11-12】先重读一次空闲显存:缓存是"启动时那一次"的读数,几分钟后早已无意义
         // (RTX 5060 Ti 那台机启动时 0.2GB,整个任务因此被误判走在 ONNX 上)。
-        SafeRender.RefreshFreeVram();
-        if (VramTooLowForProductionProbe(out double freeGb, out double needGb))
+        if (VramTooLowForProductionProbe(gpuId, out double freeGb, out double needGb))
         {
             string reason = AlhPro.Core.NcnnProbeWording.VramShortfallReason(freeGb, needGb);
             NoteNotConcluded(engine, gpuId, reason);
@@ -887,6 +890,7 @@ public static partial class EngineService
         return $"rife:{id}:{AlhPro.Core.NcnnVerdictKey.SizeBucket(area)}:{model}";
     }
 
+    /// <summary>同步校验 TryGetNcnnVerdict 内的设备名核对（SaveNcnnVerdict 始终落盘 SafeDeviceName(gpuId)）。</summary>
     internal static bool CachedRifeRejected(string exe, string model, int gpuId, int width, int height)
         => TryGetNcnnVerdict(RifeProbeKey(exe, model, width, height), gpuId) == false;
 
@@ -903,15 +907,61 @@ public static partial class EngineService
     /// 键现在是 engine|gpu|model,所以"能不能用"必须汇总而不是查单一键:
     /// 只要有一支模型实测不可用 → false(保守);全部已测模型都通过 → true;一支都没测过 → null(交给启发式)。
     /// 旧键(无模型段)读不到 = 未测 → 首次处理自动重测,符合"结论按模型算"的语义。</summary>
-    /// <summary>把进程内探测结论转成 Core 判定用的条目(键/是否通过/时间戳)。</summary>
-    private static System.Collections.Generic.List<AlhPro.Core.NcnnModelVerdicts.Entry> NcnnVerdictEntries()
+    private static int? TryParseGpuIdFromVerdictKey(string key)
+    {
+        int p1 = key.IndexOf('|');
+        if (p1 < 0) return null;
+        int p2 = key.IndexOf('|', p1 + 1);
+        if (p2 <= p1 + 1) return null;
+        return int.TryParse(key.AsSpan(p1 + 1, p2 - p1 - 1), out int id) ? id : null;
+    }
+
+    /// <summary>按指定 gpuId 与当前设备名过滤进程内探测结论（锁外取设备名，避免换卡后旧条目误导路由）。</summary>
+    private static System.Collections.Generic.List<AlhPro.Core.NcnnModelVerdicts.Entry> NcnnVerdictEntries(int gpuId, string currentDevice)
     {
         var list = new System.Collections.Generic.List<AlhPro.Core.NcnnModelVerdicts.Entry>();
         lock (_ncnnVerdictLock)
         {
             EnsureNcnnVerdictsLoaded_NoLock();
             foreach (var kv in _ncnnVerdicts)
-                if (kv.Value != null) list.Add(new AlhPro.Core.NcnnModelVerdicts.Entry(kv.Key, kv.Value.Ok, kv.Value.At));
+            {
+                if (kv.Value == null) continue;
+                int? keyGpu = TryParseGpuIdFromVerdictKey(kv.Key);
+                if (keyGpu == gpuId && !AlhPro.Core.NcnnVerdictKey.DeviceMatches(kv.Value.Device, currentDevice))
+                    continue;
+                list.Add(new AlhPro.Core.NcnnModelVerdicts.Entry(kv.Key, kv.Value.Ok, kv.Value.At));
+            }
+        }
+        return list;
+    }
+
+    /// <summary>把进程内探测结论转成 Core 判定用的条目(键/是否通过/时间戳)，并过滤与当前同编号显卡不匹配的旧记录。</summary>
+    private static System.Collections.Generic.List<AlhPro.Core.NcnnModelVerdicts.Entry> NcnnVerdictEntries()
+    {
+        System.Collections.Generic.List<(string Key, NcnnVerdictEntry Entry)> snapshot;
+        lock (_ncnnVerdictLock)
+        {
+            EnsureNcnnVerdictsLoaded_NoLock();
+            snapshot = new System.Collections.Generic.List<(string, NcnnVerdictEntry)>(_ncnnVerdicts.Count);
+            foreach (var kv in _ncnnVerdicts)
+                if (kv.Value != null) snapshot.Add((kv.Key, kv.Value));
+        }
+        var list = new System.Collections.Generic.List<AlhPro.Core.NcnnModelVerdicts.Entry>(snapshot.Count);
+        var deviceCache = new System.Collections.Generic.Dictionary<int, string>();
+        foreach (var (key, entry) in snapshot)
+        {
+            int? keyGpu = TryParseGpuIdFromVerdictKey(key);
+            if (keyGpu.HasValue)
+            {
+                if (!deviceCache.TryGetValue(keyGpu.Value, out string? curDev))
+                {
+                    curDev = SafeDeviceName(keyGpu.Value);
+                    deviceCache[keyGpu.Value] = curDev;
+                }
+                if (!AlhPro.Core.NcnnVerdictKey.DeviceMatches(entry.Device, curDev))
+                    continue;
+            }
+            list.Add(new AlhPro.Core.NcnnModelVerdicts.Entry(key, entry.Ok, entry.At));
         }
         return list;
     }
@@ -920,19 +970,12 @@ public static partial class EngineService
     {
         try
         {
+            var entries = NcnnVerdictEntries(gpuId, SafeDeviceName(gpuId));
             // 【2026-09-22 口径修正】引擎级只认不带模型的那条(default 探测)。
-            // 实测证据:用户 5060 机器上 anime4k 探测超时被强杀,旧口径"任一支失败即整条不可用"
-            // 把 realesrgan2026 整体判成走 ONNX ⇒ 凡"只有 ncnn 权重的模型"都会跟着一起用不上
-            // (当年那四支自训 2x 就是这么全军覆没的;它们已于 2026-10-14 按用户要求删除)。
-            // 详见 AlhPro.Core.NcnnModelVerdicts 注释。
-            var engineLevel = AlhPro.Core.NcnnModelVerdicts.EngineUsable(NcnnVerdictEntries(), EngineId(engine), gpuId);
+            var engineLevel = AlhPro.Core.NcnnModelVerdicts.EngineUsable(entries, EngineId(engine), gpuId);
             if (engineLevel.HasValue) return engineLevel;
-            // 【2026-09-24 · 补齐上面那条修正留下的口子】没有 default 结论时(本机 4060 就是:
-            // 纯 N 卡 + 核显 ⇒ 不走免探测快速通道,而每次探测都带模型 ⇒ 从不写 default),
-            // 旧代码回落到"NcnnVerdictKey.Summarize(全部模型的结论)" = 任一支失败即整条不可用 ⇒
-            // anime4k 那条假失败又把 realesrgan 判到 ONNX(视频 2x 超分实测 3880 ms/帧 vs 标称 0.27 秒/帧)。
             // 现在只统计【真 ncnn 模型】的结论:伪模型(anime4k,走 libplacebo 着色器)一律不参与。
-            return AlhPro.Core.NcnnModelVerdicts.ModelOnlyRisk(NcnnVerdictEntries(), EngineId(engine), gpuId);
+            return AlhPro.Core.NcnnModelVerdicts.ModelOnlyRisk(entries, EngineId(engine), gpuId);
         }
         catch { return null; }
     }
@@ -966,12 +1009,16 @@ public static partial class EngineService
     {
         try
         {
+            string currentDevice = SafeDeviceName(gpuId);
             int n = 0;
             lock (_ncnnVerdictLock)
             {
                 EnsureNcnnVerdictsLoaded_NoLock();
                 foreach (var kv in _ncnnVerdicts)
-                    if (AlhPro.Core.NcnnVerdictKey.BelongsTo(kv.Key, EngineId(engine), gpuId)) n++;
+                    if (kv.Value != null
+                        && AlhPro.Core.NcnnVerdictKey.BelongsTo(kv.Key, EngineId(engine), gpuId)
+                        && AlhPro.Core.NcnnVerdictKey.DeviceMatches(kv.Value.Device, currentDevice))
+                        n++;
             }
             return n;
         }
@@ -2092,6 +2139,7 @@ public static partial class EngineService
             RedirectStandardError = true,
             WorkingDirectory = Path.GetDirectoryName(exe) ?? ".",
         };
+        ct.ThrowIfCancellationRequested();
         using var p = App.ActiveProcesses.Start(psi) ?? throw new InvalidOperationException("无法启动引擎: " + exe);
         var startTime = DateTime.Now;   // 引擎耗时统计
         bool sawAnyOutput = false;   // 启动超时看门狗:是否已出现任何输出(引擎启动即产出 → 排除"启动即挂死")
@@ -2406,8 +2454,7 @@ public static partial class EngineService
             //   **同一帧、同一个 tile,单文件正常、目录模式却出纯全黑画面(32297B、平均亮度 0)、退出码仍是 0**
             //   (老版 2022 exe `-t 384`;单文件同参数 721632B 正常)。⇒ "单文件探测通过"根本不能推出
             //   "视频那条路能出图" —— 探测必须跑生产真正走的形态,否则"设备可用"是个假结论(设备会被继续用,成片一路黑)。
-            //   `-t` 仍保持 0(auto):生产首跑就是 auto(`UpscaleDirAsync` 的 RunEngAsync 起步 t=0),
-            //   实测两版引擎的 auto 都正常;显存不足时的降级(512/256/128)不属探测职责。
+            // 目录探测与实际批处理共用首轮分块规则，旧版 Real-ESRGAN 保留 auto。
             // 【只放 1 帧】探测时长必须留在 60 秒超时内(x4plus 单帧实测 24.1s,两帧就会撞超时 ⇒ 健康卡被误判不可用);
             //   实测**1 帧的目录批处理就足以复现**上面那个形态差异,不需要更多帧。
             // 【小图档(fullFrame=false)保持单文件原样】它只回答"引擎在这张卡上能不能起来"(挑卡用),
@@ -2455,23 +2502,25 @@ public static partial class EngineService
                     }
                 }
                 // 引擎参数:fullFrame=false 统一 -s 2(2x 模型,与原口径逐字一致,单文件);
-                // fullFrame=true = 生产形态【目录批处理 + 真实模型 + -t 0 + 现行 -j(1:1:1) + `-f jpg`】——
+                int probeTile = fullFrame
+                    ? AlhPro.Core.RenderPolicy.VideoDirectoryTile(engine, exe, SafeRender.GetVideoTileSize(gpuId)) : 0;
+                // fullFrame=true 使用实际目录模式、目标卡分块、当前线程数和 JPG 输出。
                 //   与 `UpscaleDirAsync` 的分支逐项对齐(outFormat 在生产视频路径恒为 "jpg",见 VideoService 的两处调用)。
                 string args;
                 if (fullFrame && engine == "waifu2x")
                 {
                     var modelDir = Path.Combine(Path.GetDirectoryName(exe)!, string.IsNullOrEmpty(model) ? "models-cunet" : model);
-                    args = $"-i \"{probeInput}\" -o \"{probeOutput}\" -s 2 -n 0 -t 0 -g {gpuId} -m \"{modelDir}\"{SafeRender.GetEngineThreadArgs()} -f jpg";
+                    args = $"-i \"{probeInput}\" -o \"{probeOutput}\" -s 2 -n 0 -t {probeTile} -g {gpuId} -m \"{modelDir}\"{SafeRender.GetEngineThreadArgs()} -f jpg";
                 }
                 else if (fullFrame && engine == AlhPro.Core.RealCugan.EngineName)
                 {
                     // 【Real-CUGAN:CLI 与 Real-ESRGAN 不兼容,不能照抄下一行】`-n` 是**降噪档**、`-m` 才是模型目录。
                     // 把它当 realesrgan 拼(`-m <模型目录> -n <模型名>`)会得到一个非法降噪档名 ⇒ 引擎提示错误或按错档跑。
-                    args = RealCuganArgs(probeInput, probeOutput, model, gpuId, engineScale: 2, tta: false, tile: 0, format: "jpg");
+                    args = RealCuganArgs(probeInput, probeOutput, model, gpuId, engineScale: 2, tta: false, tile: probeTile, format: "jpg");
                 }
                 else if (fullFrame)
                 {
-                    args = $"-i \"{probeInput}\" -o \"{probeOutput}\" -s 2 -m {AlhPro.Core.EsrganModelDir.For(model)} -n {model ?? "realesrgan-x4plus"} -t 0 -g {gpuId}{SafeRender.GetEngineThreadArgs()} -f jpg";
+                    args = $"-i \"{probeInput}\" -o \"{probeOutput}\" -s 2 -m {AlhPro.Core.EsrganModelDir.For(model)} -n {model ?? "realesrgan-x4plus"} -t {probeTile} -g {gpuId}{SafeRender.GetEngineThreadArgs()} -f jpg";
                 }
                 else
                 {
@@ -2900,7 +2949,7 @@ public static partial class EngineService
         IProgress<(int pct, string msg)>? progress, CancellationToken ct,
         string stage = "", int totalFrames = 0, string? watchDir = null,
         int watchBase = 0, int watchGlobalTotal = 0, int pctLo = 0, int pctHi = 0,
-        Action<double>? onEngineReady = null)
+        Action<double>? onEngineReady = null, int minSafeTile = 0)
     {
         bool usesGpu = System.Text.RegularExpressions.Regex.IsMatch(args, @"-g\s+[0-9]+");
         string runArgs = args;
@@ -3026,17 +3075,24 @@ public static partial class EngineService
                 if (tMatch.Success && int.TryParse(tMatch.Groups[1].Value, out var tCur) && tCur > 64)
                 {
                     int tHalved = Math.Max(64, tCur / 2);
-                    var oomArgs = System.Text.RegularExpressions.Regex.Replace(args, @"-t\s+\d+", $"-t {tHalved}");
-                    AppLogger.Warn($"⚠ 显存不足,分块 {tCur}→{tHalved} 在 GPU 上重试(不是长时间无响应,是自动降分块)...");
-                    progress?.Report((0, $"⚠ 显存不足,自动降低分块 {tCur}→{tHalved} 重试(更快更稳)..."));
-                    try
+                    if (minSafeTile > 0 && tHalved < minSafeTile)
                     {
-                        await RunAsync(exe, oomArgs, progress, ct, stage, totalFrames, watchDir, watchBase, watchGlobalTotal, pctLo, pctHi, onEngineReady).ConfigureAwait(false);
-                        return;
+                        AppLogger.Warn($"⚠ 显存不足,但分块 -t {tCur} 减半至 {tHalved} 会低于 Real-CUGAN 窄边安全下限 {minSafeTile},跳过本次减半继续降级");
                     }
-                    catch (InvalidOperationException oomEx)
+                    else
                     {
-                        AppLogger.Info($"⚠ 降低分块后仍显存不足({oomEx.Message.Split('\n')[0]}),继续降级...");
+                        var oomArgs = System.Text.RegularExpressions.Regex.Replace(args, @"-t\s+\d+", $"-t {tHalved}");
+                        AppLogger.Warn($"⚠ 显存不足,分块 {tCur}→{tHalved} 在 GPU 上重试(不是长时间无响应,是自动降分块)...");
+                        progress?.Report((0, $"⚠ 显存不足,自动降低分块 {tCur}→{tHalved} 重试(更快更稳)..."));
+                        try
+                        {
+                            await RunAsync(exe, oomArgs, progress, ct, stage, totalFrames, watchDir, watchBase, watchGlobalTotal, pctLo, pctHi, onEngineReady).ConfigureAwait(false);
+                            return;
+                        }
+                        catch (InvalidOperationException oomEx)
+                        {
+                            AppLogger.Info($"⚠ 降低分块后仍显存不足({oomEx.Message.Split('\n')[0]}),继续降级...");
+                        }
                     }
                 }
             }
@@ -3361,11 +3417,13 @@ public static partial class EngineService
             try { using (var probe = new System.Drawing.Bitmap(input)) { probedW = probe.Width; probedH = probe.Height; } }
             catch { /* 探不到尺寸就走单张路径,由引擎提示错误 */ }
         }
-        if (allowTiling && scale > 1.001)
+        bool forceRealCuganTiling = engine == AlhPro.Core.RealCugan.EngineName
+            && AlhPro.Core.ImageTilePlan.NeedsExternalTilingForRealCugan(probedW, probedH, tileSize);
+        if ((allowTiling && scale > 1.001) || forceRealCuganTiling)
         {
             int iw = probedW, ih = probedH;
             int safeWholeTile = Math.Max(tileSize * 3, tileSize);   // 整图直跑安全上限(能整跑就不分块,省启动开销)
-            if (iw > safeWholeTile || ih > safeWholeTile)
+            if (iw > safeWholeTile || ih > safeWholeTile || forceRealCuganTiling)
             {
                 // 分块拼接(SetPixel 羽化 + 合成 + 保存)很吃 CPU,放后台线程,避免卡 UI
                 var staged = await Task.Run(() => UpscaleTiledAsync(input, output, engine, model,
@@ -3460,13 +3518,14 @@ public static partial class EngineService
                 progress?.Report((0, $"⚠ {rcPolicy.Reason}"));
             }
             int rcTile = AlhPro.Core.ImageTilePlan.SafeRealCuganTileArg(probedW, probedH, requestedTile: 0);
+            int rcMinTile = AlhPro.Core.ImageTilePlan.RealCuganMinSafeTile(probedW, probedH);
             var args = RealCuganArgs(input, output, model, gpuId, engineScale, tta, tile: rcTile);
             progress?.Report((0, "启动 Real-CUGAN 引擎..."));
             // 诊断:日志里必须能一眼看出"这次用的是哪条引擎、哪个降噪档、哪个权重目录"
             // (Real-CUGAN 的 -n 是降噪档,不写清楚就没法对着日志复现)。
             AppLogger.Info($"引擎 {engine}/{model} 启动:设备 -g {gpuId}{(gpuId < 0 ? "(CPU 软件计算)" : "(GPU)")}," +
-                $" -s {engineScale} -n {AlhPro.Core.RealCugan.Noise(model)} -m {AlhPro.Core.RealCugan.ModelDir(model)}");
-            await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
+                $" -s {engineScale} -n {AlhPro.Core.RealCugan.Noise(model)} -m {AlhPro.Core.RealCugan.ModelDir(model)} -t {rcTile}");
+            await RunEngFallbackGpuAsync(exe, args, progress, ct, minSafeTile: rcMinTile).ConfigureAwait(false);
             EnsureFinalOutput(output, jpgQuality, pngCompress);
             if (Math.Abs(engineScale - scale) > 0.001)
             {
@@ -3544,8 +3603,9 @@ public static partial class EngineService
             int tw1 = 0, th1 = 0;
             try { using var p1 = new System.Drawing.Bitmap(input); tw1 = p1.Width; th1 = p1.Height; } catch { }
             int rcTile1 = AlhPro.Core.ImageTilePlan.SafeRealCuganTileArg(tw1, th1, requestedTile: 0);
+            int rcMinTile1 = AlhPro.Core.ImageTilePlan.RealCuganMinSafeTile(tw1, th1);
             var args = RealCuganArgs(input, output, model, gpuId, engineScale, tta, tile: rcTile1);
-            await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
+            await RunEngFallbackGpuAsync(exe, args, progress, ct, minSafeTile: rcMinTile1).ConfigureAwait(false);
             EnsureFinalOutput(output);
             if (Math.Abs(engineScale - scale) > 0.001)
                 await Task.Run(() => ResizeImage(output, output, scale / engineScale), ct).ConfigureAwait(false);
@@ -3578,17 +3638,20 @@ public static partial class EngineService
         IProgress<(int pct, string msg)>? progress, CancellationToken ct,
         int tileSize)
     {
+        // Real-CUGAN 单块长边上限 2048，夹紧确保每块经 SafeRealCuganTileArg 后仍能覆盖整块
+        if (engine == AlhPro.Core.RealCugan.EngineName && tileSize > 2048)
+            tileSize = 2048;
         // 按 tileSize 自适应重叠像素：512/640/768 保持 256px 无痕融合，256/320 小显存卡自动收窄至 128/160px
         // 避免旧版写死 256px 在 2GB/4GB 卡上导致分块暴涨 10~16× 且羽化超出真实重叠产生暗条纹。
         int overlap = AlhPro.Core.ImageTilePlan.ResolveOverlap(tileSize);
         var tmpDir = Path.Combine(EngineService.TempRoot, $"imgup_tiles_{Guid.NewGuid():N}");
         var inDir = Path.Combine(tmpDir, "in");
         var outDir = Path.Combine(tmpDir, "out");
-        Directory.CreateDirectory(inDir);
-        Directory.CreateDirectory(outDir);
 
         try
         {
+            Directory.CreateDirectory(inDir);
+            Directory.CreateDirectory(outDir);
             int srcW, srcH;
             using (var src = new System.Drawing.Bitmap(input)) { srcW = src.Width; srcH = src.Height; }
 
@@ -3622,6 +3685,7 @@ public static partial class EngineService
                 for (int r = 0; r < rows; r++)
                     for (int c = 0; c < cols; c++)
                     {
+                        ct.ThrowIfCancellationRequested();
                         int x0 = xs[c], y0 = ys[r];
                         int tw = Math.Min(tileSize, srcW - x0);
                         int th = Math.Min(tileSize, srcH - y0);
@@ -3657,8 +3721,9 @@ public static partial class EngineService
                 var exe = FindRealCugan() ?? throw new FileNotFoundException("未找到 Real-CUGAN 引擎");
                 engineScale2 = AlhPro.Core.EngineScalePolicy.Decide(engine, model, scale).EngineScale;
                 int rcTile = AlhPro.Core.ImageTilePlan.SafeRealCuganTileArg(tileWActual, tileHActual, requestedTile: 0);
+                int rcMinTile = AlhPro.Core.ImageTilePlan.RealCuganMinSafeTile(tileWActual, tileHActual);
                 var args = RealCuganArgs(inDir, outDir, model, gpuId, engineScale2, tta, tile: rcTile);
-                await RunEngFallbackGpuAsync(exe, args, progress, ct).ConfigureAwait(false);
+                await RunEngFallbackGpuAsync(exe, args, progress, ct, minSafeTile: rcMinTile).ConfigureAwait(false);
             }
             else
             {
@@ -3673,7 +3738,10 @@ public static partial class EngineService
             {
                 progress?.Report((88, $"输出 {scale:0.##}x(引擎 {engineScale2}x 放大后精确调整)..."));
                 foreach (var f in Directory.EnumerateFiles(outDir, "*.png"))
+                {
+                    ct.ThrowIfCancellationRequested();
                     await Task.Run(() => ResizeImage(f, f, scale / engineScale2), ct).ConfigureAwait(false);
+                }
             }
             // 【2026-09-27 删除"分块黑块逐块重算/转 ONNX"】原逻辑:目录批量跑完后若有黑块(HasBlackPng)→
             // 有 ONNX 版就抛 BLACKOUT_NEED_ONNX 让上层换 ONNX,没有就提示错误停止。那是一条**事后判黑并据此改行为**
@@ -3789,8 +3857,8 @@ public static partial class EngineService
         }
         finally
         {
-            // 全程覆盖：无论引擎报错、取消还是拼图失败都清理分块临时目录，不再遗留 imgup_tiles_* 垃圾目录
-            try { Directory.Delete(tmpDir, true); } catch { /* 清理失败忽略 */ }
+            // 全程覆盖：无论建目录失败、引擎报错、取消还是拼图失败都清理分块临时目录，不再遗留 imgup_tiles_* 垃圾目录
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { /* 清理失败忽略 */ }
         }
     }
 
@@ -3971,7 +4039,7 @@ public static partial class EngineService
         // 默认仍为 png(图片路径/分块路径依赖 *.png 枚举,行为一字不变),只在视频链路显式传 "jpg"。
         if (scale <= 0 || scale > 32)
             throw new ArgumentOutOfRangeException(nameof(scale), "放大倍数必须在 0~32 之间");
-        tileSize = SafeRender.ResolveTile(tileSize);   // 未显式指定时按"安全渲染"墙自适应
+        if (tileSize <= 0) tileSize = SafeRender.GetVideoTileSize(gpuId);
         // 引擎目录模式下输出目录需已存在
         Directory.CreateDirectory(outputDir);
         var inCount = Directory.EnumerateFiles(inputDir).Count();
@@ -3987,20 +4055,15 @@ public static partial class EngineService
         // 【诊断 · 2026-10-15】本批最终**真正生效**的引擎 exe 与 `-t`(见方法末尾的「超分批次」小结行)。
         // 【为什么必须有】旧日志里只有引擎名(realesrgan)与"路线=ncnn-Vulkan":**看不出选中的是 2026 重编版还是
         // 2022 老版 exe**(FindRealESRGAN 会静默兜底到老版),也看不出 OOM 降级后实际跑的是 512/256/128
-        // (调用方那条「超分诊断」写的是首跑的 `-t 0(自动)`)。而排查"某批静默出全黑画面/少出帧"时,恰好只需要这两项。
+        // (调用方「超分诊断」只显示计划值)。而排查"某批静默出全黑画面/少出帧"时,恰好只需要这两项。
         string usedExeName = "";
         int usedTile = 0;
         // 显存不足(如 vkAllocateMemory 失败)时自动降分块重试,避免爆显存进程退出
-        async Task RunEngAsync(string exe, Func<int, string> buildArgs)
+        async Task RunEngAsync(string exe, Func<int, string> buildArgs, int initialTile = 0, int minSafeTile = 0)
         {
             // 【t 的语义(实测)】0 = 让引擎自己决定分块大小(auto);>0 = 显式指定分块边长。
-            // 视频路径默认就用 auto(见下面调用点的注释与实测:auto 无接缝/无全黑画面)。
-            // 【为什么初始值是 0 而不是 tileSize】原来写 `preTiled ? 0 : tileSize`,但两个调用点的 lambda
-            // 都把 `-t 0` 硬编码了、**根本没用这个 t** —— 于是下面"显存不足降半分块"的重试管线形同虚设:
-            // t 从 512 减到 256/128 全是空转,命令一字未变,日志却写着"分块 512→256 重试"。
-            // 在 8GB 小显存卡上(如 RTX 5060 Laptop)这等于把"救回来"变成"同参数白跑 3 次再降级"。
-            // 现在:调用点必须用 {t}(正常路径 t=0 与旧行为逐字一致),OOM 时才真正改成显式小分块。
-            int t = 0;
+            // Real-CUGAN 窄边图通过 initialTile/minSafeTile 传入安全下限，禁止 OOM 减半跌破安全阈值。
+            int t = initialTile > 0 ? initialTile : AlhPro.Core.RenderPolicy.VideoDirectoryTile(engine, exe, tileSize);
             int attempts = 0;
             usedExeName = Path.GetFileName(exe);
             while (true)
@@ -4008,14 +4071,25 @@ public static partial class EngineService
                 try
                 {
                     usedTile = t;   // 本批"最终生效"的分块(重试时会被下一轮覆盖 ⇒ 成功那一次的值留在这里)
-                    await RunEngFallbackGpuAsync(exe, buildArgs(t), progress, ct, watchStage ?? "", watchTotal, watchDir, globalBaseFrames, globalTotalFrames, pctLo, pctHi, onEngineReady).ConfigureAwait(false);
+                    await RunEngFallbackGpuAsync(exe, buildArgs(t), progress, ct, watchStage ?? "", watchTotal, watchDir, globalBaseFrames, globalTotalFrames, pctLo, pctHi, onEngineReady, minSafeTile: minSafeTile).ConfigureAwait(false);
                     return;
                 }
                 catch (Exception ex) when (attempts < 3 && IsVramOom(ex))
                 {
+                    int nextT = t == 0 ? 512 : Math.Max(64, t / 2);
+                    if (nextT == t) throw;
+                    if (minSafeTile > 0 && nextT < minSafeTile)
+                    {
+                        if (t <= minSafeTile)
+                        {
+                            AppLogger.Warn($"⚠ 显存不足,且当前 Real-CUGAN 分块 -t {t} 已达窄边安全下限 {minSafeTile},停止同卡缩小重试");
+                            throw;
+                        }
+                        nextT = minSafeTile;
+                    }
                     attempts++;
                     int prevT = t;
-                    t = t == 0 ? 512 : Math.Max(64, t / 2);   // auto → 512 → 256 → 128:逐级真正降显存
+                    t = nextT;
                     AppLogger.Info($"⚠ 降级:显存不足(第 {attempts} 次,原因:{ex.Message.Split('\n')[0]}),分块 {(prevT == 0 ? "auto" : prevT.ToString())}→{t} 重试");
                     progress?.Report((0, $"⚠ 显存不足,自动降低分块 {(prevT == 0 ? "auto" : prevT.ToString())}→{t} 重试(第 {attempts} 次)..."));
                 }
@@ -4079,7 +4153,7 @@ public static partial class EngineService
             // 【2026-09-23 修 A5】这里原来是写死的 `-t 0` —— 而 RunEngAsync 的显存不足降级链
             // (auto→512→256→128) 是把新的 t 当**参数**传进这个 lambda 的 ⇒ 写死 0 等于让降级空转:
             // 日志与进度条都在说"分块 auto→512 重试",实际命令逐字节没变,同一参数白跑 3 次。
-            // 改成插值 `{t}`:首次仍是 0(引擎自选 auto,行为不变),重试时才真的变小 ✔
+            // 每次按实际分块 t 构建命令，首轮采用目标卡预算。
             await RunEngAsync(exe, t => $"-i \"{inputDir}\" -o \"{outputDir}\" -s {engineScale} -n {noise} " +
                 $"-t {t} -g {gpuId} -m \"{modelDir}\"{SafeRender.GetEngineThreadArgs()} -f {outFormat}" + (tta ? " -x" : "")).ConfigureAwait(false);
         }
@@ -4087,26 +4161,35 @@ public static partial class EngineService
         {
             // 【2026-09-24】视频真跑的就是这一条(EngineService.UpscaleDirAsync 只有视频流水线在调)。
             // 参数走唯一的 RealCuganArgs:`-n` 是降噪档、`-m` 是权重目录 —— 与 Real-ESRGAN 相反。
-            // tile 沿用 `{t}` 插值:首跑 0(auto),显存不足的降级链才真的改小(写死 0 会让降级空转)。
+            // 先探测首张帧尺寸以应用 Real-CUGAN 窄边安全 -t 护栏，并在 OOM 重试中禁止跌破安全下限。
             var exe = FindRealCugan() ?? throw new FileNotFoundException("未找到 Real-CUGAN 引擎");
             if (engineScale == 1) engineScale = 2;   // 没有 1x 权重(EngineScalePolicy 已保证,这里再兜一道)
+            int frameW = 0, frameH = 0;
+            try
+            {
+                var firstImg = EnumerateImageFiles(inputDir).FirstOrDefault();
+                if (firstImg != null)
+                {
+                    using var probe = new System.Drawing.Bitmap(firstImg);
+                    frameW = probe.Width;
+                    frameH = probe.Height;
+                }
+            }
+            catch { }
+            int rcInitialTile = AlhPro.Core.ImageTilePlan.SafeRealCuganTileArg(frameW, frameH, requestedTile: tileSize);
+            int rcMinSafeTile = AlhPro.Core.ImageTilePlan.RealCuganMinSafeTile(frameW, frameH);
             AppLogger.Info($"引擎 {engine}/{model} 启动(目录批量):-s {engineScale} " +
-                $"-n {AlhPro.Core.RealCugan.Noise(model)} -m {AlhPro.Core.RealCugan.ModelDir(model)} -g {gpuId}");
-            await RunEngAsync(exe, t => RealCuganArgs(inputDir, outputDir, model, gpuId, engineScale, tta, tile: t, format: outFormat))
+                $"-n {AlhPro.Core.RealCugan.Noise(model)} -m {AlhPro.Core.RealCugan.ModelDir(model)} -g {gpuId} -t {rcInitialTile}" +
+                (rcMinSafeTile > 0 ? $"(窄边保护下限 {rcMinSafeTile}, 帧尺寸 {frameW}×{frameH})" : ""));
+            await RunEngAsync(exe, t => RealCuganArgs(inputDir, outputDir, model, gpuId, engineScale, tta, tile: t, format: outFormat),
+                    initialTile: rcInitialTile, minSafeTile: rcMinSafeTile)
                 .ConfigureAwait(false);
         }
         else
         {
             var exe = FindRealESRGAN() ?? throw new FileNotFoundException("未找到 Real-ESRGAN 引擎");
             // 同单张路径:显式给出 -m 模型目录 + -n 模型名(缺 -m 会找不到模型加载失败);TTA(-x)在 2022 老引擎上会长时间无响应,故不传
-            // -t 0 的语义是【引擎自己决定分块大小(auto)】,不是"关闭 tiling"——实测 ncnn-vulkan 引擎帮助里写的是
-            //   "-t tile-size (>=32/0=auto, default=0)",0 即 auto(旧注释写成"关闭引擎内部 tiling",与引擎语义相反)。
-            // 行为不变(仍传 0):整帧直算交给引擎按显存自选分块,分块过大才会 vkQueueSubmit 失败 → 全黑画面/OOM,
-            // 那种情况由 RunEngAsync 的"降分块重试"与上层的"批次异常回退原帧"接住。
-            // 【2026-09-27】原注释写的是"上层的全黑画面降级链接住"——那条链(判黑 → 重跑/换路/回退)已按作者要求删除,
-            // 现在视频路径上真正兜底的是 UpscaleDirAsync 调用方的 catch:整批异常 ⇒ 该批回退原帧,不中断任务。
-            // 视频帧整帧直算(OOM 时 RunEngAsync 自动降级重试/减 tile),避免逐帧"一块一块"。
-            // 【2026-09-23 修 A5,同上】`-t 0` 写死会让"显存不足自动降分块"变成空转 ⇒ 改成 `{t}`。
+            // 老引擎沿用 auto，2026 版采用目标卡分块。OOM 时按当前值逐级减半。
             await RunEngAsync(exe, t => $"-i \"{inputDir}\" -o \"{outputDir}\" -s {engineScale} -m {AlhPro.Core.EsrganModelDir.For(model)} -n {model} " +
                 $"-t {t} -g {gpuId}{SafeRender.GetEngineThreadArgs()} -f {outFormat}").ConfigureAwait(false);
         }

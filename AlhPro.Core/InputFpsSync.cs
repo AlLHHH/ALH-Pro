@@ -48,6 +48,17 @@ public static class FfprobeFps
         double.TryParse(fps, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
             ? value.ToString("0.###", CultureInfo.InvariantCulture) : fps;
 
+    /// <summary>解析正且有限的帧率数值（拒绝 NaN、Infinity 与非正数）。</summary>
+    public static bool TryParsePositiveFinite(string? raw, out double value)
+    {
+        value = 0;
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+            || !double.IsFinite(parsed) || parsed <= 0)
+            return false;
+        value = parsed;
+        return true;
+    }
+
     /// <summary>还原精确的常见帧率分数。手填 59.94 与 60000/1001 必须保持不同。</summary>
     public static string RateArgument(double fps)
     {

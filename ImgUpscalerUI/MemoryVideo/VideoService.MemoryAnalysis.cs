@@ -218,7 +218,8 @@ public static partial class VideoService
             $"-v info {j.Source} -map 0:v:0 -an -sn -dn -vf \"{vf}\" -fps_mode passthrough -f rawvideo pipe:1", ct, metadata: clock.Accept);
         byte[]? prev = null;
         byte[] sample = new byte[checked(sw * sh)];
-        int n = 0, lastCut = -15;
+        int n = 0;
+        var cutTracker = checkCuts ? new SceneCutJudge.Tracker(j.Scene!.Thresholds, j.Blur.Active) : null;
         while (true)
         {
             if (j.Pause != null) await j.Pause().WaitAsync(ct);
@@ -229,10 +230,10 @@ public static partial class VideoService
             if (prev != null)
             {
                 if (grid && sads.Count < 10000) sads.Add(MeanAbsDiff(prev, gray));
-                if (checkCuts && n - lastCut >= 15)
+                if (cutTracker != null && cutTracker.NeedsSample(n))
                 {
                     SceneCutMetrics.MeasurePair(prev, gray, sw, sh, out var diff, out var lp, out var lc);
-                    if (SceneCutJudge.IsCut(diff, lp, lc, j.Scene!.Thresholds)) { cuts.Add(n); lastCut = n; }
+                    if (cutTracker.Accept(n, diff, lp, lc)) cuts.Add(n);
                 }
             }
             // SSIM 窗口持有近期帧，其他算法只需反复交换两块灰度缓冲。

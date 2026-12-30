@@ -1231,6 +1231,47 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
         var batch = _items.ToArray();
         var outputs = new List<string>();
         var requestedDir = AudioOutDirBox.Text;
+        // 进循环前一次性快照全部本批参数，防止处理中途改控件导致同一批混用新旧参数。
+        int outFmt = FmtRadios.SelectedIndex;   // 0=MP3 1=WAV 2=FLAC
+        string ext = outFmt == 0 ? ".mp3" : outFmt == 1 ? ".wav" : ".flac";
+        int demucsSel = DemucsRadios.SelectedIndex;   // 0=关 1=人声 2=去人声 3=分离(两文件) 4=自定义组合
+        int srSel = SrRadios.SelectedIndex;           // 0=关 1=柔和 2=标准 3=强力(增强)
+        bool doSrs = SrsCheck?.IsChecked == true && LavaSrService.Available();
+        bool wantSep = demucsSel > 0;
+        bool wantRemaster = srSel > 0;
+        int denoiseSel = DenoiseRadios.SelectedIndex;
+        bool loudSel = LoudnessCheck.IsChecked == true;
+        bool lowcutSel = LowcutCheck.IsChecked == true;
+        bool eqSel = EqCheck.IsChecked == true;
+        int customMask = 0;
+        if (demucsSel == 4)
+        {
+            if (CmVocals.IsChecked == true) customMask |= 1;
+            if (CmAcc.IsChecked == true) customMask |= 2;
+            if (CmOther1.IsChecked == true) customMask |= 4;
+            if (CmOther2.IsChecked == true) customMask |= 8;
+            if (customMask == 0)
+            {
+                const string maskErr = "自定义组合未勾选任何轨道 — 请至少勾选人声/伴奏/其他1/其他2中的一项";
+                Log(maskErr);
+                AudioStatus.Text = maskErr;
+                await SafeDialog.ShowAsync(new ContentDialog
+                {
+                    Title = "无法开始处理",
+                    Content = maskErr,
+                    CloseButtonText = "知道了",
+                    XamlRoot = XamlRoot,
+                }, "音频自定义组合");
+                return;
+            }
+        }
+        double volV = Math.Clamp(CmVolV?.Value ?? 100, 0, 200) / 100.0;
+        double volA = Math.Clamp(CmVolA?.Value ?? 100, 0, 200) / 100.0;
+        double volO1 = Math.Clamp(CmVolO1?.Value ?? 100, 0, 200) / 100.0;
+        double volO2 = Math.Clamp(CmVolO2?.Value ?? 100, 0, 200) / 100.0;
+        int aiGpuIndex = AppSettings.GpuIndex;
+        bool aiGpu = aiGpuIndex >= 0;   // 设置里选了显卡 → 尝试 DML;没选/无显卡 → 直接 CPU
+
         _running = true;
         _cts = new CancellationTokenSource();
         UpdateListButtons();
@@ -1269,39 +1310,15 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                 string? rawWav = null, srsWav = null, tmpWav = null, aiDir = null;
                 try
                 {
-                    var outFmt = FmtRadios.SelectedIndex;   // 0=MP3 1=WAV 2=FLAC
-                    var ext = outFmt == 0 ? ".mp3" : outFmt == 1 ? ".wav" : ".flac";
                     var paths = new AudioOutputPaths(item.SourcePath, outputDir, ext);
                     var prog = new Progress<(int pct, string msg)>(t =>
                     {
                         AudioProgress.Value = t.pct;
                         AudioStatus.Text = t.msg;
                     });
-                    // 升采样率和增强可叠加到分离结果上。
-                    int demucsSel = DemucsRadios.SelectedIndex;   // 0=关 1=人声 2=去人声 3=分离(两文件) 4=自定义组合
-                    int srSel = SrRadios.SelectedIndex;           // 0=关 1=柔和 2=标准 3=强力(增强)
-                    bool doSrs = SrsCheck?.IsChecked == true && LavaSrService.Available();
-                    bool wantSep = demucsSel > 0;
-                    bool wantRemaster = srSel > 0;
+                    // 升采样率和增强可叠加到分离结果上，全部使用本批快照参数。
                     double trS = item.TrimStart > 0.1 ? item.TrimStart : 0;
                     double trE = (item.TrimEnd > 0.1 && item.DurationSec > 0.2) ? item.TrimEnd : 0;
-                    int denoiseSel = DenoiseRadios.SelectedIndex;
-                    bool loudSel = LoudnessCheck.IsChecked == true;
-                    bool lowcutSel = LowcutCheck.IsChecked == true;
-                    bool eqSel = EqCheck.IsChecked == true;
-
-                    // 自定义组合必须至少勾选一轨:放在转码/推理前校验;用操作异常让该文件记失败并继续批量,
-                    // 不能用 OperationCanceledException(外层会当成用户取消,中止整批)。
-                    int customMask = 0;
-                    if (demucsSel == 4)
-                    {
-                        if (CmVocals.IsChecked == true) customMask |= 1;
-                        if (CmAcc.IsChecked == true) customMask |= 2;
-                        if (CmOther1.IsChecked == true) customMask |= 4;
-                        if (CmOther2.IsChecked == true) customMask |= 8;
-                        if (customMask == 0)
-                            throw new InvalidOperationException("自定义组合未勾选任何轨道 — 请至少勾选人声/伴奏/其他1/其他2中的一项");
-                    }
 
                     // 所有成品共用同一个出口，普通转码、裁剪也要计入完成窗口。
                     // 先写同目录临时文件(保留原扩展名让 ffmpeg 识别封装),成功后再原子改名到最终路径;
@@ -1375,7 +1392,6 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                         // 【B6 · 2026-09-23】这里只是在**尝试** DML:建会话失败就自动改 CPU 会话,所以文案不许断言
                         // "正在用显卡加速" —— 说"显卡加速中"而实际跑在 CPU 上就是假话(本轮核查发现的第 3 处)。
                         // 没有显卡加速(未选显卡或本机没有可用显卡)时直接改用 CPU,状态行同样如实说明。
-                        bool aiGpu = AppSettings.GpuIndex >= 0;   // 设置里选了显卡 → 尝试 DML;没选/无显卡 → 直接 CPU
                         string accel = aiGpu
                             ? "优先显卡加速,本机撑不住时自动改用 CPU"
                             : "CPU 较慢:约 1.5 分钟/分钟音频,可先离开本页处理其它任务";
@@ -1395,7 +1411,7 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                         EngineService.RegisterTempFile(o1Wav);
                         EngineService.RegisterTempFile(o2Wav);
                         await AudioEnhanceService.SeparateAsync(tmpWav, stemBase + ".wav", 7,
-                            aiGpu ? AppSettings.GpuIndex : -1, 100f, prog, _cts.Token);   // 选卡则 DML,否则 CPU
+                            aiGpu ? aiGpuIndex : -1, 100f, prog, _cts.Token);   // 选卡则 DML,否则 CPU
 
                         // ===== 最终输出:链式——升采样率(上游已作用)/增强(效果并入),最终文件只由「AI分离」决定 =====
                         if (wantSep)
@@ -1451,14 +1467,14 @@ private async Task PickAudioBtn_ClickImpl(object sender, RoutedEventArgs e)
                             }
                             else   // demucsSel == 4 自定义组合:按各轨音量混合成 1 个文件(升采样率/增强作为效果并入)
                             {
-                                // 勾选要输出的轨(bitmask 1=人声 2=伴奏 4=其他1 8=其他2):开始该文件前已校验非空
+                                // 勾选要输出的轨(bitmask 1=人声 2=伴奏 4=其他1 8=其他2):进循环前已快照并校验非空
                                 int mask = customMask;
                                 var stems = new (string path, double gain, string nm)[]
                                 {
-                                    (vWav, Math.Clamp(CmVolV?.Value ?? 100, 0, 200) / 100.0, "人声"),
-                                    (aWav, Math.Clamp(CmVolA?.Value ?? 100, 0, 200) / 100.0, "伴奏"),
-                                    (o1Wav, Math.Clamp(CmVolO1?.Value ?? 100, 0, 200) / 100.0, "其他1"),
-                                    (o2Wav, Math.Clamp(CmVolO2?.Value ?? 100, 0, 200) / 100.0, "其他2"),
+                                    (vWav, volV, "人声"),
+                                    (aWav, volA, "伴奏"),
+                                    (o1Wav, volO1, "其他1"),
+                                    (o2Wav, volO2, "其他2"),
                                 };
                                 var sel = new System.Collections.Generic.List<(string path, double gain, string nm)>();
                                 for (int i = 0; i < 4; i++) if ((mask & (1 << i)) != 0) sel.Add(stems[i]);
